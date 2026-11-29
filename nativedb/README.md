@@ -26,3 +26,6 @@ Say if you changed it.
 - Keep each native's `confidence` value with its name. `guide` names are unchecked against the binary,
   and `guide-order-conflict` names contradict it.
 - The data is specific to its build; `db/1794606036/` is the Xbox 1.0.2.1 executable.
+- `db/<build>/names/` holds entity name tables (vehicles, peds, weapons, model keys, script hashes).
+  The names themselves are strings from the game, which belong to their owners. The licence covers
+  only the selection and the hash matching.

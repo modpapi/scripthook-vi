@@ -88,7 +88,9 @@ game's own strings.
 | `labels.tsv` | `label joaat text`: text labels whose name is known |
 | `counts.json`, `report.md` | row counts, coverage, and archives that could not be read |
 
-The output is derived from game files, so it stays out of the repo unless someone decides otherwise.
+The name and hash tables for build 1794606036 are published in
+[`nativedb/db/1794606036/names/`](../../nativedb/db/1794606036/names/README.md). `labels.tsv` is not published:
+it is the game's English text.
 
 ## Limits
 
