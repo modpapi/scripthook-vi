@@ -994,6 +994,47 @@ TEST(vi_handler_id_reads_the_self_identification_prologue) {
     CHECK(!vs::HandlerId(f.data(), f.size() - 10));
 }
 
+TEST(vi_handler_id_handles_long_register_saves) {
+    // Two pushes, a 4-byte stack allocation and three 6-byte spills put the guard at +0x18.
+    std::vector<std::uint8_t> shortSpills{0x56, 0x57, 0x48, 0x83, 0xEC, 0x60};
+    for (int disp : {0x20, 0x30, 0x40}) {
+        shortSpills.insert(shortSpills.end(), {0xC5, 0xF8, 0x29, 0x74, 0x24,
+                                              static_cast<std::uint8_t>(disp)});
+    }
+
+    // Three pushes, a 7-byte stack allocation and six 9-byte spills put it at +0x40.
+    std::vector<std::uint8_t> longSpills{0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0, 2, 0, 0};
+    for (int disp : {0x80, 0x90, 0xA0, 0xB0, 0xC0, 0xD0}) {
+        longSpills.insert(longSpills.end(), {0xC5, 0x78, 0x29, 0x84, 0x24,
+                                            static_cast<std::uint8_t>(disp), 0, 0, 0});
+    }
+    const std::uint64_t id = 0x123456789ABCDEF0ull;
+    auto appendGuard = [id](std::vector<std::uint8_t>& f) {
+        f.insert(f.end(), {0x83, 0x79, 0x10, 0x00, 0x78, 0x01, 0xC3, 0x48, 0x8B, 0x01, 0x48, 0xB9});
+        for (int i = 0; i < 8; ++i) f.push_back(static_cast<std::uint8_t>(id >> (8 * i)));
+    };
+    appendGuard(shortSpills);
+    appendGuard(longSpills);
+    CHECK(vs::HandlerId(shortSpills.data(), shortSpills.size()) == id);
+    CHECK(vs::HandlerId(longSpills.data(), longSpills.size()) == id);
+    CHECK(!vs::HandlerId(longSpills.data(), 0x3F));  // truncated spill
+    CHECK(!vs::HandlerId(longSpills.data(), longSpills.size() - 1));  // truncated ID
+
+    auto decoy = longSpills;
+    const std::uint8_t compare[] = {0x83, 0x79, 0x10, 0x00};
+    std::memcpy(decoy.data() + 0x3C, compare, sizeof compare);  // inside the last spill's displacement
+    std::memset(decoy.data() + 0x40, 0x90, sizeof compare);
+    CHECK(!vs::HandlerId(decoy.data(), decoy.size()));
+
+    auto outside = longSpills;
+    outside.insert(outside.begin(), 0x55);  // a real guard at +0x41, past the supported prologue
+    CHECK(!vs::HandlerId(outside.data(), outside.size()));
+
+    auto badBranch = longSpills;
+    badBranch[0x45] = 0x7F;
+    CHECK(!vs::HandlerId(badBranch.data(), badBranch.size()));
+}
+
 TEST(vi_type_handles_and_builtin_names) {
     CHECK(vs::Classify(0x80000000u) == vs::TypeKind::Builtin);
     CHECK(vs::Classify(0xC0000007u) == vs::TypeKind::Dynamic);

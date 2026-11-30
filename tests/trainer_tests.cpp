@@ -457,6 +457,20 @@ void TestExperimentalVehicleUsesScriptAndPinOnly() {
     VehicleExperimentEnv(previous.c_str());
 }
 
+void TestQuaternionNativeCells() {
+    Fixture fx;
+    const char* name = "_0xAE4D2A87E110B846";
+    g_results[H(name)] = {PackXY(0.25f, -0.5f), PackXY(0.75f, -1.0f)};
+
+    const auto result = shvi::nativedb::_UNNAMED::_0xAE4D2A87E110B846(
+        0.5f, {1.0f, 2.0f, 3.0f, -4.0f}, {-5.0f, 6.0f, 7.0f, 8.0f});
+    const Call* c = Last(name);
+    CHECK(c && c->args == (std::vector<std::uint64_t>{
+        F(0.5f), PackXY(1.0f, 2.0f), PackXY(3.0f, -4.0f),
+        PackXY(-5.0f, 6.0f), PackXY(7.0f, 8.0f)}));
+    CHECK(result.x == 0.25f && result.y == -0.5f && result.z == 0.75f && result.w == -1.0f);
+}
+
 void TestStatusLine() {
     Fixture fx;
     g_results[H("GET_ENTITY_COORDS")] = {PackXY(1.5f, 2.5f), F(3.5f)};
@@ -482,6 +496,7 @@ int main() {
     TestTimeAndWeather();
     TestWorldUsesNearbyEntitiesOnly();
     TestMenuBuilds();
+    TestQuaternionNativeCells();
     TestStatusLine();
     TestSetWantedAndVitals();
     TestAsyncFeaturesAreBlocked();

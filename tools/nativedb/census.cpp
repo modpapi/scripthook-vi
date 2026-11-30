@@ -15,7 +15,7 @@ namespace {
 
 constexpr std::uint32_t kLeafBack = 0x40;     // how furthest before the cmp a leaf start may be
 constexpr std::uint32_t kLeafMax = 0x1000;    // leaf extent bound
-constexpr std::uint32_t kIdWindow = 24;       // HandlerId's prologue window (flag M)
+constexpr std::uint32_t kLongPrologueThreshold = 24;  // historical census flag M
 // Bytes HandlerId may read from the cmp: cmp(4) + js search (8 + 6) + cold search (8 + 10).
 constexpr std::uint32_t kIdReach = 4 + 8 + 6 + 8 + 10;
 
@@ -140,7 +140,7 @@ HandlerScan FindHandlers(const ImageView& img, const std::vector<RuntimeFn>& pda
                 h.size = *end - start;
                 h.code.push_back({start, *end});
             }
-            if (h.cmpRva - h.rva > kIdWindow) flags += 'M';
+            if (h.cmpRva - h.rva > kLongPrologueThreshold) flags += 'M';
             h.flags = SortedFlags(flags);
 
             auto [it, fresh] = idAt.emplace(h.id, c);

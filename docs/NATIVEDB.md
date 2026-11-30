@@ -187,10 +187,9 @@ doing what its 62% says; treat every `inferred-medium` name as a lead to check.
 
 - **Loader.** `native_table_full.json` has the loader's format. Installed as
   `<game>\shvi\natives\1794606036.json` it binds every name whose handler id matches at its RVA.
-  `shvi_scan <exe> --crossmap native_table_full.json` checks that offline: 6,808 of 6,829 match. The other
-  21 have a prologue longer than the 24-byte window `HandlerId` reads, so the loader skips them
-  (three are named: `APPLY_PED_BLOOD_DAMAGE_BY_ZONE`, `TASK_GOTO_ENTITY_OFFSET`,
-  `TASK_GO_TO_COORD_ANY_MEANS_EXTRA_PARAMS_WITH_CRUISE_SPEED`).
+  `shvi_scan <exe> --crossmap native_table_full.json` checks that offline: all 6,829 IDs match.
+  The 21 longer prologues place the argument-count comparison at offsets `+0x18` through `+0x40`.
+  `HandlerId` checks instruction boundaries in their stack setup before reading the ID.
   The default table is still `crossmap/gta6_xbox_1.0.2.1.json` (behaviour-checked names only). Installing
   the full table is a choice: most of its names have not been checked against behaviour.
 - **SDK.** `#include <shvi/natives_full.hpp>`; `shvi::nativedb::all::SET_VEHICLE_FIXED(veh)`. The comment

@@ -164645,7 +164645,7 @@
    ],
    "return_type": "Vector3",
    "build": "1.0.2.1",
-   "comment": "",
+   "comment": "Computes the three-dimensional cross product of its two inputs.",
    "vi": {
     "rva": "0x04D01F90",
     "argc": 4,
@@ -175037,7 +175037,7 @@
    ],
    "return_type": "BOOL",
    "build": "1.0.2.1",
-   "comment": "",
+   "comment": "Tests whether each xyz component of the second vector lies within the scalar tolerance of the corresponding component of the first vector.",
    "vi": {
     "rva": "0x04D02170",
     "argc": 5,
@@ -179544,7 +179544,7 @@
    ],
    "return_type": "Vector3",
    "build": "1.0.2.1",
-   "comment": "",
+   "comment": "Scales all four components by the reciprocal of the length computed from xyz.",
    "vi": {
     "rva": "0x04D023C0",
     "argc": 2,
@@ -191435,7 +191435,7 @@
    ],
    "return_type": "Vector3",
    "build": "1.0.2.1",
-   "comment": "",
+   "comment": "Linearly interpolates between the first and second vectors as a + t * (b - a). The scalar t is passed before the vectors.",
    "vi": {
     "rva": "0x04D021D0",
     "argc": 5,
@@ -192482,7 +192482,7 @@
    ],
    "return_type": "float",
    "build": "1.0.2.1",
-   "comment": "",
+   "comment": "Computes the Euclidean distance between the xyz components of its two inputs. The helper guards against very small lengths.",
    "vi": {
     "rva": "0x04D01FF0",
     "argc": 4,
@@ -237619,7 +237619,7 @@
    ],
    "return_type": "float",
    "build": "1.0.2.1",
-   "comment": "",
+   "comment": "Computes the dot product of the xyz components of its two inputs.",
    "vi": {
     "rva": "0x04D02050",
     "argc": 4,
@@ -238679,7 +238679,7 @@
    ],
    "return_type": "Vector3",
    "build": "1.0.2.1",
-   "comment": "",
+   "comment": "Computes shortest-arc normalized linear interpolation between two four-component quaternions. The scalar t is passed first. Both inputs and the return use two cells each, with x and y in the first cell and z and w in the second.",
    "vi": {
     "rva": "0x04D02350",
     "argc": 5,

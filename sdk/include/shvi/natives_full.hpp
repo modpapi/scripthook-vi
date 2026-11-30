@@ -53539,8 +53539,9 @@ inline Vec3 _0xAE4D2A87E110B846(float f0, Vec3 vec1, Vec3 vec2) {
     const shvi_api* a = ::shvi::api();
     a->native_init(::shvi::sdk::EngineHash("_0xAE4D2A87E110B846"));
     p(a, to_slot(f0));
-    p(a, pack_xy(vec1)); p(a, to_slot(vec1.z));
-    p(a, pack_xy(vec2)); p(a, to_slot(vec2.z));
+    // The quaternion handler reads w from the high half of each second cell.
+    p(a, pack_xy(vec1)); p(a, to_slot(vec1.z) | (to_slot(vec1.w) << 32));
+    p(a, pack_xy(vec2)); p(a, to_slot(vec2.z) | (to_slot(vec2.w) << 32));
     return ret<Vec3>(a->native_call());
 }
 // unnamed  0xAE525813EE9C9927  void _0xAE525813EE9C9927(Ped ped0, Any any1)  [3 cells -> 0]
