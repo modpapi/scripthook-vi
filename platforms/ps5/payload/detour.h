@@ -51,6 +51,30 @@ int shvi_x86_len(const uint8_t* p, int max, int* disp_off);
 int shvi_detour_build(shvi_detour* d, uint64_t target_addr, const uint8_t* code, uint64_t hook_addr,
                       uint64_t tramp_addr);
 
+/* ---- call-site redirect ------------------------------------------------------------------------- *
+ * The tick hook does not steal a prologue: it rewrites an existing `call rel32` (E8) inside a
+ * once-per-frame native so it calls our thunk instead of its original callee. That is a 5-byte,
+ * in-place patch (the same E8 opcode, a new displacement), with no trampoline — the thunk tail-calls
+ * the saved original callee itself. These two helpers are the exact inverse of each other, so the same
+ * code installs and, with the saved callee, restores the site. */
+
+/* Emit the 5 bytes of a `call rel32` that, placed at `callsite_addr`, transfers to `target`. Writes
+ * E8 + rel32 where rel32 = target - (callsite_addr + 5). Returns 0, or -1 (NULL out) / -2 (`target` is
+ * farther than +/-2 GiB from the call site, so a rel32 cannot reach it). */
+int shvi_callsite_call(uint8_t out[5], uint64_t callsite_addr, uint64_t target);
+
+/* Recover the absolute callee of the `call rel32` whose 5 bytes are at `code` and which lives at
+ * `callsite_addr`: callsite_addr + 5 + rel32. Returns 0 and sets *callee, or -1 if code[0] != 0xE8
+ * (not a near call) / a NULL argument. */
+int shvi_callsite_target(const uint8_t code[5], uint64_t callsite_addr, uint64_t* callee);
+
+/* Emit a 14-byte absolute jump to `dst`: FF 25 00 00 00 00 (jmp [rip+0]) followed by the 8-byte `dst`.
+ * Self-contained (the target address is embedded), so it runs correctly at any address, unlike a rel32.
+ * Used as a reach-extending stub: when a 5-byte `call rel32` cannot span the >2 GiB gap to a far-mapped
+ * thunk, the call is pointed at this stub (placed within rel32 range) and the stub jumps the rest of the
+ * way absolutely. Writes exactly 14 bytes. */
+void shvi_emit_abs_jmp(uint8_t out[14], uint64_t dst);
+
 #ifdef __cplusplus
 }
 #endif

@@ -52,10 +52,23 @@ int64_t remote_call(remote_ctx *c, intptr_t fn,
                     uint64_t a0, uint64_t a1, uint64_t a2,
                     uint64_t a3, uint64_t a4, uint64_t a5, int *ok);
 
+/* Resolve a libkernel symbol in the target (scePthreadCreate, sceKernelUsleep, ...). 0 if not found. */
+intptr_t remote_resolve(pid_t pid, const char *sym);
+
 /* Convenience: remote mmap(NULL, len, prot, MAP_ANONYMOUS|MAP_PRIVATE, -1, 0) in the target. Returns
  * the mapping address, or sets *ok=0 (and returns -1) on failure. `prot` should be RW; executable
  * pages are produced afterwards with kernel_mprotect (W^X). */
 int64_t remote_mmap(remote_ctx *c, size_t len, int prot, int *ok);
+
+/* Like remote_mmap, but passes `addr` as an advisory hint (no MAP_FIXED): the kernel returns a free region
+ * at or above it, never clobbering an existing mapping. The returned address may differ from `addr` (and
+ * may be far away if nothing is free near the hint), so the caller checks it and gives it back if it is
+ * out of range. Used to ask for a page near a game call-site. Returns the address, or -1 with *ok=0. */
+int64_t remote_mmap_hint(remote_ctx *c, int64_t addr, size_t len, int prot, int *ok);
+
+/* Like remote_mmap, but places the mapping at exactly `addr` with MAP_FIXED. MAP_FIXED replaces whatever
+ * occupies the range, so the caller MUST first confirm it is unmapped. Returns `addr`, or -1 with *ok=0. */
+int64_t remote_mmap_fixed(remote_ctx *c, int64_t addr, size_t len, int prot, int *ok);
 
 /* Convenience: remote munmap(addr, len) in the target (used to roll back a failed mapping). */
 void remote_munmap(remote_ctx *c, int64_t addr, size_t len);

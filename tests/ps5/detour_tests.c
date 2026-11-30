@@ -143,6 +143,70 @@ static void test_build_rejects_relbranch(void) {
     CHECK(shvi_detour_build(&d, 0x820000000ull, prologue, 0x830000000ull, 0x830005000ull) == -3);
 }
 
+/* The call-site redirect (tick hook): build a `call rel32` to a new target and recover a call's callee,
+ * exact inverses. */
+static void test_callsite(void) {
+    uint8_t out[5];
+    uint64_t callsite = 0x0000000820001000ull;
+    uint64_t thunk = callsite + 0x40000;   /* within rel32 */
+    CHECK(shvi_callsite_call(out, callsite, thunk) == 0);
+    CHECK(out[0] == 0xE8);
+    int32_t rel;
+    memcpy(&rel, &out[1], 4);
+    CHECK((uint64_t)(callsite + 5 + rel) == thunk);
+
+    /* recover the callee from the bytes: round-trips the target */
+    uint64_t callee = 0;
+    CHECK(shvi_callsite_target(out, callsite, &callee) == 0);
+    CHECK(callee == thunk);
+
+    /* a backward call (negative rel32) round-trips too */
+    uint64_t back = callsite - 0x1000;
+    CHECK(shvi_callsite_call(out, callsite, back) == 0);
+    CHECK(shvi_callsite_target(out, callsite, &callee) == 0);
+    CHECK(callee == back);
+
+    /* out of rel32 range -> -2 */
+    CHECK(shvi_callsite_call(out, callsite, callsite + 0x100000000ull) == -2);
+    /* not a near call -> -1 */
+    const uint8_t notcall[5] = {0x90, 0, 0, 0, 0};
+    CHECK(shvi_callsite_target(notcall, callsite, &callee) == -1);
+}
+
+/* shvi_emit_abs_jmp writes a self-contained `jmp [rip+0]; .quad dst` (14 bytes), target embedded. */
+static void test_abs_jmp(void) {
+    uint8_t out[14];
+    uint64_t dst = 0x0000001234567890ull;
+    shvi_emit_abs_jmp(out, dst);
+    CHECK(out[0] == 0xFF && out[1] == 0x25);
+    CHECK(out[2] == 0 && out[3] == 0 && out[4] == 0 && out[5] == 0); /* disp32 = 0 */
+    CHECK(memcmp(&out[6], &dst, 8) == 0);
+}
+
+/* The tick-hook reach extender: a call-site too far for a direct rel32 is pointed at a near stub, which
+ * absolute-jumps the rest of the way to the far thunk. This models exactly what hooks.c + alloc_tick_tramp
+ * do (the only console-specific part is finding/mapping the near page). */
+static void test_tick_reach_bridge(void) {
+    uint64_t callsite = 0x0000000007000000ull;              /* a low game call-site (as on hardware) */
+    uint64_t thunk = 0x000000020015c123ull;                 /* the far-mapped image thunk (>2 GiB away) */
+    uint8_t patch[5];
+
+    /* A direct rel32 cannot reach the far thunk. */
+    CHECK(shvi_callsite_call(patch, callsite, thunk) == -2);
+
+    /* Place the stub within rel32 of the call-site; it jumps absolutely to the thunk. */
+    uint64_t stub = callsite + 0x00400000ull;               /* 4 MiB away: well within rel32 */
+    uint8_t stub_bytes[14];
+    shvi_emit_abs_jmp(stub_bytes, thunk);
+    CHECK(memcmp(&stub_bytes[6], &thunk, 8) == 0);
+
+    /* Now the call-site CAN reach the stub, and the recovered target is the stub (not the thunk). */
+    CHECK(shvi_callsite_call(patch, callsite, stub) == 0);
+    uint64_t landed = 0;
+    CHECK(shvi_callsite_target(patch, callsite, &landed) == 0);
+    CHECK(landed == stub);
+}
+
 int main(void) {
     test_lengths();
     test_build_simple();
@@ -150,6 +214,9 @@ int main(void) {
     test_build_near();
     test_build_riprel_fixup();
     test_build_rejects_relbranch();
+    test_callsite();
+    test_abs_jmp();
+    test_tick_reach_bridge();
     if (g_fail) {
         printf("%d detour check(s) failed\n", g_fail);
         return 1;

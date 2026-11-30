@@ -77,11 +77,14 @@ The flip buffers, read on hardware with `payload/probe.c` (`shvi_probe.elf`, rea
 | Runtime: engine, ucontext scheduler, log, pad mapping | ✅ host-tested (Windows + Linux); 🧪 on console (dry run not yet run) |
 | Loader milestone 1: find the game, remote-call `open`/`write`/`close` inside it | ✅ attach/call/detach run on hardware, game stays alive (`docs/ps5/STATUS.md`); the in-game file write lands outside the game's sandbox fs |
 | W^X code-mapping primitive: map a page, make it R-X via the kernel, run a stub (`shvi_jit_selftest.elf`) | ✅ run on hardware, stub returned 0x5176, game alive |
-| Map a mod image into the game and call `shvi_ps5_runtime_start` | 📐 next (primitive proven) |
-| Script-tick detour → `shvi_ps5_runtime_frame`, pad-read hook → `shvi_ps5_runtime_pad` | 📐 |
+| Map a mod image into the game and call `shvi_ps5_runtime_start` | ✅ run on hardware (`docs/ps5/STATUS.md`) |
+| Game-profile resolver + shared control page (`payload/profile.c`) | ✅ host-tested; 🧪 console |
+| Script-tick detour → `shvi_ps5_runtime_frame`, pad GOT hook → `shvi_ps5_runtime_pad` (`hooks.cpp`/`hooks.c`, `shvi_run.elf`) | ✅ built + host-tested; tick anchor resolved (PLAYER_PED_ID + frame-count dedup); 🧪 console |
+| `DISABLE_CONTROL_ACTION` per-frame block (`native_call.c`) | ✅ host-tested; default id list wired (GTA control enum, 🧪 confirm numbering on VI) |
 | PS5 signature profile + native table (from `work/game_prospero_master.elf`) | 📐 until then `native_exists` = 0 |
 | Online guard (game mode read) → `shvi_ps5_runtime_block` | 📐 |
 | Drawing: `UI_DRAW_*` captured, CPU renderer, `shvi_ps5_runtime_draw` | ✅ host-tested + dry-run screenshot; 🧪 on console |
+| Drawing through the game: Scaleform/GFx backend `shvi_ps5_runtime_draw_scaleform` (`draw_scaleform.cpp`) | ✅ translation + `GFx::Value` ABI host-tested (type@+0x18, value@+0x20); 🧪 console (`hud_movie_root` is a runtime pointer, still TODO) |
 | Flip-buffer layout (tiled GFX10 `SW_64K_R_X`, R8G8B8A8, 2 x 3840x2160) | ✅ read on hardware; renderer draws tiled, checked on a real frame dump |
 | Flip hook calling `shvi_ps5_runtime_draw` on the game's frame | 📐 |
 

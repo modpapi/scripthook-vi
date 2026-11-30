@@ -108,7 +108,17 @@ struct Scheduler::Script {
 
 namespace {
 
+#if defined(SHVI_PLATFORM_PS5)
+// The PS5 mod image is mapped by the payload loader, which runs init_array but SKIPS the CRT entry
+// (_start): emulated TLS (prospero-clang's default, there is no PT_TLS) is therefore never initialized,
+// so the first __emutls_get_address faults (observed: SIGSEGV read at 0x70 on the first `t_current = s`,
+// before any coroutine runs). The scheduler drives one coroutine at a time on a single thread (the
+// runtime thread), so a plain global is equivalent here and avoids emulated TLS entirely. Keep real
+// thread_local on every other platform, where the CRT sets TLS up.
+Scheduler::Script* t_current = nullptr;
+#else
 thread_local Scheduler::Script* t_current = nullptr;
+#endif
 
 void RunBody(Scheduler::Script* s) {
     try {

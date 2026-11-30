@@ -38,6 +38,28 @@ add_executable(shvi_ps5_elfmap_tests tests/ps5/elfmap_tests.c ${SHVI_ROOT}/platf
 target_include_directories(shvi_ps5_elfmap_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/payload)
 add_test(NAME ps5_elfmap COMMAND shvi_ps5_elfmap_tests)
 
+# The game-profile resolver (signatures, RVA fill, tick call-site walk, control page).
+add_executable(shvi_ps5_profile_tests tests/ps5/profile_tests.c ${SHVI_ROOT}/platforms/ps5/payload/profile.c)
+target_include_directories(shvi_ps5_profile_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/payload)
+add_test(NAME ps5_profile COMMAND shvi_ps5_profile_tests)
+
+# The native-handler call layout the per-frame control block + sound paths use.
+add_executable(shvi_ps5_native_call_tests tests/ps5/native_call_tests.c ${SHVI_ROOT}/platforms/ps5/runtime/native_call.c)
+target_include_directories(shvi_ps5_native_call_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/runtime)
+add_test(NAME ps5_native_call COMMAND shvi_ps5_native_call_tests)
+
+add_executable(shvi_ps5_flip_tests tests/ps5/flip_tests.c ${SHVI_ROOT}/platforms/ps5/runtime/flip.c)
+target_include_directories(shvi_ps5_flip_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/runtime)
+add_test(NAME ps5_flip COMMAND shvi_ps5_flip_tests)
+
+# The Scaleform/GFx scene builder (draw::Frame -> AS3 display-object ops); the game backend is PS5-only
+# and compiled out, so only the portable translation is linked.
+add_executable(shvi_ps5_scaleform_tests tests/ps5/scaleform_tests.cpp ${SHVI_ROOT}/platforms/ps5/runtime/draw_scaleform.cpp)
+_shvi_target_defaults(shvi_ps5_scaleform_tests)
+target_include_directories(shvi_ps5_scaleform_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/runtime)
+target_link_libraries(shvi_ps5_scaleform_tests PRIVATE shvi_engine)
+add_test(NAME ps5_scaleform COMMAND shvi_ps5_scaleform_tests)
+
 # The PS5 runtime + a mod as one image, built for the desktop: the same "dry run" a console runs.
 function(shvi_ps5_dryrun_test name mod_source)
   add_executable(${name} ${mod_source} ${SHVI_ENGINE_SOURCES} ${SHVI_PS5_RUNTIME_SOURCES})

@@ -2,6 +2,69 @@
 
 ## Done
 
+- **Build-specific profile inputs resolved by static RE** (2026-11-30, session 3): a headless IDA 9.5 session
+  against `analysis/gta6_ps5/game.i64` (per `IDAT_USAGE.md`) closed three of the four TODOs in
+  `runtime/game_profile.h`. Host-tested (`make -C platforms/ps5 ctest`, all suites pass), payload +
+  full CMake tree build `-Wall -Wextra` clean.
+  1. **Tick call-site.** Anchor = `PLAYER_PED_ID` (RVA 0x6C7C1D0): tiny, runs every frame. Its first
+     internal `call rel32` (RVA 0x6C7C1FB) targets the native-lock acquire `sub_800001050` (RVA 0x1050) —
+     a distinctive, stable callee. The loader now resolves `tick_callsite`/`tick_return` from the anchor
+     bytes at install (`shvi_profile_resolve_tick` → `shvi_profile_find_callsite`), instead of expecting a
+     pre-filled RVA. Because the anchor fires many times per frame, the tick thunk was switched from the
+     bare `runtime_frame` to `shvi_ps5_tick_enter`, which reads the game frame counter (int32 at RVA
+     0xE799614, from `GET_FRAME_COUNT`) and drives `runtime_frame_at` — so the menu still ticks exactly
+     once per frame. New profile field `frame_count` (ABI bumped to 2). Confirmed against the real ELF
+     bytes in `tests/ps5/profile_tests.c` (`test_resolve_tick`).
+  2. **GFx::Value ABI (corrected).** Resolved from the game's own value converter `sub_801D4CBA0` (which
+     SetMember/GetMember feed): the type tag is at **+0x18** and the value union at **+0x20** (a 0x28-byte
+     struct), **not** the compact `{+0x00,+0x08,+0x10}` layout the first cut assumed — the type and value
+     were landing at the wrong offsets, so the marshalled draw would have written garbage. Tags:
+     `VT_Number=5`, `VT_String=6`, `VT_DisplayObject=0xA` (was 8). The struct moved to the always-compiled
+     part of `draw_scaleform.cpp` with `static_assert`s, so the host `test_scaleform` build now verifies the
+     ABI.
+  3. **DISABLE_CONTROL_ACTION id list.** `runtime_start` now installs a default control-block set via
+     `shvi_ps5_runtime_set_block_controls` (frontend nav/accept/cancel + aim/attack/melee). The values are
+     the long-stable GTA control enum (GTA V/online), flagged for console confirmation against VI; a mod can
+     override them. Only issued while the menu owns input and the handler is resolved.
+  - **Build-verification set.** Every hardcoded RVA now has expected prologue bytes in
+    `shvi_profile_default_checks`, run by the loader at install (logs a mismatch = "the build moved").
+  - **Still TODO (needs a console):** `hud_movie_root` + `txd_store` are runtime `.bss` pointers (the HUD
+    Scaleform movie is built live around RVA 0x1C8EA40 / the GFx subsystem; the movie `GFx::Movie*` is 0 in
+    the static image), so `FindHudMovie` stays returning false and the CPU rasterizer remains the draw
+    fallback until the pointer is walked on hardware.
+  - Fixed a pre-existing break: the CMake `shvi_loader` target was missing `profile.c`/`hooks.c` (the
+    payload Makefile had them), so `cmake --build` failed at link; added them.
+
+- **Hook wiring + Scaleform backend implemented and host-tested** (2026-11-30, session 2): the in-game
+  feature wiring behind `runtime/game_profile.h`. All pure logic is host-tested (`make -C platforms/ps5
+  test`, 6 C/C++ suites) and everything builds for the console (payload + `trainer.elf` link clean, new
+  exports in `.dynsym`). Not yet run on hardware (needs a careful console bring-up).
+  1. **Game-profile resolver** (`payload/profile.c/.h`, pure): IDA-style signature match
+     (`shvi_sig_*`), `game_base + RVA` fill of the profile/control page from the `game_profile.h` macros
+     (`game_base` from `kernel_dynlib_mapbase_addr(pid,0)`), a build-verification pass that confirms the
+     expected bytes sit at each resolved address, and a tick call-site walk (`shvi_profile_find_callsite`
+     recovers a `call rel32`'s callee). `tests/ps5/profile_tests.c`.
+  2. **Hooks + entry thunks**: the call-site patch builders (`shvi_callsite_call/_target` in `detour.c`,
+     tested); the runtime thunks (`runtime/hooks.cpp`) — a C++ `shvi_ps5_pad_thunk` (calls the saved
+     `scePadReadState`, then `shvi_ps5_runtime_pad` masks the menu's buttons) and a naked-asm
+     `shvi_ps5_tick_thunk` (ticks the runtime, tail-calls the saved callee); the per-frame
+     `DISABLE_CONTROL_ACTION` block (`runtime/native_call.c` + the control block in `runtime_frame`,
+     tested); and the console install/uninstall (`payload/hooks.c`: GOT swap + call-site detour + control
+     page, driven by the new `--run` payload mode `shvi_run.elf`). The runtime↔loader seam is one global,
+     `shvi_ps5_runtime_ctrl`, pointing at the control page.
+  3. **Scaleform/GFx draw backend** (`runtime/draw_scaleform.cpp`): `shvi_ps5_runtime_draw_scaleform`
+     translates a `draw::Frame` into AS3 display objects (rect → `Sprite` + `graphics.drawRect`, text →
+     `TextField` with styled `htmlText`) through the HUD movie's GFx API. The translation is host-tested
+     with a recording backend (`tests/ps5/scaleform_tests.cpp`); the game-facing `GameGfxBackend` (the
+     `GFx::Value` ABI + the profile's CreateObject/SetMember/GetMember/Invoke) is PS5-only.
+  - **Still build-specific TODO** (need an IDA 9.5 session, as the header notes): `tick_callsite` (so the
+    tick hook actually installs — until then `--run` leaves the runtime resident but un-ticked and says
+    so), `hud_movie_root` / `txd_store` (so the Scaleform path finds a movie — `FindHudMovie` returns
+    false until then, and the CPU rasterizer stays the fallback), the `GFx::Value` ABI constants, and the
+    `DISABLE_CONTROL_ACTION` id list (`shvi_ps5_runtime_set_block_controls`, empty by default).
+    **Update (session 3):** all but `hud_movie_root`/`txd_store` are now resolved (see the session-3 entry
+    above); those two are runtime pointers that need a console to walk.
+
 - **Mod runtime RUNNING INSIDE GTA VI, end-to-end on hardware** (2026-11-30): `shvi_mapstart.elf`
   (`-DSHVI_FORCE_MAP_IMAGE`) maps `trainer.elf` into GTA VI, runs its constructors, bootstraps the SDK
   CRT's libc, runs `shvi_ps5_runtime_start`, and the mod's plugin loads — klog from the game process:
@@ -95,9 +158,15 @@
 ## Blocked on a console run (ask the user first)
 
 - **Task 3** - send `hello_world.elf` to elfldr (optional now; the loader path is proven).
-- **Hook install** - with the runtime now resident and running in GTA VI (see Done, 2026-11-30),
-  the next hardware step is the flip/tick/pad hooks (tick detour → `runtime_frame`, pad GOT hook,
-  Scaleform draw). Do it carefully (it runs our bytes on a game thread).
+- **Hook install** - the hook wiring is now implemented and host-tested (see Done, 2026-11-30 session 2):
+  `shvi_run.elf` (`--run`) maps the runtime, installs the pad GOT hook + tick call-site detour + control
+  page, and starts the runtime. The remaining step is a careful console run (it patches game code and runs
+  our bytes on a game thread). As of session 3 the tick call-site, the `GFx::Value` ABI and the
+  `DISABLE_CONTROL_ACTION` id list are resolved and host-tested; only `hud_movie_root` (the HUD
+  `GFx::Movie*`, a runtime pointer) still needs the console, so the Scaleform path stays inert and the CPU
+  rasterizer draws until it is walked on hardware. On-hardware confirmations still pending: that the tick
+  anchor + frame-count dedup ticks once per frame, that the control-id numbering matches VI, and the
+  `GFx::Value` layout under a live movie.
 
 ## Deviations from the plan
 

@@ -237,6 +237,11 @@ resolve(pid_t pid, const char *sym) {
     return 0;
 }
 
+intptr_t
+remote_resolve(pid_t pid, const char *sym) {
+    return resolve(pid, sym);
+}
+
 /* ---- remote mmap/munmap convenience (resolve in libkernel, remote-call) --- */
 
 int64_t
@@ -256,6 +261,50 @@ remote_mmap(remote_ctx *c, size_t len, int prot, int *ok) {
     }
     *ok = 1;
     return addr;
+}
+
+int64_t
+remote_mmap_hint(remote_ctx *c, int64_t addr, size_t len, int prot, int *ok) {
+    *ok = 0;
+    intptr_t fn = resolve(c->pid, "mmap");
+    if (!fn) {
+        return -1;
+    }
+    /* A non-zero `addr` with NO MAP_FIXED is an advisory hint: the kernel returns a free region at or
+     * above it (never clobbering anything), so this is a safe way to ask for memory NEAR a target address
+     * -- used to land a reach-extending trampoline within +/-2 GiB of a game call-site. The caller checks
+     * the returned address and gives it back (remote_munmap) if it landed out of range. */
+    int rok = 0;
+    int64_t got = remote_call(c, fn, (uint64_t)addr, len, (uint64_t)prot,
+                              MAP_ANONYMOUS | MAP_PRIVATE, (uint64_t)-1, 0, &rok);
+    if (!rok || got == -1 || got == 0) {
+        return -1;
+    }
+    *ok = 1;
+    return got;
+}
+
+int64_t
+remote_mmap_fixed(remote_ctx *c, int64_t addr, size_t len, int prot, int *ok) {
+    *ok = 0;
+    intptr_t fn = resolve(c->pid, "mmap");
+    if (!fn) {
+        return -1;
+    }
+    /* MAP_FIXED places the mapping exactly at `addr`, replacing anything already there -- so the caller
+     * MUST have confirmed the range is unmapped first (kernel_get_vmem_protection < 0). Used to land a
+     * reach-extending trampoline within +/-2 GiB of a game call-site, which addr=0 (kernel-chosen, placed
+     * high) cannot guarantee. */
+    int rok = 0;
+    int64_t got = remote_call(c, fn, (uint64_t)addr, len, (uint64_t)prot,
+                              MAP_ANONYMOUS | MAP_PRIVATE | MAP_FIXED, (uint64_t)-1, 0, &rok);
+    if (!rok || got == -1 || got == 0) {
+        klog_printf("shvi: remote mmap_fixed(%#llx, len %#zx, prot %d) -> call ok %d, addr %#llx\n",
+                    (unsigned long long)addr, len, prot, rok, (unsigned long long)got);
+        return -1;
+    }
+    *ok = 1;
+    return got;
 }
 
 void

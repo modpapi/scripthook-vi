@@ -205,12 +205,17 @@ is_rel_branch(const uint8_t* p, int len) {
  * this long (the payload copies a whole page, so this is always satisfied). */
 #define SHVI_DETOUR_READ 32
 
-static void
-emit_abs_jmp(uint8_t* out, uint64_t dst) {
+void
+shvi_emit_abs_jmp(uint8_t out[14], uint64_t dst) {
     out[0] = 0xFF;
     out[1] = 0x25;
     out[2] = out[3] = out[4] = out[5] = 0;  /* [rip+0] */
     memcpy(&out[6], &dst, 8);
+}
+
+static void
+emit_abs_jmp(uint8_t* out, uint64_t dst) {
+    shvi_emit_abs_jmp(out, dst);
 }
 
 int
@@ -278,5 +283,28 @@ shvi_detour_build(shvi_detour* d, uint64_t target_addr, const uint8_t* code, uin
     /* Pad the patch region out to the stolen length with NOPs is the caller's job if it writes `stolen`
      * bytes; the patch itself is exactly patch_len and never longer than stolen. */
     d->stolen = stolen;
+    return 0;
+}
+
+/* ---- call-site redirect ------------------------------------------------------------------------- */
+
+int
+shvi_callsite_call(uint8_t out[5], uint64_t callsite_addr, uint64_t target) {
+    if (!out) return -1;
+    int64_t rel = (int64_t)(target - (callsite_addr + 5));
+    if (rel < -0x80000000LL || rel > 0x7FFFFFFFLL) return -2;
+    out[0] = 0xE8;
+    int32_t r = (int32_t)rel;
+    memcpy(&out[1], &r, 4);
+    return 0;
+}
+
+int
+shvi_callsite_target(const uint8_t code[5], uint64_t callsite_addr, uint64_t* callee) {
+    if (!code || !callee) return -1;
+    if (code[0] != 0xE8) return -1;
+    int32_t rel;
+    memcpy(&rel, &code[1], 4);
+    *callee = callsite_addr + 5 + (uint64_t)(int64_t)rel;
     return 0;
 }

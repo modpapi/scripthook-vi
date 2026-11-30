@@ -56,6 +56,12 @@ typedef struct shvi_ps5_surface {
 int      shvi_ps5_runtime_start(const shvi_ps5_runtime_config* cfg);
 void     shvi_ps5_runtime_frame(void);
 void     shvi_ps5_runtime_frame_at(uint64_t frame_id);
+/* Frame decoupling (PS5): the tick hook publishes the current frame id with _signal (trivial, on the
+ * game's hot thread); the loader-created runtime thread (_thread) picks it up and runs the engine frame
+ * off that thread via _pump (one frame per new id). _pump is also the host-test entry for the loop body. */
+void     shvi_ps5_runtime_signal(uint64_t frame_id);
+int      shvi_ps5_runtime_pump(void);
+void*    shvi_ps5_runtime_thread(void* arg);
 uint32_t shvi_ps5_runtime_pad(uint32_t buttons);
 /* Draws the newest menu frame; any thread. Returns the number of items drawn (0: nothing open). */
 int      shvi_ps5_runtime_draw(const shvi_ps5_surface* surface);

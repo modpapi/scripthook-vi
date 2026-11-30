@@ -27,6 +27,8 @@
 #include "elfmap.h"
 #include "dynsym.h"
 #include "imgmap.h"
+#include "hooks.h"
+#include "profile.h"
 
 #define LOG_DIR  "/data/shvi"
 #define LOG_PATH LOG_DIR "/hello.log"
@@ -222,10 +224,15 @@ run_preflight(pid_t pid) {
 }
 
 /* Map the first mod image into the game, run its C++ static constructors (DT_INIT_ARRAY), then call
- * shvi_ps5_runtime_start from inside the game. No hooks: the image sits resident and we detach. The
- * runtime's own klog banner is the proof its code ran inside GTA VI. */
+ * shvi_ps5_runtime_start from inside the game. The image sits resident and we detach. The runtime's own
+ * klog banner is the proof its code ran inside GTA VI.
+ *
+ * With `install_hooks`, after the runtime has started it installs the in-game hooks (pad GOT swap, tick
+ * call-site detour) and the control page (platforms/ps5/payload/hooks.c), so the mapped runtime is
+ * actually driven by the game instead of sitting idle. Installed AFTER the start call + detach so the
+ * host exists before any thunk can fire and so the install's own attach does not nest inside ours. */
 static int
-run_map_image(pid_t pid) {
+run_map_image(pid_t pid, int install_hooks) {
     char modpath[256];
     if (!first_mod_path(modpath, sizeof(modpath))) {
         notify("shvi: map-image: no mod image in %s", MODS_DIR);
@@ -331,11 +338,104 @@ run_map_image(pid_t pid) {
     }
     remote_munmap(&c, stk, kCallStack);
     remote_end(&c);
+
+    /* Install the in-game hooks now that the runtime is up and we have detached (hooks.c re-attaches for
+     * its own control-page mmap). Only when the runtime actually started; a failed start left nothing to
+     * drive. */
+    shvi_hooks_state hk;
+    int hrc = 0;
+    memset(&hk, 0, sizeof(hk));
+    if (install_hooks && start_ok) {
+        hrc = shvi_hooks_install(pid, &m, &img, elf, len, &hk);
+    }
     free(elf);
 
-    notify("shvi: image mapped at %#lx, init %d, runtime_start -> %lld, %s (game alive?)",
-           (unsigned long)m.base, irc, (long long)rc_start,
-           start_ok ? "RESIDENT" : "unmapped (failed)");
+    if (install_hooks) {
+        notify("shvi: mapped %#lx, start -> %lld, %s; hooks rc %d, PAD %s TICK %s, ctrl@%#llx",
+               (unsigned long)m.base, (long long)rc_start, start_ok ? "RESIDENT" : "unmapped",
+               hrc, (hk.installed & SHVI_PROF_PAD) ? "on" : "off", hk.tick_hooked ? "on" : "off",
+               (unsigned long long)hk.ctrl_addr);
+    } else {
+        notify("shvi: image mapped at %#lx, init %d, runtime_start -> %lld, %s (game alive?)",
+               (unsigned long)m.base, irc, (long long)rc_start,
+               start_ok ? "RESIDENT" : "unmapped (failed)");
+    }
+    /* 10 == the constructors / runtime_start faulted on the borrowed thread (the image was unmapped, so a
+     * retry is clean). This is intermittent -- the hijacked game thread's state during an early cutscene
+     * can make the first init_array call fault on its opening instruction, while an immediate re-map runs
+     * through -- so the dispatch retries on 10. Any other non-zero is a hard error that a retry won't fix. */
+    return start_ok ? 0 : 10;
+}
+
+/* Map + (optionally) hook, retrying the borrowed-thread start a few times if it faults (code 10). Each
+ * run_map_image attempt cleans up its own mapping on failure, so a retry starts from a clean slate. */
+static int
+run_map_image_retry(pid_t pid, int install_hooks) {
+    int rc = 10;
+    for (int attempt = 1; attempt <= 3 && rc == 10; ++attempt) {
+        if (attempt > 1) {
+            notify("shvi: start faulted on the borrowed thread; retry %d/3", attempt);
+        }
+        rc = run_map_image(pid, install_hooks);
+    }
+    return rc;
+}
+
+/* Read-only reconnaissance for the tick trampoline: where does the kernel place a hinted page relative to
+ * the game's low call-site, and what does the address space look like? Maps nothing resident and calls no
+ * game code -- it only attaches, mmaps scratch pages (immediately freed) and reads single bytes -- so it
+ * is safe to run repeatedly against a live (even already-injected) game without leaving state behind. */
+static int
+run_probe_tramp(pid_t pid) {
+    const uint64_t PAGE = 0x4000ull;
+    const uint64_t REACH = 0x78000000ull;
+    uint64_t base = shvi_game_base(pid);
+    if (!base) {
+        notify("shvi: probe: no game base");
+        return 1;
+    }
+    uint64_t callsite = base + SHVI_PS5_RVA_TICK_ANCHOR + 0x2B; /* the resolved tick call-site */
+    klog_printf("shvi: probe: game_base %#llx, tick callsite %#llx\n",
+                (unsigned long long)base, (unsigned long long)callsite);
+
+    /* 1) Layout + copyout-reliability sweep: is a 1-byte kernel read able to tell mapped from unmapped? */
+    static const uint64_t marks[] = {
+        0x10000ull, 0x400000ull, 0x4000000ull, 0x10000000ull, 0x40000000ull, 0x80000000ull,
+        0x100000000ull, 0x180000000ull, 0x200000000ull, 0x200100000ull, 0x208000000ull, 0x400000000ull,
+    };
+    for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); ++i) {
+        uint8_t b = 0;
+        int rc = kernel_proc_copyout(pid, (intptr_t)marks[i], &b, 1);
+        klog_printf("shvi: probe: read %#llx -> %s\n", (unsigned long long)marks[i],
+                    rc ? "UNMAPPED" : "mapped");
+    }
+
+    /* 2) Hint sweep: ask the kernel for a free page at/above each hint; log where it actually lands. */
+    const uint64_t below2 = callsite > 0x40000000ull ? (callsite - 0x40000000ull) & ~(PAGE - 1) : PAGE;
+    const uint64_t below1 = callsite > 0x04000000ull ? (callsite - 0x04000000ull) & ~(PAGE - 1) : PAGE;
+    uint64_t hints[] = {
+        below2, below1, (callsite + 0x01000000ull) & ~(PAGE - 1),
+        0x10000000ull, 0x30000000ull, 0x50000000ull, 0x70000000ull, 0x100000000ull,
+    };
+    for (size_t i = 0; i < sizeof(hints) / sizeof(hints[0]); ++i) {
+        remote_ctx c;
+        if (remote_begin(&c, pid)) {
+            remote_end(&c);
+            continue;
+        }
+        int ok = 0;
+        int64_t got = remote_mmap_hint(&c, (int64_t)hints[i], PAGE, PROT_READ | PROT_WRITE, &ok);
+        if (ok) {
+            uint64_t d = (uint64_t)got > callsite ? (uint64_t)got - callsite : callsite - (uint64_t)got;
+            klog_printf("shvi: probe: hint %#llx -> %#llx (dist %#llx, %s)\n", (unsigned long long)hints[i],
+                        (unsigned long long)got, (unsigned long long)d, d < REACH ? "IN RANGE" : "too far");
+            remote_munmap(&c, got, PAGE);
+        } else {
+            klog_printf("shvi: probe: hint %#llx -> mmap failed\n", (unsigned long long)hints[i]);
+        }
+        remote_end(&c);
+    }
+    notify("shvi: probe-tramp done (see klog)");
     return 0;
 }
 
@@ -362,6 +462,12 @@ main(int argc, char *argv[]) {
 #ifdef SHVI_FORCE_MAP_IMAGE
     mode = "--map-image";
 #endif
+#ifdef SHVI_FORCE_RUN
+    mode = "--run";
+#endif
+#ifdef SHVI_FORCE_PROBETRAMP
+    mode = "--probe-tramp";
+#endif
 
     pid_t pid = find_game(name);
     if (pid < 0) {
@@ -374,9 +480,20 @@ main(int argc, char *argv[]) {
         return run_preflight(pid);
     }
 
+    if (mode && !strcmp(mode, "--probe-tramp")) {
+        /* Read-only: where can a tick trampoline land relative to the game's call-site? Leaves no state. */
+        return run_probe_tramp(pid);
+    }
+
     if (mode && !strcmp(mode, "--map-image")) {
         /* Map the mod image and run shvi_ps5_runtime_start inside the game (no hooks). */
-        return run_map_image(pid);
+        return run_map_image_retry(pid, 0);
+    }
+
+    if (mode && !strcmp(mode, "--run")) {
+        /* Map + start the runtime AND install the in-game hooks (pad, tick) + control page, so the menu
+         * runs driven by the game. */
+        return run_map_image_retry(pid, 1);
     }
 
     if (mode && !strcmp(mode, "--jit-selftest")) {

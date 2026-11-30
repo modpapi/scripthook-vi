@@ -14,13 +14,19 @@ ELF   := $(BUILD)/shvi_loader.elf
 JIT   := $(BUILD)/shvi_jit_selftest.elf
 PRE   := $(BUILD)/shvi_preflight.elf
 MAP   := $(BUILD)/shvi_mapstart.elf
+RUN   := $(BUILD)/shvi_run.elf
+PROBE := $(BUILD)/shvi_probetramp.elf
 
 CFLAGS := -Wall -Wextra -g -O2
 
-SRCS := main.c proc.c proc_select.c inject.c elfmap.c dynsym.c imgmap.c
-HDRS := proc.h inject.h elfmap.h dynsym.h imgmap.h
+SRCS := main.c proc.c proc_select.c inject.c elfmap.c dynsym.c imgmap.c profile.c hooks.c
+HDRS := proc.h inject.h elfmap.h dynsym.h imgmap.h profile.h hooks.h detour.h \
+        ../runtime/game_profile.h
 
-all: $(ELF) $(JIT) $(PRE) $(MAP)
+all: $(ELF) $(JIT) $(PRE) $(MAP) $(RUN) $(PROBE)
+
+# detour.c is only referenced by hooks.c (the call-site builders); compile it in for the run payload.
+SRCS += detour.c
 
 $(ELF): $(SRCS) $(HDRS)
 	mkdir -p $(BUILD)
@@ -40,6 +46,16 @@ $(PRE): $(SRCS) $(HDRS)
 $(MAP): $(SRCS) $(HDRS)
 	mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) -DSHVI_FORCE_MAP_IMAGE -o $@ $(SRCS)
+
+# Same code, forced into run: map + start the runtime AND install the in-game hooks + control page.
+$(RUN): $(SRCS) $(HDRS)
+	mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -DSHVI_FORCE_RUN -o $@ $(SRCS)
+
+# Same code, forced into the read-only tick-trampoline reconnaissance (no argv, leaves no state in-game).
+$(PROBE): $(SRCS) $(HDRS)
+	mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -DSHVI_FORCE_PROBETRAMP -o $@ $(SRCS)
 
 clean:
 	rm -rf $(BUILD)
