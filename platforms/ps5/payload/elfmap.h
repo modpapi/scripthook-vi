@@ -88,6 +88,11 @@ int shvi_elf_reloc_at(const shvi_elf_image *img, const uint8_t *elf, int i, shvi
 /* The image-relative vaddr (st_value) of the defined export `name`, or 0 if absent/undefined. */
 uint64_t shvi_elf_find_export(const shvi_elf_image *img, const uint8_t *elf, const char *name);
 
+/* Resolve `name` to its image-relative vaddr using the full section-header symbol table (.symtab, which
+ * includes GLOBAL and LOCAL symbols the dynamic table omits), or 0 if absent. Used to reach the SDK CRT
+ * startup helpers and libc-dispatch objects that _start would normally initialize. */
+uint64_t shvi_elf_find_any_symbol(const uint8_t *elf, size_t len, const char *name);
+
 /* The image's DT_INIT_ARRAY (C++ static constructors): sets *vaddr (image-relative) and *count (0 if
  * none). The mapper runs these, in order, after relocations and before the runtime entry point; each
  * entry is an 8-byte function pointer that the RELATIVE relocations patch to an absolute address at the

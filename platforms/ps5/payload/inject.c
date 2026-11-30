@@ -199,6 +199,16 @@ remote_call(remote_ctx *c, intptr_t fn,
         klog_printf("shvi: remote call %#lx did not return: status %#x sig %d rip %#lx rsp %#lx\n",
                     (unsigned long)fn, status, WIFSTOPPED(status) ? WSTOPSIG(status) : -1,
                     (unsigned long)after.r_rip, (unsigned long)after.r_rsp);
+        /* On a fault through a null/bad function pointer the CPU has already pushed the caller's return
+         * address, so [rsp] is the call site. Dump a few stack words to locate it (subtract the image
+         * base from the first word that lands in the image to get the offending offset). */
+        uint64_t frame[6] = {0};
+        if (!target_read(c->pid, (intptr_t)after.r_rsp, frame, sizeof(frame))) {
+            klog_printf("shvi: remote call fault stack @%#lx: %#lx %#lx %#lx %#lx %#lx %#lx\n",
+                        (unsigned long)after.r_rsp, (unsigned long)frame[0], (unsigned long)frame[1],
+                        (unsigned long)frame[2], (unsigned long)frame[3], (unsigned long)frame[4],
+                        (unsigned long)frame[5]);
+        }
         *ok = 0;
         return -1;
     }
@@ -256,6 +266,23 @@ remote_munmap(remote_ctx *c, int64_t addr, size_t len) {
     }
     int rok = 0;
     remote_call(c, fn, (uint64_t)addr, len, 0, 0, 0, 0, &rok);
+}
+
+int
+remote_mprotect(remote_ctx *c, int64_t addr, size_t len, int prot) {
+    intptr_t fn = resolve(c->pid, "mprotect");
+    if (!fn) {
+        klog_printf("shvi: resolve mprotect failed\n");
+        return -1;
+    }
+    int rok = 0;
+    int64_t rc = remote_call(c, fn, (uint64_t)addr, len, (uint64_t)prot, 0, 0, 0, &rok);
+    if (!rok || rc != 0) {
+        klog_printf("shvi: remote mprotect(%#llx, %#zx, %d) -> call ok %d, ret %lld\n",
+                    (unsigned long long)addr, len, prot, rok, (long long)rc);
+        return -1;
+    }
+    return 0;
 }
 
 /* ---- the milestone: write a line from inside the target ------------------ */

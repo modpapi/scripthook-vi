@@ -60,6 +60,14 @@ int64_t remote_mmap(remote_ctx *c, size_t len, int prot, int *ok);
 /* Convenience: remote munmap(addr, len) in the target (used to roll back a failed mapping). */
 void remote_munmap(remote_ctx *c, int64_t addr, size_t len);
 
+/* Convenience: the target calls the REAL mprotect(addr, len, prot) syscall on its own address space.
+ * Unlike kernel_mprotect (which only rewrites a vm_map_entry's protection byte and never splits an
+ * entry), the real syscall clips/splits the entry at [addr, addr+len) and runs pmap_protect, so a
+ * per-segment protection sticks instead of clobbering the whole mapping. The syscall rejects +EXEC on
+ * anonymous memory (W^X), so this is only for the non-executable segments; executable ones still use
+ * kernel_mprotect. Returns 0 on success, -1 on failure (resolve/call error or a non-zero syscall ret). */
+int remote_mprotect(remote_ctx *c, int64_t addr, size_t len, int prot);
+
 /* Attach to `pid`, append `line` to `path` (creating it) from inside the
  * target by remote-calling its libkernel open/write/close, then detach.
  * On success, *out_fd receives the fd the target's open() returned (for the

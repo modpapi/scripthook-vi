@@ -2,6 +2,37 @@
 
 ## Done
 
+- **Mod runtime RUNNING INSIDE GTA VI, end-to-end on hardware** (2026-11-30): `shvi_mapstart.elf`
+  (`-DSHVI_FORCE_MAP_IMAGE`) maps `trainer.elf` into GTA VI, runs its constructors, bootstraps the SDK
+  CRT's libc, runs `shvi_ps5_runtime_start`, and the mod's plugin loads — klog from the game process:
+  `[pid:129] [shvi] ScriptHook VI PS5 runtime: ABI 1.7, platform ps5` / `[shvi] mod: shvi_plugin_load
+  -> 0` / `init 0, runtime_start -> 0, RESIDENT`. Game alive. Three bugs fixed to get here:
+  1. **Executable mapping** (`imgmap.c`): `kernel_mprotect` (SDK `kernel_set_vmem_protection`) only
+     rewrites one protection byte per *whole vm_map entry* and never splits, so flipping each segment of
+     the single-`mmap` image hit the same entry and the last data-RW poke clobbered text's R-X (first
+     instruction fetch faulted). Fix, matching ps5-payload-dev elfldr: exec segment → `kernel_mprotect`
+     (byte-poke; the real `mprotect` syscall rejects +EXEC on anon under W^X), non-exec segments → the
+     real `mprotect` syscall (new `remote_mprotect`, which splits the entry + runs `pmap_protect`). Text
+     is the first PT_LOAD, so it ends isolated at R-X and is never re-coalesced. `post-protect exec seg
+     0 -> readback 5` persists.
+  2. **CRT libc bootstrap** (`shvi_image_crt_init`): imgmap runs init_array + the entry only, never the
+     ELF `_start`, so the SDK libc's runtime-resolved `.bss` dispatch pointers (`ptr_syscall`,
+     `vsnprintf`, …) stayed null and `klog_printf` null-called. Fix seeds `ptr_syscall` = `getpid + 0xa`
+     (the libkernel syscall gate `__crt_syscall_init` uses; sanity-checked `0f 05`) and writes the
+     `.bss` dispatch pointers directly with the payload-side `shvi_dlsym_game` resolver (the in-game
+     `sys_dynlib_dlsym` syscall that `__klog_init` uses fails for `vsnprintf` inside GTA VI). CRT symbol
+     addresses come from `shvi_elf_find_any_symbol` (new `.symtab` section-header parser; they are not in
+     `.dynsym`).
+  3. **Call stack + cleanup** (`main.c`): the start call runs on a dedicated mmap'd 256 KiB stack (the
+     borrowed game thread has no deep headroom); failure-path munmaps run on the thread's scratch stack
+     (`stack_top = 0`), not the call stack they free, so a failed run no longer leaks the image (which
+     had exhausted the game's ~3-4 MiB mmap budget after ~3 sends). A stack-dump in `remote_call`'s fault
+     path (`[rsp]` = caller return address) pinpoints null-call sites.
+
+  Next hardware step: the hooks (tick detour → `runtime_frame`, pad GOT hook, Scaleform draw). To
+  re-test the mapping run, restart GTA VI first — re-sending while the image is RESIDENT hits the
+  `g_host != 0` guard (`runtime_start` → `SHVI_E_INVALID_ARG`) and leaks a second image.
+
 - **Image analyzer + import preflight + remote mapper** (2026-11-27): the loader can now parse a mod
   ELF and map it into the game.
   - `elfmap.c/.h` (pure, host-tested): parses an ET_DYN x86-64 image into load segments, relocations
@@ -64,9 +95,9 @@
 ## Blocked on a console run (ask the user first)
 
 - **Task 3** - send `hello_world.elf` to elfldr (optional now; the loader path is proven).
-- **Mapping run** - map `trainer.elf` into the game and call `shvi_ps5_runtime_start`, then install
-  the flip/tick/pad hooks. This is the next hardware step; do it carefully (it runs our bytes on a
-  game thread).
+- **Hook install** - with the runtime now resident and running in GTA VI (see Done, 2026-11-30),
+  the next hardware step is the flip/tick/pad hooks (tick detour → `runtime_frame`, pad GOT hook,
+  Scaleform draw). Do it carefully (it runs our bytes on a game thread).
 
 ## Deviations from the plan
 

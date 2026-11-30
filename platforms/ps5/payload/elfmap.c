@@ -288,6 +288,68 @@ uint64_t shvi_elf_find_export(const shvi_elf_image *img, const uint8_t *elf, con
     return 0;
 }
 
+uint64_t shvi_elf_find_any_symbol(const uint8_t *elf, size_t len, const char *name) {
+    /* shvi_elf_find_export only sees the dynamic symbol table (DT_SYMTAB = .dynsym), which carries just
+     * the mod's exported entry points. The SDK CRT's startup helpers (__klog_init) and its libc-dispatch
+     * objects (ptr_syscall) are GLOBAL/LOCAL symbols that live only in the full .symtab, so resolve those
+     * by walking the section headers for SHT_SYMTAB (type 2) and its linked string table. Returns the
+     * symbol's image-relative vaddr (st_value), or 0 if not found. */
+    if (!elf || len < 0x40) {
+        return 0;
+    }
+    uint64_t shoff = rd64(elf + 0x28);
+    uint16_t shentsize = rd16(elf + 0x3a);
+    uint16_t shnum = rd16(elf + 0x3c);
+    if (shoff == 0 || shentsize < 64) {
+        return 0;
+    }
+    for (uint16_t i = 0; i < shnum; i++) {
+        uint64_t sh = shoff + (uint64_t)i * shentsize;
+        if (!in_bounds(sh, 64, len)) {
+            break;
+        }
+        if (rd32(elf + sh + 4) != 2 /* SHT_SYMTAB */) {
+            continue;
+        }
+        uint64_t symoff = rd64(elf + sh + 0x18);
+        uint64_t symsz = rd64(elf + sh + 0x20);
+        uint32_t link = rd32(elf + sh + 0x28);
+        uint64_t entsz = rd64(elf + sh + 0x38);
+        if (entsz == 0) {
+            entsz = 24;
+        }
+        uint64_t strsh = shoff + (uint64_t)link * shentsize;
+        if (!in_bounds(strsh, 64, len)) {
+            continue;
+        }
+        uint64_t stroff = rd64(elf + strsh + 0x18);
+        uint64_t strsz = rd64(elf + strsh + 0x20);
+        uint64_t n = symsz / entsz;
+        for (uint64_t s = 0; s < n; s++) {
+            uint64_t so = symoff + s * entsz;
+            if (!in_bounds(so, 24, len)) {
+                break;
+            }
+            uint32_t st_name = rd32(elf + so);
+            uint64_t st_value = rd64(elf + so + 8);
+            if (st_name == 0 || st_value == 0) {
+                continue;
+            }
+            if (strsz && st_name >= strsz) {
+                continue;
+            }
+            uint64_t noff = stroff + st_name;
+            if (noff >= len) {
+                continue;
+            }
+            if (strcmp((const char *)(elf + noff), name) == 0) {
+                return st_value;
+            }
+        }
+    }
+    return 0;
+}
+
 int shvi_elf_imports(const shvi_elf_image *img, const uint8_t *elf, const char **names, int max) {
     int count = 0;
     int total = shvi_elf_reloc_count(img);

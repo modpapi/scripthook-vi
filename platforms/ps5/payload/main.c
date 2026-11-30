@@ -267,14 +267,18 @@ run_map_image(pid_t pid) {
         free(elf);
         return 7;
     }
-    /* Constructors and shvi_ps5_runtime_start (host, plugin load, the mod's setup) need far more stack
-     * than the few KiB left below the borrowed thread's scratch: give them their own 256 KiB (GTA VI has
-     * only ~3-4 MiB of mmap budget free after launch, proven on hardware). It stays mapped (the runtime may
-     * keep pointers into frames it created there). */
+    /* Constructors and shvi_ps5_runtime_start (host init, plugin load, the mod's setup) need far more
+     * stack than the few KiB of scratch below the borrowed thread's saved rsp. The borrowed thread does
+     * NOT have megabytes of spare stack below the capture point -- proven on hardware (2026-11-30): running
+     * the call at c.scratch - 0x20000 faulted on the first constructor's opening `push %rbp` (sig 11, rip
+     * at the push, rsp == c.scratch - 0x20000, i.e. past the mapped stack). Give the call its own mmap'd
+     * 256 KiB stack instead. GTA VI has only ~3-4 MiB of mmap budget free, so this stack is unmapped once
+     * the synchronous call returns, and the image is unmapped too if the run failed. */
     const size_t kCallStack = 256u << 10;
     int sok = 0;
     int64_t stk = remote_mmap(&c, kCallStack, PROT_READ | PROT_WRITE, &sok);
     if (!sok) {
+        remote_munmap(&c, (int64_t)m.base, m.span);
         remote_end(&c);
         notify("shvi: map-image: no stack for the start call");
         free(elf);
@@ -282,25 +286,56 @@ run_map_image(pid_t pid) {
     }
     c.stack_top = (intptr_t)(stk + (int64_t)kCallStack - 64);
 
+    /* The ELF entry point (_start) that would initialize the SDK CRT's libc dispatch is never run on this
+     * path, so bootstrap it ourselves (seed ptr_syscall + the .bss libc dispatch pointers). Without this
+     * the first libc call inside a constructor or runtime_start faults through a null .bss pointer. */
+    int crc = shvi_image_crt_init(pid, &m, elf, len, &c);
+    if (crc != 0) {
+        c.stack_top = 0; /* unmap off the scratch stack, not the call stack being freed (see below) */
+        remote_munmap(&c, (int64_t)m.base, m.span);
+        remote_munmap(&c, stk, kCallStack);
+        remote_end(&c);
+        notify("shvi: map-image: CRT libc bootstrap failed (%d)", crc);
+        free(elf);
+        return 9;
+    }
+
     int irc = shvi_image_run_init(&c, &m, &img);
     int64_t rc_start = -1;
+    int start_ok = 0;
     if (irc == 0) {
-        /* A zeroed shvi_ps5_runtime_config (NULL paths keep defaults; to_stdout=0). */
+        /* A zeroed shvi_ps5_runtime_config (NULL paths keep defaults; to_stdout=0). Staged at c.scratch
+         * (the borrowed thread's own scratch), independent of the mmap'd call stack above. */
         uint8_t cfg[32];
         memset(cfg, 0, sizeof(cfg));
         if (!kernel_proc_copyin(pid, cfg, (intptr_t)c.scratch, sizeof(cfg))) {
-            int ok = 0;
-            rc_start = remote_call(&c, (intptr_t)start, (uint64_t)c.scratch, 0, 0, 0, 0, 0, &ok);
-            if (!ok) {
+            rc_start = remote_call(&c, (intptr_t)start, (uint64_t)c.scratch, 0, 0, 0, 0, 0, &start_ok);
+            if (!start_ok) {
                 rc_start = -999;
             }
         }
     }
+
+    /* The synchronous call has returned, so nothing references the call stack any more -- reclaim its
+     * 256 KiB. Keep the image resident only when the runtime actually started; otherwise unmap the whole
+     * span (we are still attached) so a failed run does not leak ~1 MiB of the game's scarce mmap budget --
+     * repeated debug sends otherwise exhaust it and even the image mmap starts failing.
+     *
+     * Run these munmaps on the borrowed thread's OWN scratch stack, not the mmap'd call stack: unmapping
+     * stk while a remote_call is using it as its stack faults on the callee's return (the call pushes the
+     * int3 trampoline onto stk, which munmap then frees), so the image munmap after it never runs and the
+     * image leaks. Clearing stack_top makes remote_call fall back to c.scratch - 0x200. */
+    c.stack_top = 0;
+    if (!start_ok) {
+        remote_munmap(&c, (int64_t)m.base, m.span);
+    }
+    remote_munmap(&c, stk, kCallStack);
     remote_end(&c);
     free(elf);
 
-    notify("shvi: image mapped at %#lx, init %d, runtime_start -> %lld (game alive?)",
-           (unsigned long)m.base, irc, (long long)rc_start);
+    notify("shvi: image mapped at %#lx, init %d, runtime_start -> %lld, %s (game alive?)",
+           (unsigned long)m.base, irc, (long long)rc_start,
+           start_ok ? "RESIDENT" : "unmapped (failed)");
     return 0;
 }
 
