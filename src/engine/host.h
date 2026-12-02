@@ -43,6 +43,27 @@ private:
     std::uint64_t ret_[4] = {};
 };
 
+// How the async "script function" ABI (1.6/1.7) reaches the game: calling the game's own script-VM
+// wrappers (spawn a ped/object/vehicle, which return a Task), and pinning a returned object so the
+// script runtime does not reclaim it. All calls come from a script or tick callback, on a game script
+// thread. The default backend supports none of it (UNSUPPORTED), as on a Windows build whose profile
+// lacks the targets.
+class ScriptBackend {
+public:
+    virtual ~ScriptBackend() = default;
+    // Run program `programHash`'s function at `codeOffset` with `argc` cells, writing `retc` result cells.
+    virtual int CallFunction(std::uint32_t /*programHash*/, std::uint32_t /*codeOffset*/,
+                             const std::uint64_t* /*args*/, std::uint32_t /*argc*/, std::uint64_t* /*ret*/,
+                             std::uint32_t /*retc*/) {
+        return SHVI_E_UNSUPPORTED;
+    }
+    // Hold a strong, script-owned reference to a script object; *pin is an opaque id for Unpin.
+    virtual int PinObject(std::uint64_t /*object*/, std::uint64_t* /*pin*/) { return SHVI_E_UNSUPPORTED; }
+    virtual int UnpinObject(std::uint64_t /*pin*/) { return SHVI_E_UNSUPPORTED; }
+};
+
+class NullScripts final : public ScriptBackend {};
+
 struct HostConfig {
     std::string gameName = "GTA VI";
     std::uint32_t gameBuild = 0;
@@ -50,6 +71,7 @@ struct HostConfig {
     std::function<void(const char*)> log;       // one line, no newline
     Scheduler::Clock clock;                     // ms; default steady_clock
     NativeBackend* natives = nullptr;           // default NullNatives
+    ScriptBackend* scripts = nullptr;           // default NullScripts
     std::function<void*(void*)> ownerOf;        // address -> module; default: platform lookup
 };
 
@@ -87,6 +109,8 @@ private:
     HostConfig cfg_;
     NullNatives nullNatives_;
     NativeBackend* natives_;
+    NullScripts nullScripts_;
+    ScriptBackend* scripts_;
     Scheduler scheduler_;
     shvi_api api_{};
     std::atomic<bool> blocked_{false};

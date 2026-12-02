@@ -6,6 +6,11 @@
 </p>
 
 <p align="center">
+  <sub>A research and education project that uses reverse engineering. It shares no proprietary files.
+  See <a href="#purpose-and-rules">Purpose and rules</a>.</sub>
+</p>
+
+<p align="center">
   <img alt="status" src="https://img.shields.io/badge/status-pre--alpha-orange">
   <img alt="abi" src="https://img.shields.io/badge/ABI-1.7-blue">
   <img alt="target" src="https://img.shields.io/badge/target-GTA%20VI%201.0.2.1%20(Xbox%20Series%20exe)-lightgrey">
@@ -19,16 +24,17 @@
 
 > [!IMPORTANT]
 > **There is no GTA VI PC build yet.** Everything here runs today against the **Xbox Series executable
-> (`game_scarlett_master.exe`, version 1.0.2.1)**, executed on Windows by a work-in-progress
-> **Xbox-to-PC compatibility layer based on [VIctory](#how-it-runs-today-the-victory-host)**
-> (the fork in use is p1nkman-VI). The hook is loaded into that process through a small host patch.
+> (`game_scarlett_master.exe`, version 1.0.2.1)**. Windows runs that executable through a
+> work-in-progress **Xbox-to-PC compatibility layer based on [VIctory](#how-it-runs-today-the-victory-host)**
+> (the fork in use is p1nkman-VI). A small host patch loads the hook into that process.
 >
-> All signatures, offsets and native tables are **per game build** and must be re-derived for every
-> version (and for the PC release). The goal of the project is a **generic hook**: one core, plus a small
-> per-build profile produced by tools in this repo, rather than a hook tied to a single build.
+> All signatures, offsets and native tables are **per game build**. You must re-derive them for every
+> version, and for the PC release. The project's goal is a **generic hook**: one core, plus a small
+> per-build profile that the tools in this repository produce. The hook is not tied to a single build.
 
 ## Contents
 
+- [Purpose and rules](#purpose-and-rules)
 - [What it is](#what-it-is)
 - [One engine, every platform: PC, PS5, simulator](#one-engine-every-platform-pc-ps5-simulator)
 - [Screenshots](#screenshots)
@@ -44,14 +50,35 @@
 - [Scope and rules](#scope-and-rules)
 - [Docs](#docs)
 
+## Purpose and rules
+
+ScriptHook VI is a research and education project. It studies GTA VI with reverse engineering. It is
+a modding engine. Its design comes from an earlier modding engine that older titles used.
+
+The project keeps these rules:
+
+- **Research and education only.** The project is non-commercial. It shows how the game loads and
+  runs script mods.
+- **No proprietary files.** The repository holds no game files and no game-derived content. The
+  project never shares or distributes such files. To run or rebuild anything, you use your own legal
+  copy of the game.
+- **Story mode and offline only.** The hook runs only in single-player story mode. The online guard
+  turns the hook off for the session when it finds an online session or an anti-cheat client. The
+  project adds no evasion code.
+- **PS5 support follows the community rules.** The PS5 platform uses only open-source homebrew tools.
+  It uses no Sony SDK material. It shares or distributes no proprietary files. Keep the console off
+  PSN.
+- **No affiliation.** Rockstar Games and Take-Two Interactive do not endorse this project. GTA VI is
+  their trademark. The screenshots show the game only for identification and documentation.
+
 ## What it is
 
-ScriptHook VI does for GTA VI what ScriptHookV did for GTA V: it loads plugins (`.asi`) into the game and
-lets them run script code every frame, call the game's natives, read the world and draw a menu.
+ScriptHook VI does for GTA VI what ScriptHookV did for GTA V. It loads plugins (`.asi`) into the game.
+The plugins run script code every frame, call the game's natives, read the world and draw a menu.
 
-GTA VI is not GTA V with new content. The script VM is a C#-like IL runtime with linked modules, natives
-have no stable name hashes (the VM calls handlers by build-specific code offset), and entity handles are
-16-byte GUIDs. So the hook is written from the VI binary, not ported from GTA V:
+GTA VI is not GTA V with new content. Its script VM is a C#-like IL runtime with linked modules. The
+natives have no stable name hashes, because the VM calls handlers by a build-specific code offset. The
+entity handles are 16-byte GUIDs. So the hook comes from the VI binary. It is not a port of GTA V:
 
 | Piece | What it does |
 |---|---|
@@ -67,7 +94,7 @@ have no stable name hashes (the VM calls handlers by build-specific code offset)
 
 ## One engine, every platform: PC, PS5, simulator
 
-One mod source builds for every platform. The SDK picks the binary format, and the `shvi` CLI does the rest:
+One mod source builds for every platform. The SDK picks the binary format. The `shvi` CLI does the rest:
 
 ```sh
 shvi new                      # guided: name, platforms (PC / PS5), language (C++ / C), template, CI workflow
@@ -115,14 +142,14 @@ The mod developer guide is [docs/SDK.md](docs/SDK.md).
 
 Captured on 2026-11-26 (Xbox exe 1.0.2.1 under the VIctory-based layer, RTX 3090, 1920×1080, about 20 fps).
 The menu, the overlay and the coordinate line at the top left come from ScriptHook VI and the sample
-trainer. The root page counts the features bound for this build in each category: in that run 171 of
-181 were available, 51 of them experimental. The menu was opened with F4 and driven by keyboard.
+trainer. The root page counts the features bound for this build in each category. In that run 171 of
+181 were available, 51 of them experimental. F4 opened the menu, and the keyboard drove it.
 
 ## How it runs today: the VIctory host
 
-[VIctory](https://github.com/Marvisak/VIctory) is an open-source (GPL-3.0) layer that runs the Xbox Series build of GTA VI on
-Windows: it maps the title, provides the Xbox system libraries and translates the GPU work to D3D12.
-The fork used for the current runs is **p1nkman-VI** ([codeberg.org/p1nkman/p1nkman-VI](https://codeberg.org/p1nkman/p1nkman-VI), commit `9aaa9ec`; itself based on community VIctory forks).
+[VIctory](https://github.com/Marvisak/VIctory) is an open-source (GPL-3.0) layer. It runs the Xbox Series
+build of GTA VI on Windows. It maps the title, provides the Xbox system libraries and translates the GPU
+work to D3D12. The fork used for the current runs is **p1nkman-VI** ([codeberg.org/p1nkman/p1nkman-VI](https://codeberg.org/p1nkman/p1nkman-VI), commit `9aaa9ec`; itself based on community VIctory forks).
 
 ```
  victory.exe ─ maps game_scarlett_master.exe
@@ -135,12 +162,12 @@ The fork used for the current runs is **p1nkman-VI** ([codeberg.org/p1nkman/p1nk
 ```
 
 - The layer has **no plugin loading upstream**. `hosts/victory/load_host_dlls.patch` (about 60 lines,
-  GPL-3.0 like the code it patches) adds `VICTORY_LOAD_DLLS`: each listed DLL is loaded and its
-  `victory_on_title_mapped` export is called once the title is mapped, before any title code runs.
-- The hook needs nothing else from the layer. It copes with the layer's rewrites (for example `gs:[58h]`
-  TLS reads become a thunk call, and the hook calls the same thunk).
-- The layer itself is changing fast and each fork/commit behaves differently (frame rate, which data
-  folder works, which scenes play). The run recipe in [Run it](#run-it) is the one that works on the
+  GPL-3.0 like the code it patches) adds `VICTORY_LOAD_DLLS`. The layer loads each listed DLL and calls its
+  `victory_on_title_mapped` export once the title is mapped, before any title code runs.
+- The hook needs nothing else from the layer. It copes with the layer's rewrites. For example, `gs:[58h]`
+  TLS reads become a thunk call, and the hook calls the same thunk.
+- The layer itself changes fast, and each fork or commit behaves differently in frame rate, in which data
+  folder works and in which scenes play. The run recipe in [Run it](#run-it) is the one that works on the
   commit above.
 
 **Why per-version adaptation is needed.** Three things are tied to one build of one platform:
@@ -151,8 +178,8 @@ The fork used for the current runs is **p1nkman-VI** ([codeberg.org/p1nkman/p1nk
 3. the **host glue**: the hosted start for the layer today, the proxy DLL for the PC build later.
 
 The generic part (scanner, invoker, fibers, guard, overlay, ABI, SDK, menu toolkit) is already
-build-independent. The roadmap below is about making the per-build part *generated* rather than written by
-hand: run `shvi_scan` and the NativeDB census on a new exe, get a profile and a table, done.
+build-independent. The roadmap below makes the per-build part *generated* instead of hand-written. You run
+`shvi_scan` and the NativeDB census on a new exe, and you get a profile and a table.
 
 ## Current progress
 
@@ -246,8 +273,8 @@ Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Build
 
-Requires Visual Studio 2022 or 2026 (MSVC, MASM) and CMake ≥ 3.24. MinHook v1.3.4 and Dear ImGui v1.93.0
-are fetched at configure time, pinned by commit.
+You need Visual Studio 2022 or 2026 (MSVC, MASM) and CMake ≥ 3.24. CMake fetches MinHook v1.3.4 and Dear
+ImGui v1.93.0 at configure time. It pins each one by commit.
 
 ```bat
 cmake -S . -B build -G "Visual Studio 18 2026" -A x64
@@ -261,7 +288,7 @@ tests), and `cmake -S . -B build/ps5 -DCMAKE_TOOLCHAIN_FILE=sdk/cmake/toolchains
 (`shvi_loader.elf` and the samples as PS5 mod images).
 
 The unit tests need no game. With your own copy of the exe, `-DSHVI_GTA6_XBOX_EXE=<path>` adds the offline
-signature and crossmap checks as ctests.
+signature checks and the crossmap checks as ctests.
 
 ### Check signatures offline
 
@@ -271,14 +298,14 @@ dist\tools\shvi_scan.exe <exe> --all                                :: every pro
 dist\tools\shvi_scan.exe <exe> --hash 144FC21D0 "Models\Adder"     :: call a pure u32(const char*, seed) by IDA VA
 ```
 
-The exe is mapped like the loader would map it (sections at their RVAs, relocations applied) but never
-started. Only pure functions such as the string hash are ever called.
+The tool maps the exe like the loader does, with sections at their RVAs and relocations applied. It never
+starts the exe. It calls only pure functions, such as the string hash.
 
 ## Run it
 
 ### Under the VIctory-based layer (today)
 
-You need your own legally obtained copy of the Xbox build, and a build of the layer with
+You need your own legal copy of the Xbox build. You also need a build of the layer with
 `hosts/victory/load_host_dlls.patch` applied.
 
 1. Build and install ScriptHook VI (above).
@@ -297,13 +324,13 @@ You need your own legally obtained copy of the Xbox build, and a build of the la
    back.
 
 `<game>\shvi\shvi.log` shows `(hosted start)`, the scan report, the DXGI hooks, the guard's mode changes,
-the script inventory and plugin results. The layer's own README warnings apply: it runs your copy of the
-game and can hang the GPU.
+the script inventory and the plugin results. The layer's own README warnings apply: it runs your copy of
+the game and can hang the GPU.
 
 ### On the PC build (when it exists)
 
-Copy `dist/game/*` into the game folder (`dinput8.dll`, `shvi\shvi_core.dll`, `shvi\plugins\*.asi`), start
-story mode offline, and read `shvi\shvi.log`. Until a PC profile exists the hook stays inert and says
+Copy `dist/game/*` into the game folder (`dinput8.dll`, `shvi\shvi_core.dll`, `shvi\plugins\*.asi`). Start
+story mode offline, and read `shvi\shvi.log`. Until a PC profile exists, the hook stays inert and reports
 which target is missing.
 
 ## Writing a plugin
@@ -331,8 +358,8 @@ SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* a) {
 }
 ```
 
-Natives can only be called from script callbacks (fibers) and `tick_register` callbacks. Calls from
-`shvi_plugin_load`, keyboard callbacks or your own threads are refused.
+You can call natives only from script callbacks (fibers) and `tick_register` callbacks. The host refuses
+calls from `shvi_plugin_load`, from keyboard callbacks and from your own threads.
 
 ### C++ with the typed NativeDB and a menu
 
@@ -360,16 +387,17 @@ void ScriptMain(void*) {
 }
 ```
 
-GTA VI natives have no name hashes, so the host binds names from the per-build table:
+GTA VI natives have no name hashes, so the host binds names from the per-build table.
 `shvi_engine_hash("NAME")` / `shvi::sdk::EngineHash("NAME")` = `0x5649 << 48 | atStringHash(name)`.
-An unbound name returns zeros, and `native_exists` (ABI 1.5) tells a plugin what is available.
-`samples/trainer` shows the full pattern (gating by availability and name confidence, per-frame holds).
+An unbound name returns zeros. `native_exists` (ABI 1.5) tells a plugin what is available.
+`samples/trainer` shows the full pattern: it gates by availability and name confidence, and holds per frame.
 
 ## NativeDB
 
 `nativedb/db/1794606036/natives.json` follows the layout of the GTA V / RDR2 NativeDBs
-(`{NAMESPACE: {"0x<hash>": {name, params, return_type, comment}}}`) plus a `vi` object per native: handler
-RVA, argument and return cell counts, name confidence and the evidence behind each type.
+(`{NAMESPACE: {"0x<hash>": {name, params, return_type, comment}}}`). It adds a `vi` object per native. That
+object holds the handler RVA, the argument and return cell counts, the name confidence and the evidence
+behind each type.
 
 | | |
 |---|---|
@@ -378,34 +406,36 @@ RVA, argument and return cell counts, name confidence and the evidence behind ea
 | Named | 2,053, each with a confidence level |
 | Unnamed with ranked candidate names | 2,813 |
 
-Every name carries a confidence (`behaviour-checked`, `corroborated`, `guide`, `inferred-*`, ...).
-The trainer only enables features whose natives meet a confidence bar. Details and method:
-[docs/NATIVEDB.md](docs/NATIVEDB.md).
+Every name carries a confidence level (`behaviour-checked`, `corroborated`, `guide`, `inferred-*`, ...).
+The trainer enables a feature only when its natives meet a confidence bar. For the details and the method,
+see [docs/NATIVEDB.md](docs/NATIVEDB.md).
 
 The data in [`nativedb/db/`](nativedb/db/) is licensed under [CC BY 4.0](nativedb/db/LICENSE). The licence
-does not cover the code or the rest of the repository; see [nativedb/README.md](nativedb/README.md) for
-attribution and the origin of the names.
+does not cover the code or the rest of the repository. For attribution and the origin of the names, see
+[nativedb/README.md](nativedb/README.md).
 
 ## What is (and is not) in this repository
 
 The repository follows what the GTA V / RDR2 modding projects publish: **code, and metadata about
-natives (names, ids, parameter types)**. It does **not** contain any game files or game-derived content:
+natives (names, ids, parameter types)**. It holds **no** game files and **no** game-derived content:
 
 - no game executables, archives, assets, shaders or script programs;
-- no decompiled game scripts or game code, and no tables copied from third-party script dumps;
-- no encryption keys or anything that decrypts game archives;
-- no anti-cheat or DRM bypass of any kind.
+- no decompiled game scripts, no game code, and no tables copied from third-party script dumps;
+- no encryption keys, and nothing that decrypts game archives;
+- no anti-cheat bypass and no DRM bypass.
 
-To run or re-derive anything you need your own copy of the game. The research tooling that works on the
-exe (IDA databases, query scripts) stays outside the repository.
+To run or re-derive anything, you need your own copy of the game. The research tools that work on the exe
+(IDA databases, query scripts) stay outside the repository. See also [Purpose and rules](#purpose-and-rules).
 
 ## Scope and rules
 
-- **Story mode, offline, non-commercial.** The online guard switches the hook off permanently for the
-  session when it detects an online session or a loaded anti-cheat client. There is no evasion code.
-- Plugins that crash are isolated and removed; a fault in a native call is caught and logged.
-- Not affiliated with or endorsed by Rockstar Games or Take-Two Interactive. GTA VI is their trademark.
-  Screenshots show the game for identification and documentation only.
+See [Purpose and rules](#purpose-and-rules) for the full list. In short:
+
+- **Story mode, offline, non-commercial.** The online guard switches the hook off for the session when it
+  detects an online session or a loaded anti-cheat client. The project adds no evasion code.
+- The hook isolates and removes a plugin that crashes. It catches and logs a fault in a native call.
+- Rockstar Games and Take-Two Interactive do not endorse this project. GTA VI is their trademark. The
+  screenshots show the game only for identification and documentation.
 
 ## Docs
 

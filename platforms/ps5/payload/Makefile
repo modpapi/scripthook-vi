@@ -19,14 +19,18 @@ PROBE := $(BUILD)/shvi_probetramp.elf
 
 CFLAGS := -Wall -Wextra -g -O2
 
-SRCS := main.c proc.c proc_select.c inject.c elfmap.c dynsym.c imgmap.c profile.c hooks.c
-HDRS := proc.h inject.h elfmap.h dynsym.h imgmap.h profile.h hooks.h detour.h \
-        ../runtime/game_profile.h
+SRCS := main.c proc.c proc_select.c inject.c elfmap.c dynsym.c imgmap.c profile.c hooks.c notify.c target.c \
+        scan.c resolve.c targets_ps5.c
+HDRS := proc.h inject.h elfmap.h dynsym.h imgmap.h profile.h hooks.h detour.h notify.h target.h \
+        scan.h resolve.h targets_ps5.h ../runtime/game_profile.h
 
 all: $(ELF) $(JIT) $(PRE) $(MAP) $(RUN) $(PROBE)
 
 # detour.c is only referenced by hooks.c (the call-site builders); compile it in for the run payload.
 SRCS += detour.c
+# The native handler-id check: hooks.c verifies the runtime's native table before it activates the hooks.
+SRCS += ../runtime/native_call.c
+HDRS += ../runtime/native_call.h
 
 $(ELF): $(SRCS) $(HDRS)
 	mkdir -p $(BUILD)

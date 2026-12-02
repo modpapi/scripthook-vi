@@ -29,8 +29,8 @@ constexpr std::uint64_t kDrawRect = sdk::EngineHash("UI_DRAW_RECT");
 constexpr std::uint64_t kDrawText = sdk::EngineHash("UI_DRAW_TEXT");
 constexpr std::uint64_t kDisableControls = sdk::EngineHash("UI_DISABLE_MENU_CONTROLS");
 
-// Calls fn(glyph) for each byte sequence of a UTF-8 string: printable ASCII as itself, any other
-// character as '?', control bytes skipped.
+// Calls fn(glyph) for each byte sequence of a UTF-8 string. It passes printable ASCII as itself. It passes
+// any other character as '?'. It skips control bytes.
 template <class Fn>
 void ForEachGlyph(std::string_view s, const Face& f, Fn fn) {
     for (std::size_t i = 0; i < s.size(); ++i) {
@@ -75,6 +75,17 @@ inline void Blend(std::uint32_t* p, std::uint32_t format, const Rgba& c, int a) 
     if (a <= 0) return;
     std::uint32_t d = *p;
     switch (format) {
+    case SHVI_PS5_FMT_R8G8B8A8_STRAIGHT: {  // bytes R, G, B, A; straight alpha, "over" onto a transparent canvas
+        const int s = a >= 256 ? 255 : (a * 255 + 128) >> 8;
+        const int da = int(d >> 24);
+        const int keep = da * (255 - s);  // destination weight x255
+        const int oa255 = s * 255 + keep; // out alpha x255
+        if (oa255 <= 0) { *p = 0; return; }
+        auto ch = [&](int src, int dst) { return (src * s * 255 + dst * keep + oa255 / 2) / oa255; };
+        const int r = ch(c.r, int(d & 0xFF)), g = ch(c.g, int((d >> 8) & 0xFF)), b = ch(c.b, int((d >> 16) & 0xFF));
+        *p = std::uint32_t((oa255 + 127) / 255) << 24 | std::uint32_t(b) << 16 | std::uint32_t(g) << 8 | std::uint32_t(r);
+        return;
+    }
     case SHVI_PS5_FMT_R8G8B8A8: {  // bytes R, G, B, A
         if (a >= 256) { *p = 0xFF000000u | std::uint32_t(c.b) << 16 | std::uint32_t(c.g) << 8 | std::uint32_t(c.r); return; }
         int r = Mix(int(d & 0xFF), c.r, a), g = Mix(int((d >> 8) & 0xFF), c.g, a);
@@ -101,8 +112,8 @@ inline void Blend(std::uint32_t* p, std::uint32_t format, const Rgba& c, int a) 
 }
 
 // ---- addressing
-// GFX10 SW_64K_R_X, 16 pipes, 4 bytes per pixel (addrlib GFX10_SW_64K_R_X_1xaa_PATINFO): each byte-address bit
-// of a 64 KiB tile is an XOR of pixel coordinate bits, so a pixel's in-tile offset is kTileX[x] ^ kTileY[y].
+// GFX10 SW_64K_R_X, 16 pipes, 4 bytes per pixel (addrlib GFX10_SW_64K_R_X_1xaa_PATINFO). Each byte-address
+// bit of a 64 KiB tile is an XOR of pixel coordinate bits. So a pixel's in-tile offset is kTileX[x] ^ kTileY[y].
 //   b2 x0  b3 x1  b4 y0  b5 y1  b6 y2  b7 x2  b8 x3^y3  b9 x4^y4  b10 x6^y5  b11 x5^y6  b12 y3  b13 x4  b14 y6  b15 x6
 constexpr std::uint32_t kXBits[7] = {1u << 2, 1u << 3, 1u << 7, 1u << 8, 1u << 9 | 1u << 13, 1u << 11, 1u << 10 | 1u << 15};
 constexpr std::uint32_t kYBits[7] = {1u << 4, 1u << 5, 1u << 6, 1u << 8 | 1u << 12, 1u << 9, 1u << 10, 1u << 11 | 1u << 14};
@@ -135,12 +146,20 @@ struct Target {
     }
 };
 
-bool DrawRect(const shvi_ps5_surface& s, const draw::Item& it) {
-    const float W = static_cast<float>(s.width), H = static_cast<float>(s.height);
+// The screen the normalised coordinates map to (W x H pixels), and where the surface sits in it: the surface
+// holds the window [ox, ox + width) x [oy, oy + height). A plain surface is the whole screen (0, 0, w, h).
+struct View {
+    float W, H;
+    int ox, oy;
+};
+
+bool DrawRect(const shvi_ps5_surface& s, const View& v, const draw::Item& it) {
+    const float W = v.W, H = v.H;
     int x0 = static_cast<int>(std::lround(it.x * W)), x1 = static_cast<int>(std::lround((it.x + it.w) * W));
     int y0 = static_cast<int>(std::lround(it.y * H)), y1 = static_cast<int>(std::lround((it.y + it.h) * H));
     if (x1 == x0 && it.w > 0) ++x1;  // a hairline stays one pixel wide at any resolution
     if (y1 == y0 && it.h > 0) ++y1;
+    x0 -= v.ox, x1 -= v.ox, y0 -= v.oy, y1 -= v.oy;
     x0 = std::max(x0, 0), y0 = std::max(y0, 0);
     x1 = std::min(x1, int(s.width)), y1 = std::min(y1, int(s.height));
     Rgba c = Unpack(it.rgba);
@@ -152,16 +171,16 @@ bool DrawRect(const shvi_ps5_surface& s, const draw::Item& it) {
     return true;
 }
 
-bool DrawText(const shvi_ps5_surface& s, const draw::Item& it) {
-    const float px = it.scale * static_cast<float>(s.height) * kTextScale;
+bool DrawText(const shvi_ps5_surface& s, const View& v, const draw::Item& it) {
+    const float px = it.scale * v.H * kTextScale;
     Rgba c = Unpack(it.rgba);
     if (!(px >= 1.0f) || it.text.empty() || c.a == 0) return false;
     const Face& face = FaceOf(it.font);
     const float k = px / kBakePx;
-    float pen = it.x * static_cast<float>(s.width);
+    float pen = it.x * v.W - static_cast<float>(v.ox);
     if (it.align == 1) pen -= TextWidthPx(it.text, px, it.font) * 0.5f;
     else if (it.align == 2) pen -= TextWidthPx(it.text, px, it.font);
-    const float top = it.y * static_cast<float>(s.height);
+    const float top = it.y * v.H - static_cast<float>(v.oy);
     // Shrinking: average 2x2 samples per pixel so thin strokes don't drop out.
     const int ss = k < 1.0f ? 2 : 1;
     const float step = 1.0f / static_cast<float>(ss), inv = 1.0f / k;
@@ -245,9 +264,16 @@ float TextWidthPx(std::string_view text, float px, int font) {
 }
 
 int Rasterize(const draw::Frame& frame, const shvi_ps5_surface& s) {
-    if (!s.pixels || !s.width || !s.height || s.pitch < s.width) return 0;
+    return RasterizeRegion(frame, s, 0, 0, s.width, s.height);
+}
+
+int RasterizeRegion(const draw::Frame& frame, const shvi_ps5_surface& s, int ox, int oy, std::uint32_t screenW,
+                    std::uint32_t screenH) {
+    if (!s.pixels || !s.width || !s.height || s.pitch < s.width || !screenW || !screenH) return 0;
+    const View v{static_cast<float>(screenW), static_cast<float>(screenH), ox, oy};
     int n = 0;
-    for (const draw::Item& it : frame) n += (it.kind == draw::Item::Kind::Rect ? DrawRect(s, it) : DrawText(s, it)) ? 1 : 0;
+    for (const draw::Item& it : frame)
+        n += (it.kind == draw::Item::Kind::Rect ? DrawRect(s, v, it) : DrawText(s, v, it)) ? 1 : 0;
     return n;
 }
 

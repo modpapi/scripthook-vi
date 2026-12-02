@@ -1,9 +1,9 @@
-/* Pure ELF image analyzer — see elfmap.h. No PS5 headers; deterministic and host-tested.
+/* Pure ELF image analyzer — see elfmap.h. No PS5 headers. It is deterministic and host-tested.
  *
- * Parses an ET_DYN x86-64 ELF64 (a PS5 mod image) into load segments, relocations, an export lookup
- * and the undefined-import list. Every file offset is bounds-checked against the buffer length, and
- * every relocation target is checked against the page-rounded image span, so a malformed or hostile
- * image is refused rather than mapped. Built against the ps5-payload-sdk (GPLv3).
+ * It parses an ET_DYN x86-64 ELF64 (a PS5 mod image) into load segments, relocations, an export lookup,
+ * and the undefined-import list. It bounds-checks every file offset against the buffer length. It checks
+ * every relocation target against the page-rounded image span. So it refuses a malformed or hostile
+ * image. It does not map it. Built against the ps5-payload-sdk (GPLv3).
  */
 #include "elfmap.h"
 
@@ -124,7 +124,7 @@ int shvi_elf_parse(const uint8_t *elf, size_t len, shvi_elf_image *out) {
 
     out->span = (maxend + (ELF_PAGE - 1)) & ~(uint64_t)(ELF_PAGE - 1);
 
-    /* Walk the dynamic array (tag,val pairs until DT_NULL). The table pointers are vaddrs; convert
+    /* Walk the dynamic array (tag,val pairs until DT_NULL). The table pointers are vaddrs. Convert
      * them to file offsets now and store those. */
     uint64_t relasz = 0, relaent = 24, pltrelsz = 0, init_arraysz = 0;
     for (uint64_t o = 0; o + 16 <= dyn_sz; o += 16) {
@@ -158,8 +158,8 @@ int shvi_elf_parse(const uint8_t *elf, size_t len, shvi_elf_image *out) {
     out->rela_cnt = relasz / relaent;
     out->jmprel_cnt = pltrelsz / 24;
 
-    /* Any referenced dynamic table whose vaddr did not map, or whose entries run past the buffer, is a
-     * malformed image: refuse it. */
+    /* A referenced dynamic table is a malformed image if its vaddr did not map, or if its entries run
+     * past the buffer. Refuse it. */
     if ((out->rela_cnt && (out->rela_off == (uint64_t)-1 ||
                            !in_bounds(out->rela_off, out->rela_cnt * 24, len))) ||
         (out->jmprel_cnt && (out->jmprel_off == (uint64_t)-1 ||
@@ -185,7 +185,7 @@ int shvi_elf_init_array(const shvi_elf_image *img, uint64_t *vaddr, int *count) 
 }
 
 /* Read the symbol name for symbol index `sym` from dynsym/dynstr. Returns NULL on any bounds failure.
- * `defined` (optional) is set non-zero when st_shndx != SHN_UNDEF. */
+ * It sets `defined` (optional) to non-zero when st_shndx != SHN_UNDEF. */
 static const char *sym_name(const shvi_elf_image *img, const uint8_t *elf, uint32_t sym, int *defined) {
     uint64_t soff = img->symtab_off + (uint64_t)sym * img->syment;
     if (!in_bounds(soff, 24, img->len)) {
@@ -247,7 +247,7 @@ int shvi_elf_reloc_at(const shvi_elf_image *img, const uint8_t *elf, int i, shvi
             return -3;
     }
 
-    /* The slot must lie wholly inside the mapped image; reject, don't map. */
+    /* The slot must lie wholly inside the mapped image. Reject it. Do not map it. */
     if (r_offset + 8 > img->span) {
         return -2;
     }
@@ -258,10 +258,10 @@ uint64_t shvi_elf_find_export(const shvi_elf_image *img, const uint8_t *elf, con
     if (img->symtab_off >= img->strtab_off || img->syment == 0) {
         return 0;
     }
-    /* The GNU dynamic layout puts .gnu.hash between .dynsym and .dynstr, so (strtab_off - symtab_off)
+    /* The GNU dynamic layout puts .gnu.hash between .dynsym and .dynstr. So (strtab_off - symtab_off)
      * over-estimates the symbol count: it would walk the hash bytes as phantom symbols. That is only an
-     * upper bound; each candidate is validated by requiring st_name to point inside the string table
-     * (DT_STRSZ), which the hash bytes do not. */
+     * upper bound. Each candidate is validated: st_name must point inside the string table (DT_STRSZ),
+     * which the hash bytes do not. */
     uint64_t nsym = (img->strtab_off - img->symtab_off) / img->syment;
     for (uint64_t s = 0; s < nsym; s++) {
         uint64_t soff = img->symtab_off + s * img->syment;
@@ -289,11 +289,11 @@ uint64_t shvi_elf_find_export(const shvi_elf_image *img, const uint8_t *elf, con
 }
 
 uint64_t shvi_elf_find_any_symbol(const uint8_t *elf, size_t len, const char *name) {
-    /* shvi_elf_find_export only sees the dynamic symbol table (DT_SYMTAB = .dynsym), which carries just
-     * the mod's exported entry points. The SDK CRT's startup helpers (__klog_init) and its libc-dispatch
-     * objects (ptr_syscall) are GLOBAL/LOCAL symbols that live only in the full .symtab, so resolve those
-     * by walking the section headers for SHT_SYMTAB (type 2) and its linked string table. Returns the
-     * symbol's image-relative vaddr (st_value), or 0 if not found. */
+    /* shvi_elf_find_export only sees the dynamic symbol table (DT_SYMTAB = .dynsym). That table carries
+     * just the mod's exported entry points. The SDK CRT's startup helpers (__klog_init) and its
+     * libc-dispatch objects (ptr_syscall) are GLOBAL/LOCAL symbols. They live only in the full .symtab.
+     * So resolve those by walking the section headers for SHT_SYMTAB (type 2) and its linked string
+     * table. Returns the symbol's image-relative vaddr (st_value), or 0 if not found. */
     if (!elf || len < 0x40) {
         return 0;
     }

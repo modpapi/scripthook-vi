@@ -1,16 +1,18 @@
 // Standalone entry of a PS5 mod image (<mod>.elf): the "dry run".
 //
-// Sent to the console's ELF loader on its own, the image runs the runtime and the mod in its OWN process
-// for a few seconds at 60 frames per second, with no game attached (natives return zeros), then reports
-// by notification and in /data/shvi/shvi.log. It proves the mod and runtime build, load and schedule on
-// the console before the injector maps the image into the game (platforms/ps5/README.md, "Status").
+// You send the image to the console's ELF loader on its own. The image runs the runtime and the mod in
+// its OWN process. It runs for a few seconds at 60 frames per second, with no game attached (natives
+// return zeros). Then it reports by notification and in /data/shvi/shvi.log. It proves the mod and runtime
+// build, load, and schedule on the console. This happens before the injector maps the image into the game
+// (platforms/ps5/README.md, "Status").
 //
-// Built for the desktop too (ctest ps5_runtime_dryrun), where it prints to stdout instead.
+// It also builds for the desktop (ctest ps5_runtime_dryrun), where it prints to stdout instead.
 //
 //   argv[1]  seconds to run (default 10)
-//   argv[2]  "menu" = press the menu combo after one second and walk the menu (exercises key input), and
-//            draw the open menu once into a 1920x1080 frame saved as a BMP (exercises the PS5 renderer):
-//            /data/shvi/menu_dryrun.bmp on the console, shvi_ps5_dryrun_menu.bmp on the desktop
+//   argv[2]  "menu" = press the menu combo after one second and walk the menu (this exercises key input).
+//            It also draws the open menu once into a 1920x1080 frame saved as a BMP (this exercises the
+//            PS5 renderer): /data/shvi/menu_dryrun.bmp on the console, shvi_ps5_dryrun_menu.bmp on the
+//            desktop
 #include "runtime.h"
 
 #include <shvi/shvi.h>

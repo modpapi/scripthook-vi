@@ -1,9 +1,9 @@
 // PS5 Scaleform/GFx menu backend (see draw_scaleform.h).
 //
-// The portable half — BuildHtmlText and BuildScaleformScene — turns a draw::Frame into GFx operations
-// and is host-tested. The PS5 half — the GameGfxBackend and the shvi_ps5_runtime_draw_scaleform entry —
-// marshals those operations into GTA VI's GFx HUD API through the addresses in the control-page profile;
-// its GFx::Value ABI constants are the documented GFx 4 layout and are flagged for on-console
+// The portable half is BuildHtmlText and BuildScaleformScene. It turns a draw::Frame into GFx operations.
+// It is host-tested. The PS5 half is the GameGfxBackend and the shvi_ps5_runtime_draw_scaleform entry. It
+// marshals those operations into GTA VI's GFx HUD API through the addresses in the control-page profile.
+// Its GFx::Value ABI constants are the documented GFx 4 layout. They are flagged for on-console
 // confirmation. On every non-PS5 build the entry is inert (returns 0), so the dry run and tests link.
 #include "draw_scaleform.h"
 
@@ -64,13 +64,14 @@ struct Writer {
 
 const char* AlignName(int align) { return align == 1 ? "center" : align == 2 ? "right" : "left"; }
 
-// GTA VI's GFx::Value — the {owner, type, value} handle the four GFx entries marshal. Resolved from the
-// game's own value converter (sub_801D4CBA0, which SetMember/GetMember feed): it switches on the tag at
-// +0x18 (`a2[6] & 0x8F`) and reads the value union at +0x20 (the double at `(double*)a2+4`, pointers at
-// `(uint64*)a2+4`). That is a 0x28-byte struct, NOT the compact {+0x00,+0x08,+0x10} GFx-doc layout the
-// first cut assumed — the type and value were landing at the wrong offsets. The static_asserts lock the
-// layout so a host build fails if it drifts. A wrong tag/offset draws nothing but cannot corrupt the game
-// (the handles are our own stack storage). Defined here (always compiled) so the ABI is host-verified.
+// GTA VI's GFx::Value — the {owner, type, value} handle the four GFx entries marshal. It is resolved from
+// the game's own value converter (sub_801D4CBA0, which SetMember/GetMember feed). The converter switches
+// on the tag at +0x18 (`a2[6] & 0x8F`). It reads the value union at +0x20 (the double at `(double*)a2+4`,
+// pointers at `(uint64*)a2+4`). That is a 0x28-byte struct. It is NOT the compact {+0x00,+0x08,+0x10}
+// GFx-doc layout the first cut assumed. In that layout the type and value landed at the wrong offsets. The
+// static_asserts lock the layout, so a host build fails if it drifts. A wrong tag or offset draws nothing.
+// It cannot corrupt the game, because the handles are our own stack storage. It is defined here (always
+// compiled), so the ABI is host-verified.
 struct GfxValue {
     void* owner;         // +0x00  MovieImpl*/ObjectInterface*, set by CreateObject/GetMember
     std::uint64_t _r1;   // +0x08  (ref-count / heap bookkeeping, opaque to us)
@@ -153,8 +154,8 @@ int BuildScaleformScene(const draw::Frame& frame, GfxBackend& backend, std::uint
             if (!(pxh >= 1.0f) || it.text.empty() || c.a == 0) continue;
             int tf = backend.Create(GfxClass::TextField);
             if (tf < 0) continue;
-            // Anchor at (x, y); autoSize grows the field around that anchor per the alignment, matching
-            // the CPU path (which offsets the pen by the measured width for centre/right).
+            // Anchor at (x, y). autoSize grows the field around that anchor per the alignment. This
+            // matches the CPU path, which offsets the pen by the measured width for centre/right.
             backend.SetNumber(tf, "x", it.x * W);
             backend.SetNumber(tf, "y", it.y * H);
             backend.SetString(tf, "autoSize", AlignName(it.align));
@@ -174,7 +175,7 @@ int BuildScaleformScene(const draw::Frame& frame, GfxBackend& backend, std::uint
 }  // namespace shvi::ps5
 
 // ---- the console entry point ---------------------------------------------------------------------- *
-// On PS5 this constructs the game-backed GFx backend from the control-page profile and builds the newest
+// On PS5 this constructs the game-backed GFx backend from the control-page profile. It builds the newest
 // menu frame into the HUD movie. Elsewhere (dry run, tests) it is inert.
 
 extern "C" shvi_ps5_control_page* shvi_ps5_runtime_ctrl;
@@ -183,16 +184,16 @@ extern "C" shvi_ps5_control_page* shvi_ps5_runtime_ctrl;
 namespace shvi::ps5 {
 namespace {
 
-// The GFx::Value ABI (struct GfxValue + the VT_* tags) is defined in the portable section above, resolved
-// from the game's value converter and locked by static_assert. The four entries are plain function
-// pointers into the game image, called with that struct.
+// The GFx::Value ABI (struct GfxValue and the VT_* tags) is defined in the portable section above. It is
+// resolved from the game's value converter and locked by static_assert. The four entries are plain
+// function pointers into the game image. They are called with that struct.
 using CreateObjectFn = void (*)(void* movie, GfxValue* out, const char* className, GfxValue* argv, int argc);
 using SetMemberFn = bool (*)(void* movie, GfxValue* obj, const char* name, const GfxValue* value);
 using GetMemberFn = bool (*)(void* movie, GfxValue* obj, const char* name, GfxValue* out);
 using InvokeFn = bool (*)(void* movie, GfxValue* obj, GfxValue* ret, const char* method, const GfxValue* argv, int argc);
 
 // Maps display objects (and the root, and member objects) to GfxValue storage. A fixed pool is plenty
-// for a menu frame and avoids any allocation on the draw path.
+// for a menu frame. It also avoids any allocation on the draw path.
 class GameGfxBackend final : public GfxBackend {
 public:
     GameGfxBackend(const shvi_ps5_game_profile& p, void* movie, GfxValue root)
@@ -266,8 +267,8 @@ private:
 };
 
 // Resolve the HUD movie handle the menu is built into. hud_movie_root points at the game's HUD movie
-// list; walking it to a usable GFx::Movie* is build-specific and still TODO (game_profile.h), so until
-// that is resolved this returns false and the Scaleform path stays inert (the CPU rasterizer draws).
+// list. Walking it to a usable GFx::Movie* is build-specific and still TODO (game_profile.h). So until
+// that is resolved, this returns false and the Scaleform path stays inert (the CPU rasterizer draws).
 bool FindHudMovie(const shvi_ps5_game_profile& p, void** out_movie, GfxValue* out_root) {
     (void)p;
     (void)out_movie;
@@ -279,9 +280,9 @@ bool FindHudMovie(const shvi_ps5_game_profile& p, void** out_movie, GfxValue* ou
 }  // namespace shvi::ps5
 #endif  // SHVI_PLATFORM_PS5
 
-// Draws the newest menu frame through the game's HUD movie. Returns the number of display objects added,
-// or 0 if the Scaleform path is unavailable (no control page, profile not draw-ready, no HUD movie) — in
-// which case the caller falls back to shvi_ps5_runtime_draw (the CPU rasterizer).
+// Draws the newest menu frame through the game's HUD movie. Returns the number of display objects added.
+// Returns 0 if the Scaleform path is unavailable (no control page, profile not draw-ready, no HUD movie).
+// The caller then falls back to shvi_ps5_runtime_draw (the CPU rasterizer).
 extern "C" int shvi_ps5_runtime_draw_scaleform(void) {
 #if defined(SHVI_PLATFORM_PS5)
     shvi_ps5_control_page* ctrl = shvi_ps5_runtime_ctrl;
@@ -295,7 +296,7 @@ extern "C" int shvi_ps5_runtime_draw_scaleform(void) {
 
     std::shared_ptr<const shvi::draw::Frame> frame = shvi::draw::List().Front();
     if (frame->empty()) return 0;
-    // The HUD movie stage is the menu's layout space; 1920x1080 matches the overlay's design size.
+    // The HUD movie stage is the menu's layout space. 1920x1080 matches the overlay's design size.
     shvi::ps5::GameGfxBackend backend(p, movie, root);
     return shvi::ps5::BuildScaleformScene(*frame, backend, 1920, 1080);
 #else

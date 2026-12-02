@@ -1,73 +1,76 @@
 # ScriptHook VI on PS5
 
-The PS5 platform of the one ScriptHook VI engine. Story mode and offline only; keep the console off PSN.
-Merged from the former `scripthook-vi-ps5` repository (history up to `15420bf`); its design notes are in
-[`docs/ps5/`](../../docs/ps5/).
+This is the PS5 platform of the ScriptHook VI engine. Use story mode only. Stay offline. Keep the console off PSN.
+This platform came from the old `scripthook-vi-ps5` repository (history up to `15420bf`). The design notes are in
+[`docs/ps5/`](../../docs/ps5/). This platform uses only open-source homebrew tools. It uses no Sony SDK material. It shares no proprietary files.
+
+> This is a research and education project. It uses reverse engineering. It shares no
+> proprietary files. See [Purpose and rules](../../README.md#purpose-and-rules).
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `runtime/` | the PS5 runtime: the portable engine (`src/engine`) + log, pad mapping, lifecycle. Linked with one mod into `<mod>.elf` by `shvi_add_mod` |
-| `runtime/runtime_main.cpp` | the image's standalone entry: the **dry run** (mod in its own process, no game) |
-| `runtime/draw.cpp` | the menu renderer: answers `UI_DRAW_RECT` / `UI_DRAW_TEXT` / `UI_DISABLE_MENU_CONTROLS` (the names `shvi/vi_ui.hpp` calls), hands each frame to the flip thread, and rasterizes it on the CPU (`shvi_ps5_runtime_draw`) |
-| `runtime/menu_font.inc` | generated glyph table (DroidSans + Roboto Medium, 32 px, 4-bit) from `tools/fontbake` |
-| `runtime/pad_map.c` | DualSense buttons → SHVI key codes (L1+R3 = F4, d-pad = arrows, Cross = Return, Circle = Back) |
-| `payload/` | `shvi_loader.elf`, sent to the ELF loader: finds the game, runs code inside it, lists mod images |
-| `tools/self2elf.py` | converts a decrypted fake-signed SELF (your own dump) to a plain ELF for offline analysis |
-| `tests/` | host tests: `test_self2elf.py`, `test_proc.c` (`make test`) |
-| `work/` | game-derived files: git-ignored, never committed or shared |
+| `runtime/` | The PS5 runtime. It holds the portable engine (`src/engine`), the log, the pad mapping, and the lifecycle. `shvi_add_mod` links it with one mod into `<mod>.elf` |
+| `runtime/runtime_main.cpp` | The standalone entry of the image. It runs the **dry run**: a mod in its own process, with no game |
+| `runtime/draw.cpp` | The menu renderer. It answers `UI_DRAW_RECT`, `UI_DRAW_TEXT`, and `UI_DISABLE_MENU_CONTROLS` (the names that `shvi/vi_ui.hpp` calls). It sends each frame to the flip thread. It draws the frame on the CPU (`shvi_ps5_runtime_draw`) |
+| `runtime/menu_font.inc` | The generated glyph table (DroidSans and Roboto Medium, 32 px, 4-bit). `tools/fontbake` makes it |
+| `runtime/pad_map.c` | DualSense buttons to SHVI key codes (L1+R3 = F4, d-pad = arrows, Cross = Return, Circle = Back) |
+| `payload/` | `shvi_loader.elf`. You send it to the ELF loader. It finds the game, runs code inside the game, and lists mod images |
+| `tools/self2elf.py` | It converts a decrypted fake-signed SELF (your own dump) into a plain ELF. You use the ELF for offline analysis |
+| `tests/` | Host tests: `test_self2elf.py` and `test_proc.c` (`make test`) |
+| `work/` | Game-derived files. Git ignores them. You never commit or share them |
 
 ## Build
 
 ```sh
-# with the shvi CLI (Linux, or WSL from Windows): builds every mod image + the loader
+# Use the shvi CLI (Linux, or WSL on Windows). This builds every mod image and the loader.
 shvi build --target ps5
-# or plain CMake on this repo (samples as PS5 images + shvi_loader.elf)
+# Or use plain CMake in this repo. This builds the samples as PS5 images and shvi_loader.elf.
 cmake -S . -B build/ps5 -DCMAKE_TOOLCHAIN_FILE=sdk/cmake/toolchains/ps5.cmake && cmake --build build/ps5
 make -C platforms/ps5 test        # host tests (python + C)
 ```
 
 Toolchain: [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) v0.50 (GPLv3, John Törnblom), clang-18,
-lld-18. `shvi doctor --install-ps5-sdk` fetches the SDK into `~/.shvi/ps5-payload-sdk`.
+lld-18. `shvi doctor --install-ps5-sdk` puts the SDK into `~/.shvi/ps5-payload-sdk`.
 
 ## Run (ask before every console action)
 
 1. FTP `<mod>.elf` to `/data/shvi/mods/`.
-2. Start GTA VI, story mode, offline.
+2. Start GTA VI in story mode. Stay offline.
 3. Send `shvi_loader.elf` to elfldr: `nc -q0 <ip> 9021 < shvi_loader.elf` (or `shvi deploy ps5 --host <ip>`).
 
-Dry run: send `<mod>.elf` itself. Expected notification: `shvi: dry run done, 600 frames, 1 script(s) live, 0 crashed`.
-With the `menu` argument the dry run also opens the menu, draws it into a 1920x1080 frame with the PS5 renderer and
-saves `/data/shvi/menu_dryrun.bmp`. FTP it back to see exactly what the flip hook will draw.
+Dry run: send `<mod>.elf` itself. The console shows this notification: `shvi: dry run done, 600 frames, 1 script(s) live, 0 crashed`.
+The `menu` argument also opens the menu. The dry run draws the menu into a 1920x1080 frame with the PS5 renderer. It
+saves `/data/shvi/menu_dryrun.bmp`. FTP the file back to see what the flip hook draws.
 
 ## Drawing
 
-A PS4 GTA V menu draws through the game: `DRAW_RECT`, `SET_TEXT_*` and `END_TEXT_COMMAND_DISPLAY_TEXT`, called every
-frame from a hooked native. GTA VI has no script draw natives (`src/games/gta6/vi_ui_adapters.h`), so on PS5 the
+A PS4 GTA V menu draws through the game. It calls `DRAW_RECT`, `SET_TEXT_*`, and `END_TEXT_COMMAND_DISPLAY_TEXT` every
+frame from a hooked native. GTA VI has no script draw natives (`src/games/gta6/vi_ui_adapters.h`). So on PS5 the
 runtime draws itself:
 
-1. Mods lay the menu out with `shvi::ui` and submit it through `shvi::vi::EngineBackend`, the same code as on Windows.
-   The runtime's native backend (`draw.cpp`, `DrawNatives`) catches the three `UI_*` names and hands them to the
-   shared draw layer (`src/engine/draw.h`, the same list Windows uses); other hashes go on to the native table. The
-   PS5's `draw::Platform` is `PadClaim`, which `UI_DISABLE_MENU_CONTROLS` reaches.
-2. `shvi_ps5_runtime_frame` publishes the frame's items, or clears them once the online guard latches.
-   `shvi_ps5_runtime_frame_at(frame_id)` is for a hook that fires several times per frame. A PS4 menu does the same
-   when it patches `IS_PLAYER_ONLINE` and gates on `GET_FRAME_COUNT`.
-3. The flip hook calls `shvi_ps5_runtime_draw(&surface)` on the frame about to be shown. Text is sized like the Windows
-   overlay (line height = scale x screen height x 0.06), so a menu looks the same on both platforms.
-4. While a mod calls `UI_DISABLE_MENU_CONTROLS`, `shvi_ps5_runtime_pad` returns the buttons without the d-pad and face
-   buttons (`SHVI_PAD_MENU_MASK`), and the pad hook passes that to the game.
+1. Mods lay out the menu with `shvi::ui`. They submit it through `shvi::vi::EngineBackend`. This is the same code as on
+   Windows. The runtime's native backend (`draw.cpp`, `DrawNatives`) catches the three `UI_*` names. It hands them to
+   the shared draw layer (`src/engine/draw.h`, the same list that Windows uses). Other hashes go on to the native table.
+   The PS5's `draw::Platform` is `PadClaim`. `UI_DISABLE_MENU_CONTROLS` reaches it.
+2. `shvi_ps5_runtime_frame` publishes the frame's items. It clears them when the online guard latches.
+   Use `shvi_ps5_runtime_frame_at(frame_id)` for a hook that fires more than once per frame. A PS4 menu does the same.
+   It patches `IS_PLAYER_ONLINE` and gates on `GET_FRAME_COUNT`.
+3. The flip hook calls `shvi_ps5_runtime_draw(&surface)` on the next frame to show. It sizes text like the Windows
+   overlay (line height = scale x screen height x 0.06). So a menu looks the same on both platforms.
+4. While a mod calls `UI_DISABLE_MENU_CONTROLS`, `shvi_ps5_runtime_pad` removes the d-pad and face buttons from the pad
+   state (`SHVI_PAD_MENU_MASK`). The pad hook passes that state to the game.
 
-The flip buffers, read on hardware with `payload/probe.c` (`shvi_probe.elf`, read-only) on GTA VI in 4K output:
+We read the flip buffers on hardware. We use `payload/probe.c` (`shvi_probe.elf`, read-only) on GTA VI in 4K output:
 - Two buffers, 3840x2160, 8-bit R8G8B8A8 unorm (CB_COLOR0_INFO format 8_8_8_8, standard swap; the game's own format
-  id is 28), mapped CPU read/write (protection 0xF3).
-- **Tiled**: AMD GFX10 `SW_64K_R_X`, 16 pipes, pipe/bank xor 0. That is 128x128-pixel 64 KiB tiles in row-major order,
-  30 x 17 tiles. The renderer writes tiled pixels itself (`SHVI_PS5_TILE_GFX10_64K_R_X`). The equation was picked by
-  scoring every 64 KiB pattern in Mesa's addrlib against the dump; drawing the menu into the dump and detiling it gives
-  a clean composite.
-- Still open: whether the mapping is cacheable. Blending reads the buffer back, and reads from write-combined memory are
-  slow. The menu covers a small part of the frame, so measure it in the flip hook before optimising.
+  id is 28). The map is CPU read/write (protection 0xF3).
+- **Tiled**: AMD GFX10 `SW_64K_R_X`, 16 pipes, pipe/bank xor 0. This gives 128x128-pixel 64 KiB tiles in row-major
+  order, 30 x 17 tiles. The renderer writes tiled pixels itself (`SHVI_PS5_TILE_GFX10_64K_R_X`). We found the equation.
+  We scored every 64 KiB pattern in Mesa's addrlib against the frame data. We drew the menu into the frame data and
+  detiled it. The result is a clean composite.
+- Still open: is the mapping cacheable? Blending reads the buffer back. Reads from write-combined memory are slow. The
+  menu covers only a small part of the frame. Measure the cost in the flip hook before you optimize it.
 
 ## Status
 
@@ -81,18 +84,18 @@ The flip buffers, read on hardware with `payload/probe.c` (`shvi_probe.elf`, rea
 | Game-profile resolver + shared control page (`payload/profile.c`) | ✅ host-tested; 🧪 console |
 | Script-tick detour → `shvi_ps5_runtime_frame`, pad GOT hook → `shvi_ps5_runtime_pad` (`hooks.cpp`/`hooks.c`, `shvi_run.elf`) | ✅ built + host-tested; tick anchor resolved (PLAYER_PED_ID + frame-count dedup); 🧪 console |
 | `DISABLE_CONTROL_ACTION` per-frame block (`native_call.c`) | ✅ host-tested; default id list wired (GTA control enum, 🧪 confirm numbering on VI) |
-| PS5 signature profile + native table (from `work/game_prospero_master.elf`) | 📐 until then `native_exists` = 0 |
+| PS5 signature profile + native table (from a game-derived image) | 📐 until then `native_exists` = 0 |
 | Online guard (game mode read) → `shvi_ps5_runtime_block` | 📐 |
 | Drawing: `UI_DRAW_*` captured, CPU renderer, `shvi_ps5_runtime_draw` | ✅ host-tested + dry-run screenshot; 🧪 on console |
 | Drawing through the game: Scaleform/GFx backend `shvi_ps5_runtime_draw_scaleform` (`draw_scaleform.cpp`) | ✅ translation + `GFx::Value` ABI host-tested (type@+0x18, value@+0x20); 🧪 console (`hud_movie_root` is a runtime pointer, still TODO) |
-| Flip-buffer layout (tiled GFX10 `SW_64K_R_X`, R8G8B8A8, 2 x 3840x2160) | ✅ read on hardware; renderer draws tiled, checked on a real frame dump |
+| Flip-buffer layout (tiled GFX10 `SW_64K_R_X`, R8G8B8A8, 2 x 3840x2160) | ✅ read on hardware; renderer draws tiled, checked on a real frame read |
 | Flip hook calling `shvi_ps5_runtime_draw` on the game's frame | 📐 |
 
 ## Licensing
 
-The payload is built against the ps5-payload-sdk (GPLv3). The ptrace privilege swap in `payload/inject.c`
-follows that SDK's `samples/test_privileges/main.c`; the process walk in `payload/proc.c` follows its
-`samples/ps/main.c`. No third-party source is vendored.
+We build the payload against the ps5-payload-sdk (GPLv3). The ptrace privilege swap in `payload/inject.c`
+uses that SDK's documented privilege pattern. The process walk in `payload/proc.c` uses the SDK's documented
+process-list layout. We vendor no third-party source.
 
-The glyph bitmaps in `runtime/menu_font.inc` are rendered from DroidSans and Roboto Medium (both Apache License 2.0,
-as shipped in Dear ImGui's `misc/fonts`) with stb_truetype (public domain) by `tools/fontbake`.
+`tools/fontbake` makes the glyph bitmaps in `runtime/menu_font.inc`. It uses DroidSans and Roboto Medium (both Apache
+License 2.0, as shipped in Dear ImGui's `misc/fonts`) and stb_truetype (public domain).

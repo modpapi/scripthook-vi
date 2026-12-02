@@ -1,10 +1,10 @@
 /* Host-side unit tests for the injector's process-selection policy.
- * Compiled and run with the host cc (not prospero-clang): the policy is pure
+ * The host cc compiles and runs them, not prospero-clang. The policy is pure
  * and has no PS5 dependencies. See payload/proc_select.c.
  *
- * Review Focus #3: among several game-like processes, pick GTA VI (here, the
- * one whose comm/tdname matches), and refuse rather than guess when the match
- * is ambiguous.
+ * Review Focus #3: among several game-like processes, pick GTA VI. Here, that is
+ * the one whose comm/tdname matches. Refuse rather than guess when the match is
+ * ambiguous.
  */
 #include "../payload/proc.h"
 
@@ -61,7 +61,7 @@ static void test_match_by_tdname(void) {
 }
 
 static void test_skips_self(void) {
-    /* The injector itself runs as eboot.bin-style homebrew; never pick self. */
+    /* The injector itself runs as eboot.bin-style homebrew. Never pick self. */
     shvi_proc_ent list[] = {
         ent(50, "eboot.bin", "payload"),  /* this is us (self_pid 50) */
         ent(101, "eboot.bin", "MainThread"),
@@ -109,11 +109,11 @@ static void test_self_excluded_leaves_single_match(void) {
 }
 
 static void test_hardware_media_core_shares_tdname(void) {
-    /* The real GTA VI lineup (from the on-console probe): the game is pid 149
-     * (comm AND tdname "eboot.bin"), but SceMediaCoreServer (pid 64) borrows
-     * "eboot.bin" as its main-thread name. Weighting comm and tdname equally
-     * made this ambiguous and the loader reported "game process not found".
-     * The game must win: comm is the stronger signal. */
+    /* The real GTA VI lineup (from the on-console probe). The game is pid 149
+     * (comm AND tdname "eboot.bin"). But SceMediaCoreServer (pid 64) borrows
+     * "eboot.bin" as its main-thread name. Equal weighting of comm and tdname
+     * made this ambiguous, and the loader reported "game process not found".
+     * The game must win, because comm is the stronger signal. */
     shvi_proc_ent list[] = {
         ent_full(64, "SceMediaCoreServer", "eboot.bin", "NPXS40039"),
         ent_full(149, "eboot.bin", "eboot.bin", "PPSA38500"),

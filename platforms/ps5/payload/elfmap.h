@@ -1,13 +1,13 @@
 /* scripthook-vi-ps5: pure ELF image analyzer.
  *
- * Parses a relocatable PS5 mod ELF (ET_DYN, x86-64) into a mapping plan the console-side mapper
- * (imgmap) executes against the game: the load segments and their final protections, the relocations
- * (R_X86_64_RELATIVE plus the symbolic GLOB_DAT/JUMP_SLOT/64 imports), an export lookup, and the list
- * of undefined imports to resolve against the game's modules.
+ * It parses a relocatable PS5 mod ELF (ET_DYN, x86-64) into a mapping plan. The console-side mapper
+ * (imgmap) runs that plan against the game. The plan has the load segments and their final protections,
+ * the relocations (R_X86_64_RELATIVE plus the symbolic GLOB_DAT/JUMP_SLOT/64 imports), an export lookup,
+ * and the list of undefined imports to resolve against the game's modules.
  *
- * Pure C, no PS5 headers (the detour.c model): deterministic, host-tested. Every file offset is bounds
- * checked against `len`; every reloc offset is checked against the computed span and rejected if it
- * lies outside the image, so a malformed or hostile ELF is refused, not mapped.
+ * Pure C, with no PS5 headers (the detour.c model). It is deterministic and host-tested. It bounds-checks
+ * every file offset against `len`. It checks every reloc offset against the computed span. It rejects an
+ * offset that lies outside the image. So it refuses a malformed or hostile ELF. It does not map it.
  *
  * Built against the ps5-payload-sdk (GPLv3). No Sony SDK material.
  */
@@ -17,8 +17,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* Page-protection bits, matching the BSD/PS5 PROT_* values (imgmap passes seg.prot straight to
- * kernel_mprotect). Defined here so the analyzer stays free of <sys/mman.h> and builds on the host. */
+/* Page-protection bits. They match the BSD/PS5 PROT_* values (imgmap passes seg.prot straight to
+ * kernel_mprotect). They are defined here so the analyzer stays free of <sys/mman.h> and builds on the
+ * host. */
 #ifndef PROT_READ
 #define PROT_NONE 0
 #define PROT_READ 1
@@ -40,8 +41,8 @@ typedef struct {
     int prot;
 } shvi_elf_seg;
 
-/* A parsed image. The RELA/JMPREL/dynsym/dynstr locations are kept as private file offsets for the
- * accessors below; read them only through this header's functions. */
+/* A parsed image. It keeps the RELA/JMPREL/dynsym/dynstr locations as private file offsets for the
+ * accessors below. Read them only through this header's functions. */
 typedef struct {
     uint64_t span;          /* page-rounded max(vaddr+memsz) across PT_LOADs */
     shvi_elf_seg segs[8];
@@ -88,19 +89,20 @@ int shvi_elf_reloc_at(const shvi_elf_image *img, const uint8_t *elf, int i, shvi
 /* The image-relative vaddr (st_value) of the defined export `name`, or 0 if absent/undefined. */
 uint64_t shvi_elf_find_export(const shvi_elf_image *img, const uint8_t *elf, const char *name);
 
-/* Resolve `name` to its image-relative vaddr using the full section-header symbol table (.symtab, which
- * includes GLOBAL and LOCAL symbols the dynamic table omits), or 0 if absent. Used to reach the SDK CRT
- * startup helpers and libc-dispatch objects that _start would normally initialize. */
+/* Resolve `name` to its image-relative vaddr with the full section-header symbol table (.symtab). That
+ * table includes the GLOBAL and LOCAL symbols the dynamic table omits. Returns 0 if `name` is absent.
+ * This reaches the SDK CRT startup helpers and the libc-dispatch objects that _start would normally
+ * initialize. */
 uint64_t shvi_elf_find_any_symbol(const uint8_t *elf, size_t len, const char *name);
 
-/* The image's DT_INIT_ARRAY (C++ static constructors): sets *vaddr (image-relative) and *count (0 if
- * none). The mapper runs these, in order, after relocations and before the runtime entry point; each
- * entry is an 8-byte function pointer that the RELATIVE relocations patch to an absolute address at the
- * chosen base. Returns 0 (count 0 means nothing to run). */
+/* The image's DT_INIT_ARRAY (C++ static constructors). It sets *vaddr (image-relative) and *count (0 if
+ * none). The mapper runs these in order, after the relocations and before the runtime entry point. Each
+ * entry is an 8-byte function pointer. The RELATIVE relocations patch it to an absolute address at the
+ * chosen base. Returns 0 (a count of 0 means there is nothing to run). */
 int shvi_elf_init_array(const shvi_elf_image *img, uint64_t *vaddr, int *count);
 
-/* Fill `names` with each distinct undefined-symbol name referenced by a symbolic reloc; returns the
- * count (which may exceed `max`; only `max` entries are written). */
+/* Fill `names` with each distinct undefined-symbol name that a symbolic reloc references. Returns the
+ * count. The count may exceed `max`, but it writes only `max` entries. */
 int shvi_elf_imports(const shvi_elf_image *img, const uint8_t *elf, const char **names, int max);
 
 #endif /* SHVI_PS5_ELFMAP_H */

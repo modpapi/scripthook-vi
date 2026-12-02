@@ -2,6 +2,50 @@
 
 ## Done
 
+- **GPU draw backend with our own texture (2026-12-02, proven on hardware).** The menu is now drawn by the game's own renderer, not by the CPU into the scan-out buffer (`runtime/gpu_overlay.h`).
+  - **How a frame is drawn:**
+    1. After each engine frame, on the tick, the frame's `UI_DRAW_*` list is rasterized into our own linear RGBA8 texture (straight alpha). Only the bounding box is drawn, laid out on a virtual 2560×1440 screen, and only when the content changes.
+    2. One 80-byte sprite item goes into the game's script-graphics list (GTA V's `DRAW_SPRITE` queue) under the native lock.
+    3. The game's render thread draws it after the HUD.
+  - **Our texture:** a clone of a live texture object. Its view (+0x28 → +0x60), self pointer, pixels and GFX10 descriptor point at ours. The descriptor is built from a live one: format 56 = `8_8_8_8_UNORM`, linear, with the codes calibrated on 1,665 loaded textures.
+  - **Memory:** GTA VI keeps all of its direct memory (largest free block 1 MB), so the loader maps **flexible memory with CPU RW + GPU read** (`sceKernelMapFlexibleMemory` prot 0x13). It got 2 MB, giving two 1024×256 textures. Proven step by step on the console with the `shvi_ps5_gpu_mode` knob, live through ps5debug: solid quad → game texture → our object/descriptor copy → our pixels.
+  - **Result:** the position line and the whole VI TRAINER menu render through the game's renderer at a steady 30 fps. There is one re-raster per menu change and one push per frame, with no drops.
+  - **New signature targets (ABI 11):** the native lock, acquire and release; the txd lookup; the list and its buffer index. All are anchored in the sprite native and match the ELF with hints off (26/26 targets).
+  - **Fallback:** the flip-buffer overlay stays as the fallback and stands down while the GPU overlay is active.
+  - **Known limits:**
+    - The box covering the corner HUD and the right-hand menu is squeezed into 1024×256, so small text is soft. Per-cluster quads or more memory would fix this.
+    - Only two textures (double-buffered).
+    - The raster runs on the script tick.
+
+- **SDK copy overrun fixed (2026-12-02):** 764 native offsets were silently corrupted.
+  - **The bug:** the ps5-payload-sdk `kernel_proc_copyin`/`kernel_proc_copyout` fall back, when `mdbg_copy*` fails, to a per-page physical copy whose step is clamped to the total length instead of the remaining one. A call spanning pages therefore copies a whole page on its last step, past the destination (copyin) or past the caller's buffer (copyout).
+  - **The damage:** the loader's 6,827-byte `shvi_ps5_native_state` write overran into the first 764 `shvi_ps5_native_off` entries with loader-heap bytes, so 11% of the natives (e.g. `GET_ENTITY_COORDS`) silently returned zeros.
+  - **How it was found:** read the image with ps5debug-NG; a write watchpoint showed no game thread touches the region; disassembly of `crt1.o` showed the clamp.
+  - **The fix:**
+    - `shvi_copyin`/`shvi_copyout` in `payload/target.c` keep mdbg's one-call fast path and otherwise never hand the fallback a range that crosses a 4 KiB page (`shvi_page_piece`, host-tested).
+    - Every payload call site uses them.
+    - The loader reads the published bindings back and logs any mismatch.
+  - **On hardware:** "published native bindings verified (6827 rows)", and the trainer has 177 of 182 features available (was 132).
+  - **Rule:** do not call the SDK's `kernel_proc_copy*` directly.
+- **GPU drawing through the game's script-graphics list (2026-12-02, probe):** a magenta sprite from the sprite native `_0x9F47B86CD5A28148` and a green solid rect pushed directly into the list (texture 0) both render through the game's renderer. The probe is in `runtime.cpp` behind `-DSHVI_GFX_PROBE`.
+
+- **Game addresses resolved from the game's bytes, not RVAs** (2026-12-02): the loader no longer adds
+  `SHVI_PS5_RVA_*` macros to `game_base`. `payload/resolve.c` binds the native table by each handler's
+  embedded id (RVA = hint; a miss sweeps text for the id) and resolves every profile field the runtime uses
+  with the signature set `payload/targets_ps5.c` on the C port of the Windows scanner (`payload/scan.c`):
+  native-id anchors (`native:PLAYER_PED_ID` → tick call-site, `native:GET_FRAME_COUNT` → frame counter,
+  `native:DISABLE_CONTROL_ACTION`), unique patterns with the old RVAs as hints (script VM + Task<T> engine
+  functions, GFx, the ScriptStore static init, the video-out code for the flip globals), op chains (the
+  `scePadReadState` GOT slot from a caller: call → PLT stub `jmp [slot]` → slot, value-checked against
+  libScePad), and `ReadI32` for the TLS current-thread offset (new profile field `tls_cur_thread`, ABI 10).
+  At most one pass over text, shared by the native sweep and all patterns. Proven against
+  `game_prospero_master.elf` by `tests/ps5/resolve_tests.cpp` (`SHVI_PS5_GAME_ELF=...`): with every hint
+  ignored, 6827/6827 natives and 20/20 targets resolve to the analysed build's values (~0.2–0.4 s on a PC).
+  Replaced: `shvi_profile_verify`/`shvi_profile_default_checks` (its GFx CreateObject prologue matched 77
+  places) and `shvi_profile_resolve_tick`. Dropped: `hud_manager_ptr` — the candidate 0xA3E9FA8 was the
+  `__stack_chk_guard` GOT slot; `hud_help/feed/big_message` and `native_play_sound` are unused and stay 0.
+  Hardware: not yet run on the console (`-DSHVI_RESOLVE_FORCE_PASS` exercises the pass on this build).
+
 - **Build-specific profile inputs resolved by static RE** (2026-11-30, session 3): a headless IDA 9.5 session
   against `analysis/gta6_ps5/game.i64` (per `IDAT_USAGE.md`) closed three of the four TODOs in
   `runtime/game_profile.h`. Host-tested (`make -C platforms/ps5 ctest`, all suites pass), payload +

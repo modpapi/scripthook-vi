@@ -207,8 +207,42 @@ static void test_tick_reach_bridge(void) {
     CHECK(landed == stub);
 }
 
+/* The real script_call prologue (game_prospero_master.elf RVA 0x124F2D0): the entry detour must steal it
+ * cleanly and, with the hook (a near stub) in rel32 range, produce a 5-byte jmp patch. */
+static void test_scriptcall_prologue(void) {
+    const uint8_t code[] = {
+        0x55,                                     /* push rbp */
+        0x48, 0x89, 0xe5,                         /* mov rbp, rsp */
+        0x41, 0x57,                               /* push r15 */
+        0x41, 0x56,                               /* push r14 */
+        0x41, 0x55,                               /* push r13 */
+        0x41, 0x54,                               /* push r12 */
+        0x53,                                     /* push rbx */
+        0x48, 0x83, 0xec, 0x18,                   /* sub rsp, 0x18 */
+        0x49, 0x89, 0xf4,                         /* mov r12, rsi */
+        0x64, 0x48, 0x8b, 0x34, 0x25, 0, 0, 0, 0, /* mov rsi, fs:0 (not rip-relative) */
+        0x48, 0x8b, 0x47, 0x08,                   /* mov rax, [rdi+8] */
+    };
+    const uint64_t target = 0x800000000ull + 0x124F2D0ull;
+    const uint64_t stub = target + 0x10000000ull;  /* a near stub, within rel32 */
+    const uint64_t tramp = stub + 0x40;
+    shvi_detour d;
+    CHECK(shvi_detour_build(&d, target, code, stub, tramp) == 0);
+    CHECK(d.patch_len == 5);          /* E9 rel32 to the near stub */
+    CHECK(d.patch[0] == 0xE9);
+    CHECK(d.stolen == 6);             /* push rbp; mov rbp,rsp; push r15 */
+    /* the trampoline is the 6 stolen bytes + a 14-byte absolute jump back to target+6 */
+    CHECK(d.tramp_len == 6 + 14);
+    CHECK(memcmp(d.tramp, code, 6) == 0);
+    CHECK(d.tramp[6] == 0xFF && d.tramp[7] == 0x25);
+    uint64_t back = 0;
+    memcpy(&back, d.tramp + 12, 8);
+    CHECK(back == target + 6);
+}
+
 int main(void) {
     test_lengths();
+    test_scriptcall_prologue();
     test_build_simple();
     test_build_far();
     test_build_near();

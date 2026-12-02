@@ -1,10 +1,13 @@
 # entity_names: name tables from the game files
 
-Generates lookup tables of GTA VI entity names (vehicles, peds, weapons, loadouts, vehicle presets,
-every named model key and script hash, and named text labels with their English text). Every
-name comes from a string in the game, and is kept only when it hashes to a value the game uses.
-Xbox Series build 1.0.2.1 (ts 1794606036). The PS5 01.002.001 data and code are the same, but the PS5
-exe strips most strings.
+> This is a research and education project that uses reverse engineering. It shares no
+> proprietary files. See [Purpose and rules](../../README.md#purpose-and-rules).
+
+This tool generates lookup tables of GTA VI entity names (vehicles, peds, weapons, loadouts, vehicle
+presets, every named model key and script hash, and named text labels with their English text). Every
+name comes from a string in the game. The tool keeps a name only when it hashes to a value the game
+uses. The data is for the Xbox Series build 1.0.2.1 (ts 1794606036). The PS5 01.002.001 data and code
+are the same, but the PS5 exe strips most strings.
 
 ## How names are found
 
@@ -25,36 +28,37 @@ exe strips most strings.
      and optional `--key-list` files, all `mm3`;
    - script i32 literals and the text‑table label hashes, all `joaat`;
    - the code immediates of both executables.
-3. **Display text.** It reads it from the text tables (`textdb.py`). Each language archive in
-   `data.rpf` holds about 1,100 `0DRP` tables, and the script merges the tables of the English one.
+3. **Display text.** It reads the display text from the text tables (`textdb.py`). Each language
+   archive in `data.rpf` holds about 1,100 `0DRP` tables. The script merges the tables of the English
+   archive.
    - Display label: the name itself (weapon specs), `PROG_VEHICLES_<M>`, or `VEHICLESPEC_<M>_BASE_SPEC_ITEM`.
-4. **Classes.** A model key is a vehicle when it has a vehicle label or is in a `vehicle` key list.
-   Otherwise it is a vehicle, ped or object, judged by the natives that take it in the scripts:
-   `SET_VEHICLE_MODEL_IS_SUPPRESSED`, `IS_MODEL_A_VEHICLE`, `VI_CREATE_PED_ASYNC`, `IS_PED_MODEL`, ...
-   - A class then spreads over its archive group, all resources of one (archive, resource version).
-     For example, `packs.rpf/0055…` version 113 holds the 2,715 ped models, and `packs.rpf/0026…`
+4. **Classes.** A model key is a vehicle when it has a vehicle label or appears in a `vehicle` key
+   list. Otherwise the natives that take it in the scripts decide whether it is a vehicle, ped or
+   object: `SET_VEHICLE_MODEL_IS_SUPPRESSED`, `IS_MODEL_A_VEHICLE`, `VI_CREATE_PED_ASYNC`, `IS_PED_MODEL`, ...
+   - A class then spreads over its archive group, which is all resources of one (archive, resource
+     version). For example, `packs.rpf/0055…` version 113 holds the 2,715 ped models. `packs.rpf/0026…`
      version 3 holds the animals.
-   - The rule: at least 10 members with direct evidence, no other class in the group, and the
-     archive is not `anim.rpf`, `navmeshes.rpf` or `audio.rpf`. Those hold clips and navmeshes
-     named after models.
+   - The rule has three conditions: at least 10 members with direct evidence, no other class in the
+     group, and the archive is not `anim.rpf`, `navmeshes.rpf` or `audio.rpf`. Those archives hold
+     clips and navmeshes named after models.
    - `report.md` lists every group that spread.
 
 Hashes (`vihash.py`, checked against values read in game):
 
-- `mm3(name)`: low 64 bits of MurmurHash3_x64_128, seed 0, of the lower-cased name. It is used for
-  model keys (vehicles, peds, objects), RPF9 TOC names (`mm3("global")` = `0x0691181643BACE08`, the
-  text table) and script type ids. All 197 vehicles of `samples/trainer/trainer_models_vehicles.txt` match.
-- `joaat(name)`: 32-bit Jenkins one-at-a-time of the lower-cased name. It is used for text labels,
-  weapon specs, kits, presets and recipes, loadouts, and vehicle presets.
+- `mm3(name)`: the low 64 bits of MurmurHash3_x64_128, seed 0, of the lower-cased name. The tool uses
+  it for model keys (vehicles, peds, objects), RPF9 TOC names (`mm3("global")` = `0x0691181643BACE08`,
+  the text table) and script type ids. All 197 vehicles of `samples/trainer/trainer_models_vehicles.txt` match.
+- `joaat(name)`: the 32-bit Jenkins one-at-a-time of the lower-cased name. The tool uses it for text
+  labels, weapon specs, kits, presets and recipes, loadouts, and vehicle presets.
 
-A 64-bit match is certain. A 32-bit match among 600k targets is not: `script_hashes.tsv` gives
-`programs` and `names_for_value` for i32 rows. The prefix tables list names that are game strings
-in their own right; `seen_in` says where their hash is used.
+A 64-bit match is certain. A 32-bit match among 600k targets is not certain. For the i32 rows,
+`script_hashes.tsv` gives `programs` and `names_for_value`. The prefix tables list names that are
+game strings in their own right. `seen_in` says where their hash is used.
 
 ## Run
 
-`T` = `C:/Users/RTX3050/Downloads/temp`. `py -I` everywhere. Steps 1 and 2 are slow (minutes per
-database), but they only have to run once per build.
+`T` = `C:/Users/RTX3050/Downloads/temp`. Use `py -I` everywhere. Steps 1 and 2 are slow (minutes per
+database). You only run them once per build.
 
 ```bash
 E=tools/entity_names
@@ -73,8 +77,8 @@ py -I $E/test_entity_names.py      # ok
 ```
 
 Every input is optional except `--game`/`--rpf9`/`--keys`. `--words` is the largest single source
-of model names: the RPF9 TOC names recovered by hash search. Without it, names come only from the
-game's own strings.
+of model names: the RPF9 TOC names recovered by hash search. Without `--words`, the names come only
+from the game's own strings.
 
 ## Output
 
@@ -88,18 +92,18 @@ game's own strings.
 | `labels.tsv` | `label joaat text`: text labels whose name is known |
 | `counts.json`, `report.md` | row counts, coverage, and archives that could not be read |
 
-The name and hash tables for build 1794606036 are published in
-[`nativedb/db/1794606036/names/`](../../nativedb/db/1794606036/names/README.md). `labels.tsv` is not published:
-it is the game's English text.
+The project publishes the name and hash tables for build 1794606036 in
+[`nativedb/db/1794606036/names/`](../../nativedb/db/1794606036/names/README.md). It does not publish
+`labels.tsv`, because that file is the game's English text.
 
 ## Limits
 
 - 1,625 nested archives (in `levels.rpf`, `packs.rpf` and `data.rpf/0026`) use RPF9 keys `0x10009`
-  (1,338), `0x1000B` (232) or `0x10008` (56). Those keys are not in the key dump
-  (`dump_rpf9_keys.sh` records the keys registered at boot), so their TOC names and contents are not
-  read. This is why most vehicle model files, and the weapon data, are not seen in the TOCs.
-- Only the English text is decoded. The other languages carry gender and plural variant blocks
+  (1,338), `0x1000B` (232) or `0x10008` (56). The key dump does not hold those keys
+  (`dump_rpf9_keys.sh` records the keys registered at boot). So the tool does not read their TOC
+  names and contents. For this reason, the TOCs do not show most vehicle model files and the weapon data.
+- The tool decodes only the English text. The other languages carry gender and plural variant blocks
   (`0x10075946`, `0x956A9DF5`) that shift the string ordinals. `textdb.parse` rejects those tables
   rather than return wrong text.
-- Clothing and animation tables are not generated. Clip dictionaries live in `anim.rpf`, which is
-  read only as a TOC here.
+- The tool does not generate clothing and animation tables. Clip dictionaries live in `anim.rpf`, and
+  the tool reads that archive only as a TOC.

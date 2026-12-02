@@ -2,15 +2,18 @@
 
 Static analysis of the Xbox Series build (`game_scarlett_master.exe`, PE timestamp 1794606036), 2026-11-23.
 The IDA database is `../analysis/gta6_xbox/game.i64` and the query scripts are `q17.py` to `q24.py` next to
-it. **Nothing here has been observed in a running game.** Where code depends on a fact, the fact is in
-`src/games/gta6/vi_script.h` and unit-tested there. The raw findings are in the maintainer research notes (not published)
-(Q4, fourth pass).
+it. **Nobody has observed anything here in a running game.** Where the code depends on a fact, that fact lives
+in `src/games/gta6/vi_script.h`, and a unit test covers it there. The raw findings are in the maintainer
+research notes (not published) (Q4, fourth pass).
+
+> This is a research and education project that uses reverse engineering. It shares no
+> proprietary files. See [Purpose and rules](../README.md#purpose-and-rules).
 
 ## 1. What a GTA VI script is
 
 GTA VI keeps RAGE's VM-and-natives shape, but the language on top is new. **Scripts are compiled from a
 C# subset.** `0x143DECAF0` registers 102 engine types into a 136-byte-per-entry table at `0x14ABC3CB0`. Each
-type is keyed by `atStringHash` of its full name, and 66 of them hash to exact .NET BCL names:
+`atStringHash` of a type's full name keys each type, and 66 of them hash to exact .NET BCL names:
 
 - `System.Object`, `ValueType`, `String`, `Array`, `Enum`;
 - `Delegate` and `MulticastDelegate`;
@@ -36,9 +39,9 @@ The rest of the model follows from that:
 | Natives (game API) | case 139: `handler = [0x1498C1810] + u32`, `handler(&{args, ret, argc, retc})` | No names or hashes in the exe. Each program carries its own handler offsets |
 | Instructions | u16 opcode, case = `(u16)(raw * 0x3315)`, 530 cases; operand blocks of 8 bytes at `pc+2` and `pc+10` | Operand byte `i` decodes as `((b ^ key[i]) * 0x6D) & 0xFF`, with keys at `0x146178EE0` and `+0x10`. The engine encodes with the inverse (`* 0x65`, then xor) |
 
-The operand codec, the opcode permutation and the tail-jump encoding are checked against the engine's own
-encoder (`0x143E09AB0`) in `tests/tests.cpp`. `shvi_scan` reads the keys back from the exe and compares them,
-so a PC build with new keys shows up straight away.
+`tests/tests.cpp` checks the operand codec, the opcode permutation and the tail-jump encoding against the
+engine's own encoder (`0x143E09AB0`). `shvi_scan` reads the keys back from the exe and compares them, so a PC
+build with new keys shows up at once.
 
 ## 2. The engine's own script patch system
 
@@ -90,7 +93,7 @@ destination. `EncodeTailJump()` produces the exact 14 bytes the engine writes, a
 them back.
 
 - C1. Destination in another script program: needs a program of our own, which means writing the
-  container and compiler. That's the long route, and the format will be seen in A first.
+  container and compiler. That is the long route, and A shows the format first.
 - C2. Destination in C++: overwrite the function entry with a **native call (case 139)** whose offset
   points at a trampoline in our DLL, followed by a return.
   - The handler address is `base + u32`, so the trampoline must live within 4 GB above
@@ -98,8 +101,8 @@ them back.
   - The trampoline receives the script's arguments in `ViNativeContext.args`. That is a ScriptHookV-style
     "script function hook" calling into a plugin.
   - Blocker: the function-entry offsets of the target, which come from disassembling a placed program at
-    runtime. Per-opcode lengths and kinds are now known (`vi_script.h` `kCaseLength`/`kCaseKind`; returns
-    are cases 144–146). With them, a patch window can be picked on instruction boundaries.
+    runtime. We now know the per-opcode lengths and kinds (`vi_script.h` `kCaseLength`/`kCaseKind`; returns
+    are cases 144–146). With them, you can pick a patch window on instruction boundaries.
 
 **D. Statics.** Story-progress flags and similar live in module statics: thread `+0x18` + the import
 entry's offset + the field offset. A `GlobalPtr`-like SDK call becomes "static of module X, field F". That

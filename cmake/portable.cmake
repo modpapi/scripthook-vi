@@ -34,6 +34,14 @@ target_include_directories(shvi_ps5_draw_tests PRIVATE ${SHVI_ROOT}/platforms/ps
 target_link_libraries(shvi_ps5_draw_tests PRIVATE shvi_engine)
 add_test(NAME ps5_draw COMMAND shvi_ps5_draw_tests)
 
+# The GPU overlay (the menu through the game's script-graphics list, our own texture): runtime/gpu_overlay.h.
+add_executable(shvi_ps5_gpu_overlay_tests tests/ps5/gpu_overlay_tests.cpp ${SHVI_ROOT}/platforms/ps5/runtime/gpu_overlay.cpp
+               ${SHVI_ROOT}/platforms/ps5/runtime/draw.cpp)
+_shvi_target_defaults(shvi_ps5_gpu_overlay_tests)
+target_include_directories(shvi_ps5_gpu_overlay_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/runtime)
+target_link_libraries(shvi_ps5_gpu_overlay_tests PRIVATE shvi_engine)
+add_test(NAME ps5_gpu_overlay COMMAND shvi_ps5_gpu_overlay_tests)
+
 foreach(t hello trainer)
   if(t STREQUAL "hello")
     set(src samples/hello_engine/hello_engine.c)
@@ -64,10 +72,40 @@ add_executable(shvi_ps5_profile_tests tests/ps5/profile_tests.c ${SHVI_ROOT}/pla
 target_include_directories(shvi_ps5_profile_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/payload)
 add_test(NAME ps5_profile COMMAND shvi_ps5_profile_tests)
 
-# The native-handler call layout the per-frame control block + sound paths use.
-add_executable(shvi_ps5_native_call_tests tests/ps5/native_call_tests.c ${SHVI_ROOT}/platforms/ps5/runtime/native_call.c)
-target_include_directories(shvi_ps5_native_call_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/runtime)
+# The native-handler call layout the per-frame control block + sound paths use, and the handler sweep
+# (driven by the loader's one pass over text, payload/scan.h).
+add_executable(shvi_ps5_native_call_tests tests/ps5/native_call_tests.c ${SHVI_ROOT}/platforms/ps5/runtime/native_call.c
+                                          ${SHVI_ROOT}/platforms/ps5/payload/scan.c
+                                          ${SHVI_ROOT}/platforms/ps5/payload/profile.c)
+target_include_directories(shvi_ps5_native_call_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/runtime
+                                                              ${SHVI_ROOT}/platforms/ps5/payload)
 add_test(NAME ps5_native_call COMMAND shvi_ps5_native_call_tests)
+
+# The loader's signature engine (the C port of src/core/pattern.h): payload/scan.h.
+add_executable(shvi_ps5_scan_tests tests/ps5/scan_tests.c ${SHVI_ROOT}/platforms/ps5/payload/scan.c
+                                   ${SHVI_ROOT}/platforms/ps5/payload/profile.c)
+target_include_directories(shvi_ps5_scan_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/payload)
+add_test(NAME ps5_scan COMMAND shvi_ps5_scan_tests)
+
+# Resolving a game build (natives by id + the PS5 signature set, at most one pass): payload/resolve.h.
+# Set SHVI_PS5_GAME_ELF=<game_prospero_master.elf> to run it against the real image, hints on and off.
+add_executable(shvi_ps5_resolve_tests tests/ps5/resolve_tests.cpp ${SHVI_ROOT}/platforms/ps5/payload/resolve.c
+               ${SHVI_ROOT}/platforms/ps5/payload/scan.c ${SHVI_ROOT}/platforms/ps5/payload/profile.c
+               ${SHVI_ROOT}/platforms/ps5/payload/targets_ps5.c ${SHVI_ROOT}/platforms/ps5/runtime/natives_ps5.cpp
+               ${SHVI_ROOT}/platforms/ps5/runtime/native_call.c)
+_shvi_target_defaults(shvi_ps5_resolve_tests)
+target_include_directories(shvi_ps5_resolve_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/runtime
+                                                          ${SHVI_ROOT}/platforms/ps5/payload)
+target_link_libraries(shvi_ps5_resolve_tests PRIVATE shvi_engine)
+add_test(NAME ps5_resolve COMMAND shvi_ps5_resolve_tests)
+
+# The PS5 native backend (generated table, loader verdicts, game-thread gate): platforms/ps5/runtime/natives_ps5.h.
+add_executable(shvi_ps5_natives_tests tests/ps5/natives_tests.cpp ${SHVI_ROOT}/platforms/ps5/runtime/natives_ps5.cpp
+                                      ${SHVI_ROOT}/platforms/ps5/runtime/native_call.c)
+_shvi_target_defaults(shvi_ps5_natives_tests)
+target_include_directories(shvi_ps5_natives_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/runtime)
+target_link_libraries(shvi_ps5_natives_tests PRIVATE shvi_engine)
+add_test(NAME ps5_natives COMMAND shvi_ps5_natives_tests)
 
 add_executable(shvi_ps5_flip_tests tests/ps5/flip_tests.c ${SHVI_ROOT}/platforms/ps5/runtime/flip.c)
 target_include_directories(shvi_ps5_flip_tests PRIVATE ${SHVI_ROOT}/platforms/ps5/runtime)

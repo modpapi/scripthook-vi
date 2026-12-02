@@ -47,8 +47,11 @@ set(SHVI_PS5_RUNTIME_SOURCES
   ${SHVI_ROOT}/platforms/ps5/runtime/runtime_main.cpp
   ${SHVI_ROOT}/platforms/ps5/runtime/draw.cpp
   ${SHVI_ROOT}/platforms/ps5/runtime/draw_scaleform.cpp
+  ${SHVI_ROOT}/platforms/ps5/runtime/gpu_overlay.cpp
   ${SHVI_ROOT}/platforms/ps5/runtime/hooks.cpp
   ${SHVI_ROOT}/platforms/ps5/runtime/native_call.c
+  ${SHVI_ROOT}/platforms/ps5/runtime/natives_ps5.cpp
+  ${SHVI_ROOT}/platforms/ps5/runtime/script_ps5.cpp
   ${SHVI_ROOT}/platforms/ps5/runtime/pad_map.c
   ${SHVI_ROOT}/platforms/ps5/runtime/flip.c)
 
@@ -177,7 +180,10 @@ function(shvi_add_ps5_loader)
   endif()
   set(P ${SHVI_ROOT}/platforms/ps5/payload)
   add_executable(shvi_loader ${P}/main.c ${P}/proc.c ${P}/proc_select.c ${P}/inject.c ${P}/detour.c
-                 ${P}/elfmap.c ${P}/dynsym.c ${P}/imgmap.c ${P}/profile.c ${P}/hooks.c)
+                 ${P}/elfmap.c ${P}/dynsym.c ${P}/imgmap.c ${P}/profile.c ${P}/hooks.c ${P}/notify.c
+                 ${P}/target.c ${P}/scan.c ${P}/resolve.c ${P}/targets_ps5.c
+                 # the native handler-id check and sweep (resolve.c), shared with the runtime
+                 ${SHVI_ROOT}/platforms/ps5/runtime/native_call.c)
   set_target_properties(shvi_loader PROPERTIES SUFFIX ".elf" C_STANDARD 11)
   target_compile_options(shvi_loader PRIVATE -Wall -Wextra -O2)
   install(TARGETS shvi_loader RUNTIME DESTINATION ps5)

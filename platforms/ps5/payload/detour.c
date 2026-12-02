@@ -4,14 +4,14 @@
 #include <string.h>
 
 /* ---- instruction length decode ------------------------------------------------------------------
- * A length-only decoder: enough of the x86-64 encoding to walk a function prologue and tell whether an
- * instruction carries a rip-relative displacement. It is not a full disassembler; it handles the legacy
- * prefixes, REX, one- and two-byte (0F) opcodes, ModRM/SIB/displacement, and immediates sized from an
- * opcode table. Unknown opcodes return 0 so the caller stops rather than miscount. */
+ * A length-only decoder. It knows enough of the x86-64 encoding to walk a function prologue. It tells
+ * whether an instruction carries a rip-relative displacement. It is not a full disassembler. It handles
+ * the legacy prefixes, REX, one- and two-byte (0F) opcodes, ModRM/SIB/displacement, and immediates sized
+ * from an opcode table. An unknown opcode returns 0, so the caller stops rather than miscount. */
 
 enum { IMM_NONE = 0, IMM_1, IMM_2, IMM_4, IMM_Z /* 4, or 2 with 0x66 */, IMM_V /* 8 with REX.W, else IMM_Z */ };
 
-/* immediate size for one-byte opcodes that take one; 0 means "no immediate / handled elsewhere". */
+/* The immediate size for a one-byte opcode that takes one. 0 means no immediate, or handled elsewhere. */
 static int
 imm_onebyte(uint8_t op) {
     switch (op) {
@@ -80,8 +80,9 @@ imm_for_modrm_onebyte(uint8_t op, int operand16, int rexw) {
     }
 }
 
-/* Two-byte (0F xx) opcodes that use ModRM. Covers the common data-movement and arithmetic range plus the
- * ones a prologue might contain; rare 0F opcodes without ModRM (e.g. 0F 05 syscall) are handled below. */
+/* Two-byte (0F xx) opcodes that use ModRM. This covers the common data-movement and arithmetic range,
+ * plus the ones a prologue might contain. Rare 0F opcodes without ModRM (e.g. 0F 05 syscall) are handled
+ * below. */
 static int
 has_modrm_twobyte(uint8_t op) {
     switch (op) {
@@ -91,7 +92,7 @@ has_modrm_twobyte(uint8_t op) {
     case 0xA2:  /* cpuid */
         return 0;
     default:
-        return 1; /* the vast majority (mov, movzx/sx, cmov, setcc, arithmetic, SSE) take ModRM */
+        return 1; /* most of them take ModRM (mov, movzx/sx, cmov, setcc, arithmetic, SSE) */
     }
 }
 
@@ -189,7 +190,7 @@ modrm : {
 
 static int
 is_rel_branch(const uint8_t* p, int len) {
-    /* rel8/rel32 control transfers whose target we would have to recompute on relocation. */
+    /* rel8/rel32 control transfers. We would have to recompute their target on relocation. */
     if (len >= 1) {
         uint8_t op = p[0];
         if (op == 0xE8 || op == 0xE9 || op == 0xEB) return 1;        /* call/jmp rel */
@@ -200,9 +201,9 @@ is_rel_branch(const uint8_t* p, int len) {
     return 0;
 }
 
-/* Bytes of `code` the builder may read: the widest absolute patch steals up to 14 bytes and the
- * instruction that crosses that boundary can be up to 15 more. Callers pass a prologue copy at least
- * this long (the payload copies a whole page, so this is always satisfied). */
+/* Bytes of `code` the builder may read. The widest absolute patch steals up to 14 bytes. The instruction
+ * that crosses that boundary can be up to 15 more. A caller passes a prologue copy at least this long
+ * (the payload copies a whole page, so this is always satisfied). */
 #define SHVI_DETOUR_READ 32
 
 void
@@ -224,8 +225,9 @@ shvi_detour_build(shvi_detour* d, uint64_t target_addr, const uint8_t* code, uin
     if (!d || !code) return -1;
     memset(d, 0, sizeof(*d));
 
-    /* Decide the patch width: a relative jump needs 5 stolen bytes, an absolute one 14. Use relative
-     * when the hook is within +/-2 GiB of the end of a 5-byte patch, else absolute. */
+    /* Decide the patch width. A relative jump needs 5 stolen bytes. An absolute jump needs 14. Use the
+     * relative jump when the hook is within +/-2 GiB of the end of a 5-byte patch. Otherwise use the
+     * absolute jump. */
     int64_t rel = (int64_t)(hook_addr - (target_addr + 5));
     int use_rel = (rel >= -0x80000000LL && rel <= 0x7FFFFFFFLL);
     int need = use_rel ? 5 : 14;
@@ -280,8 +282,8 @@ shvi_detour_build(shvi_detour* d, uint64_t target_addr, const uint8_t* code, uin
         emit_abs_jmp(d->patch, hook_addr);
         d->patch_len = 14;
     }
-    /* Pad the patch region out to the stolen length with NOPs is the caller's job if it writes `stolen`
-     * bytes; the patch itself is exactly patch_len and never longer than stolen. */
+    /* The caller pads the patch region out to the stolen length with NOPs, if it writes `stolen` bytes.
+     * The patch itself is exactly patch_len, and never longer than stolen. */
     d->stolen = stolen;
     return 0;
 }

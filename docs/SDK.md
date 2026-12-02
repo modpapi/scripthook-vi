@@ -8,7 +8,9 @@ This SDK builds a GTA VI story-mode mod from **one source tree** for:
 | `ps5` | `<mod>.elf` (mod + PS5 runtime + engine, one PIE ELF in payload format) and `shvi_loader.elf` | the console's ELF loader: dry run in its own process; injection into the game is the next milestone | builds ✅ · console 🧪 |
 | `sim` | `<mod>.so` / the PC `.asi` | `shvi_sim`, the offline simulator: no game, scripted keys, menu as text | ✅ (CI) |
 
-Story mode and offline only. Every host stops all mods as soon as it detects an online session.
+Story mode and offline only. Every host stops all mods when it detects an online session.
+
+> This is a research and education project that uses reverse engineering. It shares no proprietary files. See [Purpose and rules](../README.md#purpose-and-rules).
 
 ## Quick start (the `shvi` CLI)
 
@@ -38,7 +40,7 @@ shvi deploy pc --game "D:\Games\GTA VI"
 |---|---|---|
 | `blank` | C or C++ | one script loop that logs every 5 s |
 | `menu` | C++ | a menu (F4 / L1+R3) with Player, World and Settings pages |
-| `trainer` | C++ | a mod-menu trainer: heal, god mode, never wanted, teleport, vehicle repair, lock time; every feature is offered only when the running build binds its natives |
+| `trainer` | C++ | a mod-menu trainer: heal, god mode, never wanted, teleport, vehicle repair, lock time; a feature appears only when the running build binds its natives |
 
 ### A generated project
 
@@ -79,7 +81,7 @@ cmake -S . -B build/sim && cmake --build build/sim && ctest --test-dir build/sim
 ```
 
 `shvi_add_mod(<name> SOURCES ... [INCLUDES ...] [DEFINES ...] [LIBS ...] [SIM_ARGS ...] [NO_INSTALL])`.
-On `pc` and `sim` it also builds `shvi_sim` and adds a `<name>_sim` test (300 frames, opens and walks the menu).
+On `pc` and `sim` it also builds `shvi_sim`. It adds a `<name>_sim` test (300 frames, opens and walks the menu).
 
 ## Writing portable mods
 
@@ -89,8 +91,8 @@ The C ABI (`shvi/shvi.h`) is the same on every platform. Three rules keep a mod 
    `api->script_register(SHVI_THIS_MODULE, ScriptMain, nullptr)`.
 2. **No OS headers in the mod.** For files next to the mod use `shvi/platform.h`:
    `shvi_mod_data_dir(buf, n)` gives `<game>\shvi\` on PC and `/data/shvi/` on PS5. Use `<chrono>` for time.
-3. **Gate on availability.** `shvi::native_exists("NAME")` (ABI 1.5) says whether the running build binds a
-   native. Natives are bound per game build *and* per platform; a mod that checks runs everywhere and offers
+3. **Gate on availability.** `shvi::native_exists("NAME")` (ABI 1.5) tells you whether the running build binds a
+   native. The hook binds natives per game build *and* per platform. A mod that checks runs everywhere and offers
    what is there. `world_get_all`, `present_register`, `script_function_call` return `SHVI_E_UNSUPPORTED`
    where a platform lacks them.
 
@@ -108,27 +110,27 @@ shvi_sim <plugin-file|dir> [--frames N] [--frame-ms N] [--key F:KEY]... [--bind 
                            [--draw] [--trace] [--block-at F] [--expect TEXT]...
 ```
 
-It hosts the portable engine with a simulated clock. Natives return zeros, except pure ones it answers
-exactly (`STRING_HASH`). `--draw` prints the last frame's `UI_DRAW_TEXT` calls, i.e. your menu as text.
+It hosts the portable engine with a simulated clock. Natives return zeros. It answers pure natives
+exactly (`STRING_HASH`). `--draw` prints the last frame's `UI_DRAW_TEXT` calls, that is, your menu as text.
 `--block-at` latches the online guard and checks that the mod stops. The exit status is non-zero if a plugin
 fails to load, a script crashes, or an `--expect` text never appears in the log.
 
 ## PS5 specifics
 
 - A PS5 mod image links **one** mod with the runtime (`platforms/ps5/runtime`) and the portable engine
-  (`src/engine`) into a payload-format PIE ELF. The game process cannot `dlopen` our code (we map it in
-  ourselves), so there are no shared plugins on PS5: one mod is one image.
-- **Dry run.** Sent on its own to the ELF loader, `<mod>.elf` runs the mod for 10 s at 60 fps in its own
-  process (natives return zeros) and reports by notification and in `/data/shvi/shvi.log`. That checks
-  that the image loads, schedules and takes pad input on the console before any game is involved.
+  (`src/engine`) into a payload-format PIE ELF. The game process cannot `dlopen` our code, so we map it in
+  ourselves. There are no shared plugins on PS5: one mod is one image.
+- **Dry run.** Send `<mod>.elf` on its own to the ELF loader. It runs the mod for 10 s at 60 fps in its own
+  process (natives return zeros). It reports by notification and in `/data/shvi/shvi.log`. This checks
+  that the image loads, schedules, and takes pad input on the console before any game runs.
 - **`shvi_loader.elf`** finds the game process, proves it can run code inside it (milestone 1: the game writes
-  `/data/shvi/hello.log`), and lists the images in `/data/shvi/mods/`. Mapping an image into the game and
-  hooking the script tick is the next milestone (see `platforms/ps5/README.md`).
-- Natives: no PS5 native table exists yet, so `native_exists` is 0 for everything on PS5 and gated
+  `/data/shvi/hello.log`), and lists the images in `/data/shvi/mods/`. The next milestone maps an image into
+  the game and hooks the script tick (see `platforms/ps5/README.md`).
+- Natives: no PS5 native table exists yet. So `native_exists` is 0 for everything on PS5, and gated
   features stay hidden. The table comes from the PS5 NativeDB census, like the PC one.
 
 ## ABI and versions
 
-`shvi.h` is append-only (ABI 1.6). The CLI and the SDK are released together; `shvi.json` pins
-`sdk.version`, and `shvi` downloads that SDK release into `~/.shvi/sdk/<version>` on first use.
+`shvi.h` is append-only (ABI 1.6). We release the CLI and the SDK together. `shvi.json` pins
+`sdk.version`. On first use, `shvi` downloads that SDK release into `~/.shvi/sdk/<version>`.
 `--sdk <dir>` or `SHVI_SDK` points at a checkout instead.

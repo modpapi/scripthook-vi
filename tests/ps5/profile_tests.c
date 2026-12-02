@@ -57,48 +57,36 @@ static void test_sig_find(void) {
 
 /* ---- profile fill -------------------------------------------------------------------------------- */
 
+/* The fill no longer turns RVA macros into addresses: every address comes from the game's bytes (the
+ * signature set, tests/ps5/resolve_tests.cpp). The fill only starts an empty profile. */
 static void test_profile_fill(void) {
     shvi_ps5_game_profile p;
-    const uint64_t base = 0x0000000820000000ull;
-    shvi_profile_fill(&p, base);
-
+    memset(&p, 0xAB, sizeof p);
+    shvi_profile_fill(&p, 0x0000000820000000ull);
     CHECK(p.abi == SHVI_PS5_PROFILE_ABI);
     CHECK(p.build == SHVI_PS5_BUILD_SUBSTORY);
-    /* a resolved RVA becomes base + RVA */
-    CHECK(p.native_disable_control == (uintptr_t)(base + SHVI_PS5_RVA_DISABLE_CONTROL));
-    CHECK(p.gfx_create_object == (uintptr_t)(base + SHVI_PS5_RVA_GFX_CREATE_OBJECT));
-    CHECK(p.gfx_invoke == (uintptr_t)(base + SHVI_PS5_RVA_GFX_INVOKE));
-    CHECK(p.pad_got_slot == (uintptr_t)(base + SHVI_PS5_RVA_PAD_GOT_SLOT));
-    CHECK(p.frame_count == (uintptr_t)(base + SHVI_PS5_RVA_FRAME_COUNT));
-    CHECK(p.hud_help == (uintptr_t)(base + SHVI_PS5_RVA_HUD_HELP));
-    CHECK(p.hud_manager_ptr == (uintptr_t)(base + SHVI_PS5_RVA_HUD_MANAGER_PTR));
-    /* a 0 RVA (unresolved data global / tick site) stays 0, not "base" */
-    CHECK(SHVI_PS5_RVA_HUD_MOVIE_ROOT == 0 ? p.hud_movie_root == 0 : 1);
-    CHECK(SHVI_PS5_RVA_TXD_STORE == 0 ? p.txd_store == 0 : 1);
-    CHECK(p.tick_callsite == 0 && p.tick_return == 0 && p.flip_hook_slot == 0);
-
-    /* flip-buffer overlay globals resolve from their RVAs (ABI 4) */
-    CHECK(SHVI_PS5_PROFILE_ABI == 4);
-    CHECK(p.flip_buffer_table == (uintptr_t)(base + SHVI_PS5_RVA_FLIP_BUFFER_TABLE));
-    CHECK(p.flip_buffer_count == (uintptr_t)(base + SHVI_PS5_RVA_FLIP_BUFFER_COUNT));
-    CHECK(p.flip_current_index == (uintptr_t)(base + SHVI_PS5_RVA_FLIP_CURRENT_INDEX));
-    CHECK(p.flip_dims == (uintptr_t)(base + SHVI_PS5_RVA_FLIP_DIMS));
+    CHECK(SHVI_PS5_PROFILE_ABI == 11); /* ABI 10 added tls_cur_thread, 11 the GPU overlay */
+    CHECK(p.native_disable_control == 0 && p.pad_got_slot == 0 && p.frame_count == 0);
+    CHECK(p.script_call == 0 && p.script_store == 0 && p.tls_cur_thread == 0);
+    CHECK(p.gfx_create_object == 0 && p.flip_buffer_table == 0 && p.tick_callsite == 0);
+    CHECK(p.hud_manager_ptr == 0); /* the former candidate was the __stack_chk_guard slot */
 }
 
 static void test_profile_ready_and_check(void) {
     shvi_ps5_game_profile p;
     shvi_profile_fill(&p, 0x10000);
-    unsigned r = shvi_profile_ready(&p);
-    /* PAD is fully resolved from RVAs; TICK is not (callsite still 0). */
-    CHECK(r & SHVI_PROF_PAD);
-    CHECK(!(r & SHVI_PROF_TICK));
-    /* DRAW needs hud_movie_root, which is a TODO 0 -> not ready until resolved. */
-    CHECK(SHVI_PS5_RVA_HUD_MOVIE_ROOT == 0 ? !(r & SHVI_PROF_DRAW) : (r & SHVI_PROF_DRAW));
-
+    CHECK(shvi_profile_ready(&p) == 0); /* nothing resolved yet */
+    /* PAD needs the slot and the DISABLE_CONTROL_ACTION handler */
+    p.pad_got_slot = 0x10000 + 0x100;
+    p.native_disable_control = 0x10000 + 0x200;
+    CHECK(shvi_profile_ready(&p) & SHVI_PROF_PAD);
+    CHECK(!(shvi_profile_ready(&p) & SHVI_PROF_TICK));
     /* once the tick site is filled in, TICK flips on */
     p.tick_callsite = 0x10000 + 0x1234;
     p.tick_return = p.tick_callsite + 5;
     CHECK(shvi_profile_ready(&p) & SHVI_PROF_TICK);
+    /* DRAW needs a HUD movie root, which nothing resolves yet */
+    CHECK(!(shvi_profile_ready(&p) & SHVI_PROF_DRAW));
 
     /* ABI / build gate */
     CHECK(shvi_profile_check(&p, 0) == 0);          /* build 0 = don't gate */
@@ -121,34 +109,6 @@ static int membuf_read(void *ctx, uint64_t addr, void *out, size_t n) {
     if (addr > m->len || n > m->len - addr) return -1;
     memcpy(out, m->buf + addr, n);
     return 0;
-}
-
-static void test_verify(void) {
-    uint8_t mem[512];
-    memset(mem, 0x90, sizeof(mem)); /* nops everywhere */
-    /* plant an endbr64 at 0x100 and a `mov rbp,rsp` at 0x180 */
-    const uint8_t endbr[] = {0xF3, 0x0F, 0x1E, 0xFA};
-    const uint8_t movrbp[] = {0x48, 0x89, 0xE5};
-    memcpy(mem + 0x100, endbr, sizeof(endbr));
-    memcpy(mem + 0x180, movrbp, sizeof(movrbp));
-    membuf mb = {mem, sizeof(mem)};
-
-    shvi_sig_check checks[3] = {
-        {"a", 0x100, "F3 0F 1E FA"},  /* matches */
-        {"b", 0x180, "48 89 E5"},     /* matches */
-        {"c", 0x180, "DE AD BE EF"},  /* wrong bytes */
-    };
-    int res[3] = {-1, -1, -1};
-    int matched = shvi_profile_verify(checks, 3, 0, membuf_read, &mb, res);
-    CHECK(matched == 2);
-    CHECK(res[0] == 1 && res[1] == 1 && res[2] == 0);
-
-    /* with a game_base: addresses shift, the reader subtracts nothing (it is 0-based here) so a
-     * non-zero base must make the reads go out of range -> no match, proving the base is applied. */
-    int res2[1] = {-1};
-    shvi_sig_check one = {"a", 0x100, "F3 0F 1E FA"};
-    CHECK(shvi_profile_verify(&one, 1, 0x1000, membuf_read, &mb, res2) == 0);
-    CHECK(res2[0] == 0);
 }
 
 static void test_find_callsite(void) {
@@ -219,7 +179,7 @@ static int winbuf_read(void *ctx, uint64_t addr, void *out, size_t n) {
 
 /* The real first 0x60 bytes of PLAYER_PED_ID (RVA 0x6C7C1D0) from game_prospero_master.elf: the tick
  * anchor. Its first `call rel32` (E8 at +0x2B) targets the native-lock acquire sub_800001050 (RVA
- * 0x1050). Confirms shvi_profile_resolve_tick locates that exact instruction against the ELF bytes. */
+ * 0x1050). The decoder finds that exact instruction against the ELF bytes. */
 static const uint8_t k_player_ped_id[] = {
     0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x18, 0x4c, 0x8b, 0x3d,
     0xc4, 0xdd, 0x76, 0x03, 0x48, 0x89, 0xfb, 0x49, 0x8b, 0x07, 0x48, 0x89, 0x45, 0xe0, 0x83, 0x7f,
@@ -229,48 +189,13 @@ static const uint8_t k_player_ped_id[] = {
     0x10, 0x06, 0x48, 0x8b, 0x43, 0x08, 0xc5, 0xf8, 0x11, 0x00, 0x49, 0x8b, 0x07, 0x48, 0x3b, 0x45,
 };
 
-static void test_resolve_tick(void) {
-    /* game_base 0: the anchor window sits at its own RVA. */
+/* The call decoder on the real anchor bytes: PLAYER_PED_ID's first call is the native-lock acquire. */
+static void test_callsite_real(void) {
     winbuf w = {SHVI_PS5_RVA_TICK_ANCHOR, k_player_ped_id, sizeof(k_player_ped_id)};
-    shvi_ps5_game_profile p;
-    shvi_profile_fill(&p, 0);
-    CHECK(p.tick_callsite == 0 && p.tick_return == 0); /* fill leaves it for the scan */
-    CHECK(shvi_profile_resolve_tick(&p, 0, winbuf_read, &w) == 0);
-    CHECK(p.tick_callsite == SHVI_PS5_RVA_TICK_ANCHOR + 0x2B); /* 0x6C7C1FB */
-    CHECK(p.tick_return == p.tick_callsite + 5);
-    /* and the recovered callee is the native-lock acquire RVA (what the loader checks at install) */
     uint64_t cs = 0, ret = 0, callee = 0;
-    CHECK(shvi_profile_find_callsite(SHVI_PS5_RVA_TICK_ANCHOR, SHVI_PS5_TICK_ANCHOR_WIN,
-                                     SHVI_PS5_RVA_TICK_EXPECTED_CALLEE, winbuf_read, &w, &cs, &ret,
-                                     &callee) == 0);
-    CHECK(callee == SHVI_PS5_RVA_TICK_EXPECTED_CALLEE);
-
-    /* with a non-zero base the window moves with it (proves base is applied, not hardcoded) */
-    const uint64_t base = 0x0000000820000000ull;
-    winbuf w2 = {base + SHVI_PS5_RVA_TICK_ANCHOR, k_player_ped_id, sizeof(k_player_ped_id)};
-    shvi_profile_fill(&p, base);
-    CHECK(shvi_profile_resolve_tick(&p, base, winbuf_read, &w2) == 0);
-    CHECK(p.tick_callsite == base + SHVI_PS5_RVA_TICK_ANCHOR + 0x2B);
-    CHECK(p.frame_count == (uintptr_t)(base + SHVI_PS5_RVA_FRAME_COUNT));
-}
-
-/* the built-in verify set matches the real anchor bytes (same fixture the tick resolver uses) */
-static void test_default_checks(void) {
-    int n = 0;
-    const shvi_sig_check *chk = shvi_profile_default_checks(&n);
-    CHECK(chk != NULL && n >= 1);
-    /* find the PLAYER_PED_ID check and run it against the real bytes */
-    int ran = 0;
-    for (int i = 0; i < n; ++i) {
-        if (chk[i].rva == SHVI_PS5_RVA_TICK_ANCHOR) {
-            winbuf w = {SHVI_PS5_RVA_TICK_ANCHOR, k_player_ped_id, sizeof(k_player_ped_id)};
-            int res = -1;
-            CHECK(shvi_profile_verify(&chk[i], 1, 0, winbuf_read, &w, &res) == 1);
-            CHECK(res == 1);
-            ran = 1;
-        }
-    }
-    CHECK(ran);
+    CHECK(shvi_profile_find_callsite(SHVI_PS5_RVA_TICK_ANCHOR, 0x60, 0x1050, winbuf_read, &w, &cs, &ret, &callee) == 0);
+    CHECK(cs == SHVI_PS5_RVA_TICK_ANCHOR + 0x2B); /* 0x6C7C1FB */
+    CHECK(ret == cs + 5 && callee == 0x1050);
 }
 
 static void test_control_page(void) {
@@ -284,19 +209,40 @@ static void test_control_page(void) {
     CHECK(cp.runtime_pad == 0x333);
     CHECK(cp.runtime_draw_scaleform == 0x444);
     CHECK(cp.profile.abi == SHVI_PS5_PROFILE_ABI);
-    CHECK(cp.profile.native_disable_control == (uintptr_t)(base + SHVI_PS5_RVA_DISABLE_CONTROL));
+    CHECK(cp.game_base == base);
+    CHECK(cp.profile.native_disable_control == 0); /* resolved later, from the game's bytes */
+}
+
+/* The page-safe copy split: never a piece that crosses a 4 KiB boundary, and the pieces add up exactly. The
+ * case that corrupted the native table on hardware: 6827 bytes written at page offset 0x940. */
+static void test_page_piece(void) {
+    CHECK(shvi_page_piece(0x1000, 0x10) == 0x10);
+    CHECK(shvi_page_piece(0x1000, 0x2000) == 0x1000);
+    CHECK(shvi_page_piece(0x1FF8, 0x100) == 8);
+    CHECK(shvi_page_piece(0x20026F940ull, 6827) == 0x6C0);
+    uint64_t addr = 0x20026F940ull, left = 6827, total = 0;
+    int pieces = 0;
+    while (left) {
+        uint64_t n = shvi_page_piece(addr, left);
+        CHECK(n > 0 && n <= left);
+        CHECK((addr & ~0xFFFull) == ((addr + n - 1) & ~0xFFFull)); /* within one page */
+        addr += n;
+        left -= n;
+        total += n;
+        ++pieces;
+    }
+    CHECK(total == 6827 && pieces == 3 && addr == 0x20026F940ull + 6827);
 }
 
 int main(void) {
+    test_page_piece();
     test_sig_parse();
     test_sig_find();
     test_profile_fill();
     test_profile_ready_and_check();
-    test_verify();
     test_find_callsite();
     test_find_callsite_chunk_boundary();
-    test_resolve_tick();
-    test_default_checks();
+    test_callsite_real();
     test_control_page();
     if (g_fail) {
         printf("%d profile test(s) FAILED\n", g_fail);
