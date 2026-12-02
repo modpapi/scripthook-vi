@@ -20,12 +20,13 @@ pytest:
 # Host-side C unit tests for the payload's pure logic (no PS5 deps).
 CTESTFLAGS := -Wall -Wextra -O2
 ctest: build/test_proc build/test_profile build/test_detour build/test_elfmap build/test_native_call \
-       build/test_scaleform build/test_flip
+       build/test_scan build/test_scaleform build/test_flip
 	./build/test_proc
 	./build/test_profile
 	./build/test_detour
 	./build/test_elfmap
 	./build/test_native_call
+	./build/test_scan
 	./build/test_scaleform
 	./build/test_flip
 
@@ -48,10 +49,18 @@ build/test_elfmap: ../../tests/ps5/elfmap_tests.c payload/elfmap.c payload/elfma
 	mkdir -p build
 	$(CC) $(CTESTFLAGS) -Ipayload -o $@ ../../tests/ps5/elfmap_tests.c payload/elfmap.c
 
-# The native-handler call layout the control-block / sound paths use.
-build/test_native_call: ../../tests/ps5/native_call_tests.c runtime/native_call.c runtime/native_call.h
+# The native-handler call layout the control-block / sound paths use, and the handler sweep (driven by
+# the loader's one pass over text, payload/scan.h).
+build/test_native_call: ../../tests/ps5/native_call_tests.c runtime/native_call.c runtime/native_call.h \
+                        payload/scan.c payload/scan.h payload/profile.c payload/profile.h
 	mkdir -p build
-	$(CC) $(CTESTFLAGS) -Iruntime -o $@ ../../tests/ps5/native_call_tests.c runtime/native_call.c
+	$(CC) $(CTESTFLAGS) -Iruntime -Ipayload -o $@ ../../tests/ps5/native_call_tests.c runtime/native_call.c \
+	    payload/scan.c payload/profile.c
+
+# The loader's signature engine (the C port of src/core/pattern.h).
+build/test_scan: ../../tests/ps5/scan_tests.c payload/scan.c payload/scan.h payload/profile.c payload/profile.h
+	mkdir -p build
+	$(CC) $(CTESTFLAGS) -Ipayload -o $@ ../../tests/ps5/scan_tests.c payload/scan.c payload/profile.c
 
 # The flip-overlay buffer selection (video-out globals -> surface descriptors).
 build/test_flip: ../../tests/ps5/flip_tests.c runtime/flip.c runtime/flip.h runtime/runtime.h runtime/game_profile.h
