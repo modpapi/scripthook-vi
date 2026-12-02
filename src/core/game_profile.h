@@ -9,11 +9,17 @@
 #include "pattern.h"
 #include "pe.h"
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace shvi {
+
+// Set by the core DLL; a profile calls it after the engine's physics fence when the
+// opt-in post-physics hook is installed. Stays null in tools that link the profiles
+// without the core (shvi_scan, shvi_tests).
+extern std::atomic<void (*)()> g_postPhysicsHook;
 
 struct HostInfo {
     HMODULE exe = nullptr;

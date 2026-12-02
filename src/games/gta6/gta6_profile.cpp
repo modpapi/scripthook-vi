@@ -64,6 +64,7 @@
 #include <string>
 
 namespace shvi {
+std::atomic<void (*)()> g_postPhysicsHook{};
 namespace {
 
 bool IEquals(std::wstring_view a, std::wstring_view b) {
@@ -674,7 +675,6 @@ bool FirstSighting(std::uintptr_t t) {
     return false;  // table full: stop logging
 }
 
-void TickAfterScriptCall();  // below, with the tick state
 void TickAfterScriptCall();
 thread_local void* t_tickThread = nullptr;
 
@@ -994,6 +994,21 @@ struct ViHook {
     gta6::ThreadContextEngine threadEngine;
 };
 ViHook g_vi;
+using PhysicsFence = void (*)();
+PhysicsFence originalPhysicsFence{};
+void* physicsFenceTarget{};
+void* resolvedPhysicsFence{};
+std::atomic_flag callbackBusy = ATOMIC_FLAG_INIT;
+struct CallbackScope {
+    ~CallbackScope() { callbackBusy.clear(std::memory_order_release); }
+};
+
+void PostPhysicsTick() {
+    originalPhysicsFence();
+    if (callbackBusy.test_and_set(std::memory_order_acquire)) return;
+    const CallbackScope release;
+    if (const auto hook = g_postPhysicsHook.load(std::memory_order_acquire)) hook();
+}
 
 // gs:[58h] is the TLS array; slot 0 is the engine's TLS block (script_instance_get,
 // script_call: mov rax, gs:58h; mov rax, [rax]).
@@ -1087,9 +1102,8 @@ void TickAfterScriptCall() {
     if (!g_vi.tick) return;
     static std::atomic<std::uint64_t> ticks{0};
     // One tick at a time: script calls arrive on several worker threads.
-    static std::atomic_flag busy = ATOMIC_FLAG_INIT;
-    if (busy.test_and_set(std::memory_order_acquire)) return;
-    struct Release { ~Release() { busy.clear(std::memory_order_release); } } release;
+    if (callbackBusy.test_and_set(std::memory_order_acquire)) return;
+    const CallbackScope release;
     const bool storyTick = g_wantStoryTick.load(std::memory_order_relaxed) && IsMainStoryTick() &&
                            g_wantStoryTick.exchange(false, std::memory_order_relaxed);
     if (!g_vi.gate.Allow(GetCurrentThreadId(), NowUs()) && !storyTick) return;
@@ -1215,6 +1229,16 @@ public:
         auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(exe.image.begin);
         auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(exe.image.begin + dos->e_lfanew);
         build_ = nt->FileHeader.TimeDateStamp;
+        constexpr std::size_t fenceRva = 0x2bb54f0;
+        constexpr unsigned char fencePrologue[] = {
+            0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
+            0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x28,
+        };
+        resolvedPhysicsFence = nullptr;
+        if (build_ == 1794606036u && nt->OptionalHeader.SizeOfImage >= fenceRva + sizeof(fencePrologue)) {
+            auto* candidate = reinterpret_cast<void*>(exe.image.begin + fenceRva);
+            if (std::memcmp(candidate, fencePrologue, sizeof(fencePrologue)) == 0) resolvedPhysicsFence = candidate;
+        }
 
         auto targets = XboxTargets();
         scan::Report r = scan::ResolveAll(scan::Scanner(exe), targets);
@@ -1264,11 +1288,31 @@ public:
             return false;
         }
         g_vi.tick = tick;
+        if (GetEnvironmentVariableW(L"BENCHMARK_POST_PHYSICS_TICK", nullptr, 0) != 0) {
+            auto* target = resolvedPhysicsFence;
+            if (!target) {
+                SHVI_LOG("gta6: requested post-physics callback is unavailable on this build");
+                return false;
+            }
+            if (MH_CreateHook(target, reinterpret_cast<void*>(&PostPhysicsTick),
+                              reinterpret_cast<void**>(&originalPhysicsFence)) != MH_OK) return false;
+            physicsFenceTarget = target;
+            if (MH_EnableHook(target) != MH_OK) {
+                physicsFenceTarget = nullptr;
+                MH_RemoveHook(target);
+                return false;
+            }
+            SHVI_LOG("gta6: experimental movement callback after physics fence %p", target);
+        }
         SHVI_LOG("gta6: tick after script_call %p (script_mgr_update %p is an init function, not hooked)",
                  g_call.target, reinterpret_cast<void*>(scriptMgrUpdate_));
         return true;
     }
     void RemoveTick() override {
+        if (physicsFenceTarget) {
+            MH_DisableHook(physicsFenceTarget);
+            physicsFenceTarget = nullptr;
+        }
         if (g_link.target) MH_DisableHook(g_link.target);
         if (g_call.target) MH_DisableHook(g_call.target);
         g_vi.tick = nullptr;
