@@ -304,6 +304,33 @@ int ApiScriptObjectUnpin(std::uint64_t pin) {
     return g->profile->UnpinScriptObject(pin);
 }
 
+int ApiHudSubtitleShow(const char* text, std::int32_t durationMs) {
+    if (!g || !g->profile) return SHVI_E_NOT_READY;
+    if (g->guard.Latched()) return SHVI_E_BLOCKED;
+    if (!text) return SHVI_E_INVALID_ARG;
+    if (!InGameCallback("hud_subtitle_show")) return SHVI_E_NOT_READY;
+    return g->profile->ShowSubtitle(text, durationMs);
+}
+int ApiHudSubtitleClear() {
+    if (!g || !g->profile) return SHVI_E_NOT_READY;
+    if (g->guard.Latched()) return SHVI_E_BLOCKED;
+    if (!InGameCallback("hud_subtitle_clear")) return SHVI_E_NOT_READY;
+    return g->profile->ClearSubtitle();
+}
+int ApiHudHelpShow(const char* text, std::int32_t durationMs, std::uint64_t* id) {
+    if (!g || !g->profile) return SHVI_E_NOT_READY;
+    if (g->guard.Latched()) return SHVI_E_BLOCKED;
+    if (!text || !id) return SHVI_E_INVALID_ARG;
+    if (!InGameCallback("hud_help_show")) return SHVI_E_NOT_READY;
+    return g->profile->ShowHelp(text, durationMs, id);
+}
+int ApiHudHelpClear(std::uint64_t id) {
+    if (!g || !g->profile) return SHVI_E_NOT_READY;
+    if (g->guard.Latched()) return SHVI_E_BLOCKED;
+    if (!InGameCallback("hud_help_clear")) return SHVI_E_NOT_READY;
+    return g->profile->ClearHelp(id);
+}
+
 // ABI 1.4: each plugin registration is its own overlay callback (a trampoline with
 // {fn, user} as its user pointer), so a faulting plugin is dropped alone. Entries
 // are never freed: a present in flight on this thread may still hold one.
@@ -393,6 +420,7 @@ const shvi_api g_api = {
     ApiNativeExists,                           // 1.5
     ApiScriptFunctionCall,                     // 1.6
     ApiScriptObjectPin, ApiScriptObjectUnpin,  // 1.7
+    ApiHudSubtitleShow, ApiHudSubtitleClear, ApiHudHelpShow, ApiHudHelpClear,  // 1.8
 };
 
 // ------------------------------------------------------------------ startup

@@ -59,7 +59,7 @@ extern "C" {
 #endif
 
 #define SHVI_ABI_MAJOR 1
-#define SHVI_ABI_MINOR 7
+#define SHVI_ABI_MINOR 8
 
 #define SHVI_OK               0
 #define SHVI_E_INVALID_ARG   -1
@@ -194,6 +194,23 @@ typedef struct shvi_api {
        Check SHVI_API_HAS(api, script_object_pin). */
     int       (*script_object_pin)(uint64_t object, uint64_t* pin);
     int       (*script_object_unpin)(uint64_t pin);
+
+    /* --- ABI 1.8 ------------------------------------------------------- */
+    /* The game's own HUD text, with text the plugin chooses. `text` is UTF-8
+       and may use the game's markup: ~n~ for a new line, ~INPUT_<NAME>~ for a
+       button icon (for example ~INPUT_SCRIPT_PAD_DOWN~). At most 511 bytes.
+       `duration_ms` -1 keeps it shown until it is cleared.
+       hud_subtitle_show: the mission subtitle line at the bottom centre (the
+       objective text). One line at a time: a mission may replace it.
+       hud_help_show: the help box at the top left. On SHVI_OK `*id` is the
+       message request id for hud_help_clear.
+       SHVI_E_UNSUPPORTED when this game build has no support, SHVI_E_NOT_READY
+       outside a script callback. Script callbacks only.
+       Check SHVI_API_HAS(api, hud_help_clear). */
+    int       (*hud_subtitle_show)(const char* text, int32_t duration_ms);
+    int       (*hud_subtitle_clear)(void);
+    int       (*hud_help_show)(const char* text, int32_t duration_ms, uint64_t* id);
+    int       (*hud_help_clear)(uint64_t id);
 } shvi_api;
 
 /* Plugin entry points (exported by the plugin with these exact C names). */

@@ -129,7 +129,7 @@ shvi deploy ps5 --host <ip>   # FTP the image, send the loader to the console's 
 
 - **Templates**: `blank` (C or C++), `menu`, `trainer` (a mod-menu trainer whose features appear only when the
   running build binds their natives). Each one is generated, built and run in CI on Windows, Linux and PS5.
-- **SDK**: `sdk/include` (the C ABI and C++ layers, ABI 1.7) plus `sdk/cmake/ShviMod.cmake`
+- **SDK**: `sdk/include` (the C ABI and C++ layers, ABI 1.8) plus `sdk/cmake/ShviMod.cmake`
   (`shvi_add_mod()`) and `sdk/cmake/toolchains/ps5.cmake` (ps5-payload-sdk). Mods register with `SHVI_THIS_MODULE`;
   `shvi/platform.h` gives the data folder on each platform; the PS5 pad arrives as the same key codes (L1+R3 = F4).
 - **Portable engine** (`src/engine`): the `shvi_api` table, a fiber/ucontext script scheduler, the plugin loader.
@@ -218,6 +218,7 @@ Legend: ✅ done and verified in game · 🧪 done, unit-tested, not yet confirm
 | Entity API (`world_get_all`, `entity_ptr`), `static_ptr` | ✅ / 🧪 | Pool walk seen in game (peds, vehicles, objects); statics only unit-tested |
 | `script_function_call` (ABI 1.6): call a function of a linked script | ✅ | Runs on the borrowed script thread |
 | Async natives (`Task<T>`): spawning peds and objects | ✅ | ABI 1.7 `script_object_pin` holds the task with a strong GC handle; models are 64-bit keys ([TRAINER.md](docs/TRAINER.md) §5). Vehicles and single-item give still need their script wrappers |
+| Game HUD text (ABI 1.8): help box and mission subtitle line with the mod's own text | ✅ | `hud_help_show` / `hud_subtitle_show`; button icons (`~INPUT_...~`) render. Help box gated on build 1794606036 |
 | Proxy loader for the PC build | 🧪 | Forwarding verified by test; no PC exe to load into yet |
 | GTA VI PC profile | ⏳ | Placeholder, starts from the Xbox signature set |
 
@@ -241,6 +242,8 @@ Legend: ✅ done and verified in game · 🧪 done, unit-tested, not yet confirm
 - [x] Hook, tick, guard, overlay, native table and trainer working in the first gameplay scene
 - [x] NativeDB census, typing, naming, generated SDK headers
 - [x] Async natives (`Task<T>`): spawn peds and objects through the game's own script wrappers, task pinned (ABI 1.7)
+- [x] Game HUD text: the help box and the mission subtitle line with a mod's own text (ABI 1.8)
+- [ ] Help box: find its script function by signature instead of a fixed offset
 - [ ] Vehicle spawning and single-item give: locate their script wrappers
 - [ ] Confirm the remaining trainer features by read-back (wanted level, abilities, vitals, weather overrides)
 - [ ] Name more natives (behaviour checks; the 2,813 ranked candidates)
@@ -272,7 +275,7 @@ Legend: ✅ done and verified in game · 🧪 done, unit-tested, not yet confirm
 
 ```
  plugins (.asi)            samples/trainer, samples/menu_demo, samples/hello_engine
-     │  C ABI  shvi.h (ABI 1.7)
+     │  C ABI  shvi.h (ABI 1.8)
  ┌───┴──────────────────────────────────────────────────────────────────────────────┐
  │ src/core (generic)                                                               │
  │  loader/hosted start · scanner + PE mapper · invoker · fibers · online guard     │

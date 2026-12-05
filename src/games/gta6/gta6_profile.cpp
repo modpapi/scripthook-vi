@@ -43,6 +43,7 @@
 #include "core/probes.h"
 #include "games/gta6/gta6_mode.h"
 #include "games/gta6/vi_ecs.h"
+#include "games/gta6/vi_hud.h"
 #include "games/gta6/vi_script.h"
 #include "games/gta6/vi_vehicle_experiment.h"
 #include "games/gta6/vi_thread_context.h"
@@ -116,6 +117,10 @@ constexpr std::string_view kStreamingFind = "streaming_find_object";
 // inserts name -> index into the module's name map (streaming_name_map_insert). Slot 2 finds.
 constexpr std::string_view kStreamingModules = "streaming_modules";        // module* [type], index 255 = none
 constexpr std::string_view kStreamingMapInsert = "streaming_name_map_insert"; // (map* = module + 0x80, u32 hash, u32 index)
+// HUD text (ABI 1.8, vi_hud.h)
+constexpr std::string_view kObjectiveSetText = "hud_objective_set_text"; // (objective*, const char*)
+constexpr std::string_view kHudMessageCtor = "hud_message_ctor";         // msg*(msg*, fields*, scriptObject*)
+constexpr std::string_view kStringAssign = "game_string_assign";         // (char** field, const char*)
 constexpr std::size_t kModuleSlotFind = 2;   // (module, strIndex* out, {u32 kind, u32 hash}*) -> 0x3FFFFF if absent
 constexpr std::size_t kModuleSlotAdd = 28;   // (module, strIndex* out, u32 hash), ScriptStore 0x142994200
 }  // namespace target
@@ -346,6 +351,26 @@ std::vector<scan::Target> XboxTargets() {
     t.push_back({target::kStreamingFind,
                  {{"41 56 56 57 55 53 48 81 EC 50 01 00 00 49 89 D6 48 89 CE C7 01 FF FF FF 0F E8 ? ? ? ? 4C 89 F1 E8",
                    {}, "0x142756B60, Xbox ts 1794606036"}},
+                 false});
+
+    // --- HUD text (ABI 1.8, vi_hud.h); optional ---
+    // lea rax,[rsp+20h]; lea rdi,[rcx+130h]; mov rsi,rcx; mov r8d,200h: copy into the objective's 512-byte text
+    t.push_back({target::kObjectiveSetText,
+                 {{"56 57 48 83 EC 28 48 8D 44 24 20 48 8D B9 30 01 00 00 48 89 CE 41 B8 00 02 00 00 48 89 10 "
+                   "48 89 F9 48 89 C2 E8",
+                   {}, "0x141504870, Xbox ts 1794606036"}},
+                 false});
+    // mov r9,[r8+20h]; mov rbx,rdx; mov rdi,r8; mov edx,4; ...; call base ctor; lea rax, vtable
+    t.push_back({target::kHudMessageCtor,
+                 {{"56 57 53 48 83 EC 30 4D 8B 48 20 48 89 D3 4C 89 C7 BA 04 00 00 00 48 89 CE 49 89 D8 E8 ? ? ? ? "
+                   "48 8D 05",
+                   {}, "0x145CA74D0, Xbox ts 1794606036"}},
+                 false});
+    // mov rsi,rcx; mov rcx,rdx; mov edx,-1; call strdup; free the old string; store
+    t.push_back({target::kStringAssign,
+                 {{"56 57 48 83 EC 28 48 89 CE 48 89 D1 BA FF FF FF FF E8 ? ? ? ? 48 8B 0E 48 85 C9 75 0A 48 89 06 "
+                   "48 83 C4 28 5F 5E C3",
+                   {}, "0x140C1B970, Xbox ts 1794606036"}},
                  false});
     return t;
 }
@@ -1239,6 +1264,7 @@ public:
         versionString_ = r.Get(target::kVersionString);
         instances_ = r.Get(target::kInstances);
         LoadNativeTable(host, exe);
+        InstallHudText(r);
         ConfigureThreadContext(host, r);
         SHVI_LOG("gta6: game-ready signal: player ped global %p%s", reinterpret_cast<void*>(playerPed_),
                  playerPed_ ? "" : " NOT FOUND (plugins stay off)");
@@ -1455,6 +1481,59 @@ public:
         return ok ? SHVI_OK : SHVI_E_INVALID_ARG;
     }
 
+    // ABI 1.8 HUD text (vi_hud.h).
+    int ShowSubtitle(const char* text, std::int32_t durationMs) override {
+        namespace hud = gta6::hud;
+        if (!hud::g_hooks.installed || !hudObjectiveSet_ || !hudObjectivePrint_) return SHVI_E_UNSUPPORTED;
+        if (!t_tickThread) return SHVI_E_NOT_READY;
+        if (std::strlen(text) > hud::kMaxText) return SHVI_E_INVALID_ARG;
+        hud::t_swapped = 0;
+        hud::t_subtitleText = text;
+        std::uint64_t setArgs[1] = {0};
+        CallViNative(hudObjectiveSet_, setArgs, 1);
+        hud::t_subtitleText = nullptr;
+        if (hud::t_swapped != 1) return SHVI_E_UNSUPPORTED;
+        std::uint64_t printArgs[1] = {static_cast<std::uint64_t>(static_cast<std::int64_t>(durationMs))};
+        CallViNative(hudObjectivePrint_, printArgs, 1);
+        return SHVI_OK;
+    }
+    int ClearSubtitle() override {
+        if (!hudObjectiveClear_) return SHVI_E_UNSUPPORTED;
+        if (!t_tickThread) return SHVI_E_NOT_READY;
+        CallViNative(hudObjectiveClear_, nullptr, 0);
+        return SHVI_OK;
+    }
+    int ShowHelp(const char* text, std::int32_t durationMs, std::uint64_t* id) override {
+        namespace hud = gta6::hud;
+        if (!hud::g_hooks.installed || !hud::g_hooks.messageCtor || build_ != hud::kBuild) return SHVI_E_UNSUPPORTED;
+        if (!t_tickThread) return SHVI_E_NOT_READY;
+        if (std::strlen(text) > hud::kMaxText) return SHVI_E_INVALID_ARG;
+        // Stands in for the help-request object; the script only stores the message reference in it.
+        alignas(16) static std::uint8_t owner[0x200]{};
+        const std::uint64_t args[4] = {reinterpret_cast<std::uint64_t>(owner), hud::kHelpCarrierLabel,
+                                       static_cast<std::uint64_t>(static_cast<std::int64_t>(durationMs)), 0};
+        std::uint64_t ret[1] = {};
+        hud::t_swapped = 0;
+        hud::t_helpText = text;
+        int rc = CallScriptFunction(hud::kSharedLibrary, hud::kPostHelpMessage, args, 4, ret, 1);
+        hud::t_helpText = nullptr;
+        if (rc != SHVI_OK) return rc;
+        if (hud::t_swapped != 1) {
+            SHVI_LOG("gta6: hud_help_show posted request %llu but the text was not replaced",
+                     static_cast<unsigned long long>(ret[0]));
+            return SHVI_E_UNSUPPORTED;
+        }
+        *id = ret[0];
+        return SHVI_OK;
+    }
+    int ClearHelp(std::uint64_t id) override {
+        if (!hudMessageClear_) return SHVI_E_UNSUPPORTED;
+        if (!t_tickThread) return SHVI_E_NOT_READY;
+        std::uint64_t args[2] = {static_cast<std::uint64_t>(gta6::hud::kHelpMessageType), id};
+        CallViNative(hudMessageClear_, args, 2);
+        return SHVI_OK;
+    }
+
     // ABI 1.3 static_ptr (T2.4).
     void* StaticPtr(std::uint32_t program, std::uint32_t module, std::uint32_t field) override {
         if (!instances_ || !program) return nullptr;
@@ -1462,6 +1541,50 @@ public:
     }
 
 private:
+    static void CallViNative(rage::ViNativeHandler fn, std::uint64_t* args, std::uint32_t argc) {
+        std::uint64_t ret[4] = {};
+        rage::ViNativeContext ctx{args, ret, argc, 0};
+        fn(&ctx);
+    }
+
+    // The first of `names` the native table binds to a VI handler.
+    rage::ViNativeHandler FindViNative(std::initializer_list<const char*> names) {
+        for (const char* n : names) {
+            NativeTarget t = engine_.Find(EngineHash(n));
+            if (t.thunk == &detail::ViNativeThunk && t.fn) return reinterpret_cast<rage::ViNativeHandler>(t.fn);
+        }
+        return nullptr;
+    }
+
+    void InstallHudText(const scan::Report& r) {
+        namespace hud = gta6::hud;
+        hudObjectiveSet_ = FindViNative({"UILOG_SET_CACHED_OBJECTIVE", "_0xBB8C275AF34A2E1E"});
+        hudObjectivePrint_ = FindViNative({"_UILOG_PRINT_CACHED_OBJECTIVE", "_0x2138E9FF1666FAAD"});
+        hudObjectiveClear_ = FindViNative({"_UILOG_CLEAR_CACHED_OBJECTIVE", "_CLEAR_CACHED_OBJECTIVE",
+                                           "_0xD884BE07200F2BE8"});
+        hudMessageClear_ = FindViNative({"_CLEAR_MESSAGE_REQUEST", "_0x028F05B3DB4CB0FA"});
+        void* setText = reinterpret_cast<void*>(r.Get(target::kObjectiveSetText));
+        void* ctor = reinterpret_cast<void*>(r.Get(target::kHudMessageCtor));
+        hud::g_hooks.stringAssign = reinterpret_cast<hud::StringAssignFn>(r.Get(target::kStringAssign));
+        bool ok = false;
+        MH_STATUS st = MH_Initialize();
+        if (setText && (st == MH_OK || st == MH_ERROR_ALREADY_INITIALIZED) &&
+            MH_CreateHook(setText, reinterpret_cast<void*>(&hud::ObjectiveSetTextDetour),
+                          reinterpret_cast<void**>(&hud::g_hooks.objectiveSetText)) == MH_OK &&
+            MH_EnableHook(setText) == MH_OK) {
+            ok = true;
+            if (ctor && hud::g_hooks.stringAssign &&
+                (MH_CreateHook(ctor, reinterpret_cast<void*>(&hud::MessageCtorDetour),
+                               reinterpret_cast<void**>(&hud::g_hooks.messageCtor)) != MH_OK ||
+                 MH_EnableHook(ctor) != MH_OK))
+                hud::g_hooks.messageCtor = nullptr;
+        }
+        hud::g_hooks.installed = ok;
+        SHVI_LOG("gta6: hud text: subtitle %s, help box %s",
+                 ok && hudObjectiveSet_ && hudObjectivePrint_ ? "on" : "off",
+                 ok && hud::g_hooks.messageCtor && hudMessageClear_ && build_ == hud::kBuild ? "on" : "off");
+    }
+
     // T2.3: <game>\shvi\natives\<PE timestamp>.json, e.g. the repo's
     // crossmap/gta6_xbox_1.0.2.1.json installed as natives\1794606036.json.
     void LoadNativeTable(const HostInfo& host, const pe::Module& exe) {
@@ -1586,6 +1709,10 @@ private:
     std::uintptr_t instances_ = 0;
     bool versionLogged_ = false;
     EngineTable engine_;
+    rage::ViNativeHandler hudObjectiveSet_ = nullptr;
+    rage::ViNativeHandler hudObjectivePrint_ = nullptr;
+    rage::ViNativeHandler hudObjectiveClear_ = nullptr;
+    rage::ViNativeHandler hudMessageClear_ = nullptr;
 };
 
 class Gta6PcPlaceholder final : public GameProfile {

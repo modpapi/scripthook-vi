@@ -103,6 +103,35 @@ Triangle → Numpad0. `shvi::ui::InputQueue` works unchanged.
 Platform macros, if you really need one: `SHVI_PLATFORM_WIN64`, `SHVI_PLATFORM_PS5`, `SHVI_PLATFORM_SIM`,
 and the string `SHVI_PLATFORM_NAME`.
 
+## Game HUD text (ABI 1.8)
+
+The game draws these itself, so they look like the game's own UI. They work under hosts where the overlay
+does not show.
+
+```cpp
+std::uint64_t id = 0;
+shvi::hud_help_show("Skip this task?~n~~INPUT_SCRIPT_PAD_DOWN~ Skip", -1, &id);  // help box, top left
+shvi::hud_help_clear(id);
+shvi::hud_subtitle_show("Hello from a mod", 5000);                               // subtitle line, bottom centre
+shvi::hud_subtitle_clear();
+```
+
+- Text is UTF-8, at most 511 bytes. It uses the game's markup: `~n~` is a new line, `~INPUT_<NAME>~` is
+  a button icon.
+- A duration of `-1` keeps the text shown until you clear it.
+- The subtitle line is the game's objective text. There is one line, and a mission can replace it.
+- Call these from a script callback. They return `SHVI_E_UNSUPPORTED` on hosts and builds without support.
+  The help box needs build 1794606036 for now.
+
+How it works on the Xbox build: the core calls the game's own code paths and swaps the text in at the
+last step.
+- **Subtitle:** `UILOG_SET_CACHED_OBJECTIVE` with no text, then `_UILOG_PRINT_CACHED_OBJECTIVE`. A one-shot
+  detour on the routine that copies the objective string gives it the mod's text.
+- **Help box:** the shared script library `08d17348` builds a type 4 HUD message and posts it with
+  `_PLAY_HUD_MESSAGE_04`. A one-shot detour on the native message constructor replaces the text it copied.
+  `_CLEAR_MESSAGE_REQUEST(4, id)` removes it.
+- Both detours act only on the calling thread, once per call. See `src/games/gta6/vi_hud.h`.
+
 ## The simulator
 
 ```
@@ -131,6 +160,6 @@ fails to load, a script crashes, or an `--expect` text never appears in the log.
 
 ## ABI and versions
 
-`shvi.h` is append-only (ABI 1.6). We release the CLI and the SDK together. `shvi.json` pins
+`shvi.h` is append-only (ABI 1.8). We release the CLI and the SDK together. `shvi.json` pins
 `sdk.version`. On first use, `shvi` downloads that SDK release into `~/.shvi/sdk/<version>`.
 `--sdk <dir>` or `SHVI_SDK` points at a checkout instead.

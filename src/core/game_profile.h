@@ -82,6 +82,11 @@ public:
     // ABI 1.7: a strong, script-owned reference to a script object (see shvi.h script_object_pin).
     virtual int PinScriptObject(std::uint64_t /*object*/, std::uint64_t* /*pin*/) { return -4; }
     virtual int UnpinScriptObject(std::uint64_t /*pin*/) { return -4; }
+    // ABI 1.8: the game's own HUD text (see shvi.h hud_subtitle_show / hud_help_show).
+    virtual int ShowSubtitle(const char* /*text*/, std::int32_t /*durationMs*/) { return -4; }
+    virtual int ClearSubtitle() { return -4; }
+    virtual int ShowHelp(const char* /*text*/, std::int32_t /*durationMs*/, std::uint64_t* /*id*/) { return -4; }
+    virtual int ClearHelp(std::uint64_t /*id*/) { return -4; }
 
     // The game's WAIT function, if one is bound. Plugin calls to it are turned
     // into a fiber yield: calling the real one would put the borrowed game

@@ -137,4 +137,24 @@ inline int script_object_unpin(std::uint64_t pin) {
     return a && SHVI_API_HAS(a, script_object_unpin) && a->script_object_unpin ? a->script_object_unpin(pin) : SHVI_E_UNSUPPORTED;
 }
 
+// ABI 1.8: the game's own HUD text (subtitle line, help box). SHVI_E_UNSUPPORTED on older hosts.
+inline int hud_subtitle_show(const char* text, std::int32_t duration_ms = -1) {
+    const shvi_api* a = api();
+    return SHVI_API_HAS(a, hud_subtitle_show) ? a->hud_subtitle_show(text, duration_ms) : SHVI_E_UNSUPPORTED;
+}
+inline int hud_subtitle_clear() {
+    const shvi_api* a = api();
+    return SHVI_API_HAS(a, hud_subtitle_clear) ? a->hud_subtitle_clear() : SHVI_E_UNSUPPORTED;
+}
+inline int hud_help_show(const char* text, std::int32_t duration_ms = -1, std::uint64_t* id = nullptr) {
+    const shvi_api* a = api();
+    std::uint64_t ignored = 0;
+    return SHVI_API_HAS(a, hud_help_show) ? a->hud_help_show(text, duration_ms, id ? id : &ignored)
+                                          : SHVI_E_UNSUPPORTED;
+}
+inline int hud_help_clear(std::uint64_t id) {
+    const shvi_api* a = api();
+    return SHVI_API_HAS(a, hud_help_clear) ? a->hud_help_clear(id) : SHVI_E_UNSUPPORTED;
+}
+
 }  // namespace shvi

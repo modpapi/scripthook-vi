@@ -329,7 +329,16 @@ TEST(invoker_has_mapped_and_abi_1_5) {
     CHECK(SHVI_API_HAS(&a, native_exists));
     CHECK(offsetof(shvi_api, script_function_call) == offsetof(shvi_api, native_exists) + sizeof(void*));  // 1.6 follows
     CHECK(offsetof(shvi_api, script_object_pin) == offsetof(shvi_api, script_function_call) + sizeof(void*));  // 1.7 follows
-    CHECK(SHVI_ABI_MINOR >= 7 && sizeof(shvi_api) == offsetof(shvi_api, script_object_unpin) + sizeof(void*));
+    CHECK(offsetof(shvi_api, hud_subtitle_show) == offsetof(shvi_api, script_object_unpin) + sizeof(void*));  // 1.8 follows
+    CHECK(SHVI_ABI_MINOR >= 8 && sizeof(shvi_api) == offsetof(shvi_api, hud_help_clear) + sizeof(void*));
+    {
+        shvi_api old{};
+        old.size = offsetof(shvi_api, hud_subtitle_show);  // a 1.7 host
+        shvi::api() = &old;
+        CHECK(!SHVI_API_HAS(&old, hud_help_show));
+        CHECK(shvi::hud_help_show("x") == SHVI_E_UNSUPPORTED);
+        CHECK(shvi::hud_subtitle_clear() == SHVI_E_UNSUPPORTED);
+    }
     {
         shvi_api old{};
         old.size = offsetof(shvi_api, script_function_call);  // a 1.5 host
