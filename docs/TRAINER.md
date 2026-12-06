@@ -57,13 +57,13 @@ time, and SEH around every call.
 | Teleport | 19 | 1 |
 | Time | 9 | 0 |
 | Weather | 9 | 1 |
-| World | 23 | 3 |
+| World | 23 | 2 |
 | Misc | 16 | 3 |
-| **Total** | **193** | **40** |
+| **Total** | **193** | **39** |
 
-Five features are blocked outright: they stay in the menu, are never run, and the label says why. They were
+Four features are blocked outright: they stay in the menu, are never run, and the label says why. They were
 tried in the running game on 2026-12-06 and cannot work (see "Checked in the running game (2026-12-06)"
-below): max health, disable special ability, world gravity, vehicle alarm, burnout.
+below): max health, disable special ability, vehicle alarm, burnout.
 
 By weakest native: 45 features rest on behaviour-checked names only, 106 on layout-corroborated names,
 2 on strictly inferred names, 39 on guide-only or loosely inferred names, and 1 on a name that
@@ -161,6 +161,7 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 | Teleports, launch upwards, no-clip | `SET_ENTITY_COORDS` with its first flag false ends the ped's tasks on each call. Repeated quickly, that faulted inside the game's task teardown (`0x143652E11`) and the game ended in its own update of the same tasks: at the third launch, seconds into a second no-clip session, and at the tenth teleport of two a second | Every move passes the first flag true (keep tasks). 90 teleports at two a second, 18 launches and 15 no-clip sessions without a fault |
 | Give weapon, give every listed weapon | Blocked: the native needs a task type of a script program, and the block's count mode held the count | The core builds a script wrapper that passes module `native`'s own type (§5), and the block is filled as scripts fill it: 3 to 12 listed weapons |
 | Jump | The game has no free jump: the pad buttons, `TASK_JUMP` and a forced jump input all left `IS_PED_JUMPING` at 0 with no height change | A small launch: the player is raised frame by frame and falls back. Three hops from 3.14 m to about 4.5 m and back within a second, health unchanged |
+| Gravity | `SET_GRAVITY_LEVEL` writes one global that nothing in the code reads: a car dropped from 24 m fell the same at level 0 and 3 | Now "Gravity for vehicles nearby" (normal / none), through `SET_VEHICLE_GRAVITY` on every vehicle within 150 m and the player's own. A launched car came back down in 1.6 s at normal; at none it rose to 5.99 m and stayed. Back at normal, a vehicle at rest in the air comes down when it next moves |
 | Refill ammo, keep ammo full | `_REFILL_AMMO_IN_CURRENT_PED_WEAPON` left the reserve where it was (296 of 300 after four shots) | Also raises every listed ammo type with `SET_PED_AMMO_BY_TYPE`, which stops at the type's maximum: 292 to 300 |
 | Set ammo | Read as "no effect" earlier the same day | The counts were already at their maximum. Below it, 296 to 300. It never lowers |
 | Rain, wind | `SET_RAIN` and `SET_WIND_SPEED` change nothing the getters show, set once or every frame | They pick the weather that has the level: rain 0 / 0.45 / 1.0 and wind 1.5 / 9.0 / 28.3 m/s for SUNNY / THUNDERSTORM / HURRICANE |
@@ -185,7 +186,6 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 |---|---|
 | Max health | Stays at 200 with 150 or 300 asked, and with 400 through `SET_ENTITY_MAX_HEALTH` |
 | Disable special ability | `IS_SPECIAL_ABILITY_ENABLED` stayed 1. The meter cannot be emptied either: reset leaves it at 10 of 20 and a negative charge changes nothing |
-| World gravity | `SET_GRAVITY_LEVEL` writes one global that nothing in the code reads. A car dropped from 24 m fell the same at level 0 and 3 |
 | Burnout | The native under this name only sets bit 26 of the vehicle's script flags. The car drove off as usual and `IS_VEHICLE_IN_BURNOUT` stayed 0, also with throttle and brake held. `TASK_VEHICLE_TEMP_ACTION` 23 and 30 on the player's car did not start one either |
 | Vehicle alarm | The native under this name sets a generic flag of the vehicle; `IS_VEHICLE_ALARM_ACTIVATED` stayed 0. `START_VEHICLE_ALARM` is not bound in this build |
 
@@ -213,6 +213,8 @@ Two things to know when testing:
   a wall with a speed limit set.
 - "Enter nearest vehicle" faulted once in `SET_PED_INTO_VEHICLE` (the nearest vehicle was a motorbike lying on its
   side); the game went on. A boost on a motorbike throws the rider off.
+- The trainer's command file answers "refused" for an experimental feature unless `settings.experimental on`
+  came first; read the answer before reading the effect.
 - A parked vehicle that is launched stops being the nearest one: read it back by its own handle.
 - Ammo counts belong to an ammo type, and the held weapon's type is not always the obvious one (the handgun here
   uses `AMMO_SMG`, 0x6C7D23B8). `_GET_CURRENT_AMMO_TYPE_FROM_GUID` with the id from `GET_BEST_PED_SHORTARM_GUID`

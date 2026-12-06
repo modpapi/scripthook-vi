@@ -328,6 +328,7 @@ public:
         StepFrameHolds();
         StepCollectionScan();
         StepGivePins();
+        StepGravity();
     }
 
     // Runs an action, or applies a toggle/value that the menu just changed.
@@ -701,6 +702,35 @@ private:
         if (rc != SHVI_OK || !task) return;
         std::uint64_t pin = 0;
         if (pinScript_(task, &pin) == SHVI_OK && pin) givePins_.push_back({pin, ctx_.nowMs + 5000, task});
+    }
+    int gravityLevel_ = 0;
+    bool gravityRestore_ = false;
+    // Each vehicle is told once per change; new vehicles are picked up twice a second. A vehicle at rest keeps
+    // its state until it next moves (a car left hanging stayed up for 9 s after the switch back), so there are
+    // no levels between.
+    std::vector<Ref> gravityTold_;
+    bool gravityOn_ = true;
+    std::uint32_t gravityScanMs_ = 0;
+    void StepGravity() {
+        if ((gravityLevel_ == 0 && !gravityRestore_) || !Valid(ctx_.ped)) return;
+        const bool on = gravityLevel_ == 0;
+        const bool changed = on != gravityOn_ || gravityRestore_;
+        if (!changed && ctx_.nowMs - gravityScanMs_ < 500) return;
+        gravityScanMs_ = ctx_.nowMs;
+        if (changed) gravityTold_.clear();
+        gravityOn_ = on;
+        gravityRestore_ = false;
+        // The player's own vehicle by its own handle too, in case the entity list leaves it out.
+        std::vector<Ref> all = Nearby(ctx_, SHVI_ENTITY_VEHICLE, 150.0f, false);
+        if (ctx_.inVehicle && Valid(ctx_.veh)) all.push_back(ctx_.veh);
+        for (Ref v : all) {
+            bool told = false;
+            for (const Ref& t : gravityTold_) told = told || Same(t, v);
+            if (told) continue;
+            A::SET_VEHICLE_GRAVITY(v, on);
+            gravityTold_.push_back(v);
+        }
+        if (gravityLevel_ == 0) gravityTold_.clear();
     }
     void StepGivePins() {
         for (std::size_t i = 0; i < givePins_.size();) {
@@ -2158,8 +2188,14 @@ private:
                    Vec3 p = Add(A::GET_ENTITY_COORDS(c.ped, true), Mul(A::GET_ENTITY_FORWARD_VECTOR(c.ped), 12.0f));
                    A::ADD_EXPLOSION(p, Find("world.explosiontype")->i, 1.0f, true, false, 1.0f);
                });
-        ChoiceList(C::World, "world.gravity", "Gravity level", {"SET_GRAVITY_LEVEL"}, {"Normal", "Low", "Very low", "None"},
-                   [](Ctx&, Feature& f) { A::SET_GRAVITY_LEVEL(f.i); });
+        // SET_GRAVITY_LEVEL stores a level that nothing in this build reads (2026-12-06). SET_VEHICLE_GRAVITY does
+        // work per vehicle, so "none" switches it off for every vehicle nearby (StepGravity).
+        ChoiceList(C::World, "world.gravity", "Gravity for vehicles nearby", {"SET_VEHICLE_GRAVITY"}, {"Normal", "None"},
+                   [this](Ctx&, Feature& f) {
+                       gravityLevel_ = f.i;
+                       gravityRestore_ = true;
+                   })
+            .checked = "2026-12-06: a launched car came back down in 1.6 s at normal; at none it rose to 5.99 m and stayed there. Back at normal it comes down when it next moves";
         // SET_GAME_PAUSED stops the scripts this runs on, so nothing could switch it off again (2026-12-06).
         // Game speed 0 stops the world and leaves the scripts running.
         Toggle(C::World, "world.pause", "Pause game (freeze the world)", {"SET_TIME_SCALE"}, Hold::Frame, [this](Ctx&, Feature& f) {
@@ -2407,7 +2443,6 @@ private:
         // Tried in the running game on 2026-12-06 (free roam, Lucia, each with a read-back) and found to do
         // nothing, or harm. They stay in the menu as blocked, with the reason, until someone finds the right call.
         static constexpr struct { const char* id; const char* why; } kTestedNoEffect[] = {
-            {"world.gravity", "the game stores the level and nothing reads it (one write, no reader in the code): falls were the same at every level"},
             {"veh.alarm", "no alarm: the native found under this name only sets a generic flag of the vehicle, and IS_VEHICLE_ALARM_ACTIVATED stayed 0"},
             {"player.maxhealth", "the player's maximum stays at 200 whatever is asked (150 and 300 tried). It did raise an intro ped from 130 to 200 on 2026-11-25, so 200 looks like the engine's cap"},
             {"player.abilityoff", "no effect: IS_SPECIAL_ABILITY_ENABLED stayed 1"},
