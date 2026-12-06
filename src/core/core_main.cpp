@@ -67,6 +67,7 @@ alignas(16) std::uint64_t g_zero[4] = {};
 thread_local bool t_inTickCallback = false;  // natives allowed, WAIT not
 using BenchmarkPostPhysicsCallback = void (*)();
 std::atomic<BenchmarkPostPhysicsCallback> benchmarkPostPhysics{};
+std::atomic<void*> benchmarkPostPhysicsOwner{};  // module that holds the callback, cleared when it unregisters
 
 // ------------------------------------------------------------------ keyboard
 LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
@@ -199,6 +200,11 @@ void ApiModuleUnregister(void* module) {
     g->tickCallbacks.RemoveOwner(module);
     g->keys.RemoveOwner(module);
     RemovePresentOwner(static_cast<HMODULE>(module));
+    // The post-physics callback is a raw pointer into the plugin: drop it before the plugin goes away.
+    if (module && benchmarkPostPhysicsOwner.load(std::memory_order_acquire) == module) {
+        benchmarkPostPhysics.store(nullptr, std::memory_order_release);
+        benchmarkPostPhysicsOwner.store(nullptr, std::memory_order_release);
+    }
 }
 void ApiScriptWait(std::uint32_t ms) { FiberScheduler::Wait(ms); }
 
@@ -563,9 +569,12 @@ int StartOnce(int (*start)(const void*), const void* arg) {
 }
 
 }  // namespace
+// Called by the profile on the game's script tick thread, never while a tick callback or a
+// script fiber runs on it (the invoker's Begin/Push/Call state is not reentrant).
 void RunBenchmarkPostPhysicsCallback() {
     const auto callback = benchmarkPostPhysics.load(std::memory_order_acquire);
     if (!callback || !g || !g->ready.Open() || !g->guard.Allowed()) return;
+    if (t_inTickCallback || FiberScheduler::InScript()) return;
     struct CallbackGuard {
         CallbackGuard() { t_inTickCallback = true; }
         ~CallbackGuard() { t_inTickCallback = false; }
@@ -575,6 +584,8 @@ void RunBenchmarkPostPhysicsCallback() {
 }  // namespace shvi
 
 extern "C" __declspec(dllexport) void shvi_benchmark_set_post_physics(void (*callback)()) {
+    void* owner = callback ? static_cast<void*>(shvi::ModuleOf(reinterpret_cast<const void*>(callback))) : nullptr;
+    shvi::benchmarkPostPhysicsOwner.store(owner, std::memory_order_release);
     shvi::benchmarkPostPhysics.store(callback, std::memory_order_release);
 }
 

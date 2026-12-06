@@ -994,20 +994,31 @@ struct ViHook {
     gta6::ThreadContextEngine threadEngine;
 };
 ViHook g_vi;
-using PhysicsFence = void (*)();
+// The thread the last plugin tick ran on (g_vi.gate's pin), readable from the fence detour.
+std::atomic<std::uint32_t> g_tickThreadId{0};
+
+// The fence's signature is not confirmed (its prologue saves 8 registers, so it may take
+// arguments). The detour passes the four integer argument registers and rax through, so the
+// original sees what its caller passed and the caller gets its return value back.
+using PhysicsFence = std::uintptr_t (*)(std::uintptr_t, std::uintptr_t, std::uintptr_t, std::uintptr_t);
 PhysicsFence originalPhysicsFence{};
 void* physicsFenceTarget{};
 void* resolvedPhysicsFence{};
-std::atomic_flag callbackBusy = ATOMIC_FLAG_INIT;
-struct CallbackScope {
-    ~CallbackScope() { callbackBusy.clear(std::memory_order_release); }
-};
 
 void PostPhysicsTick() {
-    originalPhysicsFence();
-    if (callbackBusy.test_and_set(std::memory_order_acquire)) return;
-    const CallbackScope release;
-    if (const auto hook = g_postPhysicsHook.load(std::memory_order_acquire)) hook();
+    // Natives only on the pinned script tick thread: the fence also runs on physics/worker threads,
+    // whose engine TLS holds no script thread. Same thread as the tick, so no lock is shared with it.
+    if (GetCurrentThreadId() != g_tickThreadId.load(std::memory_order_acquire)) return;
+    const auto hook = g_postPhysicsHook.load(std::memory_order_acquire);
+    if (!hook) return;
+    gta6::ScopedScriptThread ctx(g_vi.threadMode, g_vi.threadEngine);
+    hook();
+}
+
+std::uintptr_t PhysicsFenceDetour(std::uintptr_t a, std::uintptr_t b, std::uintptr_t c, std::uintptr_t d) {
+    const std::uintptr_t r = originalPhysicsFence(a, b, c, d);
+    PostPhysicsTick();
+    return r;
 }
 
 // gs:[58h] is the TLS array; slot 0 is the engine's TLS block (script_instance_get,
@@ -1102,11 +1113,13 @@ void TickAfterScriptCall() {
     if (!g_vi.tick) return;
     static std::atomic<std::uint64_t> ticks{0};
     // One tick at a time: script calls arrive on several worker threads.
-    if (callbackBusy.test_and_set(std::memory_order_acquire)) return;
-    const CallbackScope release;
+    static std::atomic_flag busy = ATOMIC_FLAG_INIT;
+    if (busy.test_and_set(std::memory_order_acquire)) return;
+    struct Release { ~Release() { busy.clear(std::memory_order_release); } } release;
     const bool storyTick = g_wantStoryTick.load(std::memory_order_relaxed) && IsMainStoryTick() &&
                            g_wantStoryTick.exchange(false, std::memory_order_relaxed);
     if (!g_vi.gate.Allow(GetCurrentThreadId(), NowUs()) && !storyTick) return;
+    g_tickThreadId.store(GetCurrentThreadId(), std::memory_order_release);
     std::uint64_t n = ticks.fetch_add(1, std::memory_order_relaxed);
     if (n == 0) SHVI_LOG("gta6: first tick (after script_call, thread %lu)", GetCurrentThreadId());
     // T1.4 runtime check: script_call rate per tick (async continuations resume through it).
@@ -1288,21 +1301,21 @@ public:
             return false;
         }
         g_vi.tick = tick;
-        if (GetEnvironmentVariableW(L"BENCHMARK_POST_PHYSICS_TICK", nullptr, 0) != 0) {
+        // Optional and experimental: a failure here skips only the post-physics callback.
+        if (GetEnvironmentVariableW(L"BENCHMARK_POST_PHYSICS_TICK", nullptr, 0) != 0 && !physicsFenceTarget) {
             auto* target = resolvedPhysicsFence;
             if (!target) {
-                SHVI_LOG("gta6: requested post-physics callback is unavailable on this build");
-                return false;
-            }
-            if (MH_CreateHook(target, reinterpret_cast<void*>(&PostPhysicsTick),
-                              reinterpret_cast<void**>(&originalPhysicsFence)) != MH_OK) return false;
-            physicsFenceTarget = target;
-            if (MH_EnableHook(target) != MH_OK) {
-                physicsFenceTarget = nullptr;
+                SHVI_LOG("gta6: requested post-physics callback is unavailable on this build; skipped");
+            } else if (MH_CreateHook(target, reinterpret_cast<void*>(&PhysicsFenceDetour),
+                                     reinterpret_cast<void**>(&originalPhysicsFence)) != MH_OK) {
+                SHVI_LOG("gta6: post-physics hook could not be created at %p; skipped", target);
+            } else if (MH_EnableHook(target) != MH_OK) {
                 MH_RemoveHook(target);
-                return false;
+                SHVI_LOG("gta6: post-physics hook could not be enabled at %p; skipped", target);
+            } else {
+                physicsFenceTarget = target;
+                SHVI_LOG("gta6: experimental movement callback after physics fence %p", target);
             }
-            SHVI_LOG("gta6: experimental movement callback after physics fence %p", target);
         }
         SHVI_LOG("gta6: tick after script_call %p (script_mgr_update %p is an init function, not hooked)",
                  g_call.target, reinterpret_cast<void*>(scriptMgrUpdate_));
@@ -1310,7 +1323,9 @@ public:
     }
     void RemoveTick() override {
         if (physicsFenceTarget) {
+            g_tickThreadId.store(0, std::memory_order_release);  // no new callbacks from the fence
             MH_DisableHook(physicsFenceTarget);
+            MH_RemoveHook(physicsFenceTarget);  // so a later InstallTick can create it again
             physicsFenceTarget = nullptr;
         }
         if (g_link.target) MH_DisableHook(g_link.target);
