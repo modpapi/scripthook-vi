@@ -70,6 +70,11 @@ public:
     std::vector<std::string> Imports() const;       // DLL names, as written
     std::vector<std::string> DelayImports() const;
     std::vector<std::string> ExportNames() const;
+    struct Export {
+        std::string name;  // empty for an export by ordinal only (NONAME)
+        std::uint16_t ordinal = 0;
+    };
+    std::vector<Export> Exports() const;  // ordinal order
 
 private:
     std::optional<std::size_t> RvaToOffset(std::uint32_t rva) const;

@@ -27,6 +27,7 @@
 #include "core/trampoline.h"
 #include "engine/draw.h"
 #include "core/host_info.h"
+#include "core/title_finder.h"
 #include "shvi/natives_vi.hpp"
 #include "shvi/vi_ui.hpp"
 #include "shvi/ui.hpp"
@@ -1563,6 +1564,11 @@ TEST(pe_image_file_imports_exports) {
     CHECK(di.Load(std::wstring(sys) + L"\\dinput8.dll", nullptr));
     auto dx = di.ExportNames();
     CHECK(std::find(dx.begin(), dx.end(), "DirectInput8Create") != dx.end());
+    pe::ImageFile xi;
+    CHECK(xi.Load(std::wstring(sys) + L"\\xinput1_4.dll", nullptr));
+    auto xe = xi.Exports();
+    CHECK(std::any_of(xe.begin(), xe.end(), [](const auto& x) { return x.name == "XInputGetState" && x.ordinal == 2; }));
+    CHECK(std::any_of(xe.begin(), xe.end(), [](const auto& x) { return x.name.empty() && x.ordinal == 100; }));
 }
 
 // ------------------------------------------------------------------ SDK (C++ wrapper over the C ABI)
@@ -2040,6 +2046,75 @@ TEST(victory_title_info_rejects_bad) {
     VictoryTitleInfo bigger = ok;
     bigger.struct_size = 48;  // a newer VIctory with more fields is fine
     CHECK(ValidateTitleInfo(&bigger) == SHVI_OK);
+}
+
+// ------------------------------------------------------------------ title finder
+static std::uint8_t* ReadWholeFile(const std::wstring& path, DWORD* size) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return nullptr;
+    DWORD got = 0;
+    *size = GetFileSize(h, nullptr);
+    auto* buf = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, *size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (buf && !(ReadFile(h, buf, *size, &got, nullptr) && got == *size)) {
+        VirtualFree(buf, 0, MEM_RELEASE);
+        buf = nullptr;
+    }
+    CloseHandle(h);
+    return buf;
+}
+
+constexpr std::uint64_t kBoundSlot = 0x00007FF712345678ull;
+
+// A runner's raw read of the exe sits below the real image, even with bound-looking values at
+// the slot RVAs. This exe's sections are 0x200-aligned in the file, so only the image has the
+// import descriptor at its RVA.
+TEST(title_finder_skips_raw_copy_for_bound_image) {
+    wchar_t self[MAX_PATH];
+    DWORD n = GetModuleFileNameW(nullptr, self, MAX_PATH);
+    auto file = title::ReadTitleFile(std::wstring(self, n));
+    CHECK(file && !file->slots.empty() && file->importRva != 0);
+    if (!file) return;
+    DWORD size = 0;
+    std::uint8_t* raw = ReadWholeFile(file->path, &size);
+    CHECK(raw != nullptr);
+    if (!raw) return;
+    for (const auto& s : file->slots)
+        if (s.rva + sizeof(kBoundSlot) <= size) std::memcpy(raw + s.rva, &kBoundSlot, sizeof(kBoundSlot));
+    auto image = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    CHECK(reinterpret_cast<std::uintptr_t>(raw) < image);  // the scan reaches the raw copy first
+    CHECK(title::FindRunningTitle(*file) == image);
+    VirtualFree(raw, 0, MEM_RELEASE);
+}
+
+// An image whose imports are unbound, or bound except for the last descriptor, does not count.
+TEST(title_finder_needs_every_descriptor_bound) {
+    wchar_t sys[MAX_PATH];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    std::wstring path = std::wstring(sys) + L"\\findstr.exe";
+    auto file = title::ReadTitleFile(path);
+    CHECK(file && file->slots.size() >= 2 && file->importRva != 0);
+    if (!file || file->slots.size() < 2) return;
+
+    // An image the loader mapped without binding, and a writable copy of it to bind by hand.
+    HMODULE mapped = LoadLibraryExW(path.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
+    CHECK(mapped != nullptr);
+    if (!mapped) return;
+    auto* copy = static_cast<std::uint8_t*>(
+        VirtualAlloc(nullptr, file->sizeOfImage, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    for (std::uint32_t off = 0; off < file->sizeOfImage; off += 0x1000)
+        ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<std::uint8_t*>(mapped) + off, copy + off,
+                          (std::min)(0x1000u, file->sizeOfImage - off), nullptr);
+    CHECK(title::FindRunningTitle(*file) == 0);
+
+    for (std::size_t i = 0; i + 1 < file->slots.size(); ++i)
+        std::memcpy(copy + file->slots[i].rva, &kBoundSlot, sizeof(kBoundSlot));
+    CHECK(title::FindRunningTitle(*file) == 0);  // the last descriptor's last slot is still unbound
+
+    std::memcpy(copy + file->slots.back().rva, &kBoundSlot, sizeof(kBoundSlot));
+    CHECK(title::FindRunningTitle(*file) == reinterpret_cast<std::uintptr_t>(copy));
+
+    VirtualFree(copy, 0, MEM_RELEASE);
+    FreeLibrary(mapped);
 }
 
 TEST(experimental_vehicle_wrapper_uses_closed_type_and_preserves_call_abi) {

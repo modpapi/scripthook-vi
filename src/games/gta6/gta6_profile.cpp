@@ -2458,7 +2458,7 @@ private:
             SHVI_LOG("gta6: UI_DISABLE_MENU_CONTROLS %s; UI_DRAW_RECT/UI_DRAW_TEXT bound to the shared draw list",
                      g_disableControlAction ? "bound to DISABLE_CONTROL_ACTION" : "unbound");
         };
-        std::wstring path = host.exeDir + L"\\shvi\\natives\\" + std::to_wstring(build_) + L".json";
+        std::wstring path = host.shviDir + L"\\natives\\" + std::to_wstring(build_) + L".json";
         NativeTable t;
         std::string err;
         if (!LoadNativeTableFile(path, &t, &err)) {
@@ -2509,7 +2509,7 @@ private:
 
     // T2.7: one switch, read once. Unknown or missing file = none.
     void ConfigureThreadContext(const HostInfo& host, const scan::Report& r) {
-        auto mode = gta6::ParseThreadContextMode(ReadSmallFile(host.exeDir + L"\\shvi\\thread_context.txt"));
+        auto mode = gta6::ParseThreadContextMode(ReadSmallFile(host.shviDir + L"\\thread_context.txt"));
         g_vi.threadEngine.enter = reinterpret_cast<gta6::ThreadContextEngine::ScopeEnterFn>(r.Get(target::kScopeEnter));
         g_vi.threadEngine.leave = reinterpret_cast<gta6::ThreadContextEngine::ScopeLeaveFn>(r.Get(target::kScopeLeave));
         if (g_vi.threadEngine.leave) ResolveTlsThunk(r.Get(target::kScopeLeave) + 10);  // push x5, sub rsp: 10 bytes
@@ -2540,12 +2540,12 @@ private:
         }
         std::uintptr_t link = r.Get(target::kProgramLink);
         // T2.2: the census rides on the link detour; it needs the native base global.
-        std::wstring flag = host.exeDir + L"\\shvi\\native_census.on";
+        std::wstring flag = host.shviDir + L"\\native_census.on";
         if (r.Get(target::kNativeBase) && keysMatch_ && GetFileAttributesW(flag.c_str()) != INVALID_FILE_ATTRIBUTES) {
             g_census.nativeBaseGlobal = r.Get(target::kNativeBase);
             g_census.imageBase = exe.image.begin;
             g_census.imageSize = exe.image.size;
-            g_census.out = _wfopen((host.exeDir + L"\\shvi\\native_census.tsv").c_str(), L"w");
+            g_census.out = _wfopen((host.shviDir + L"\\native_census.tsv").c_str(), L"w");
             if (g_census.out)
                 std::fprintf(g_census.out, "program\tsite\thandler_rva\targc\tretc\thandler_id\n");
         }
@@ -2559,16 +2559,16 @@ private:
                      InstallJobWaitHook(exe.image.begin + 0x542C600) ? "yes" : "NO (hook failed)");
             // Default heap 2: the pooled types the async creators allocate have regions in heaps 1 and 2, and
             // heap 1 crashed the game in run 17; ped and object creation completed under heap 2 (2026-11-26).
-            if (int n = std::atoi(ReadSmallFile(host.exeDir + L"\\shvi\\move_putoff_test.txt").c_str()); n > 0) {
+            if (int n = std::atoi(ReadSmallFile(host.shviDir + L"\\move_putoff_test.txt").c_str()); n > 0) {
                 g_forcePutOff.store(n, std::memory_order_relaxed);
                 SHVI_LOG("gta6: test switch: the next %d moves on plugin ticks are put off first", n);
             }
-            std::string m = ReadSmallFile(host.exeDir + L"\\shvi\\script_heap.txt");
+            std::string m = ReadSmallFile(host.shviDir + L"\\script_heap.txt");
             g_heaps.mode = 2;
             if (m.rfind("auto", 0) == 0) g_heaps.mode = -1;
             else if (m.rfind("off", 0) == 0) g_heaps.mode = -2;
             else if (!m.empty() && m[0] >= '0' && m[0] <= '2') g_heaps.mode = m[0] - '0';
-            std::string pm = ReadSmallFile(host.exeDir + L"\\shvi\\pin_task.txt");
+            std::string pm = ReadSmallFile(host.shviDir + L"\\pin_task.txt");
             if (!pm.empty() && (pm[0] == '1' || pm[0] == '2')) g_pinMode = pm[0] - '0';
             SHVI_LOG("gta6: script heap for script_function_call: %s", g_heaps.mode == -2 ? "unchanged (log only)"
                                                                        : g_heaps.mode == -1 ? "auto" : "fixed index");

@@ -3,7 +3,8 @@
 //
 // DllMain:   load the real DLL from System32 (absolute path, never ourselves),
 //            fill the stub table, start one loader thread.
-// Thread:    LoadLibrary("<game>\shvi\shvi_core.dll") and call shvi_core_start.
+// Thread:    LoadLibrary("<exe dir>\shvi\shvi_core.dll") and call shvi_core_start.
+//            The exe is the game, or a runner (larp) that maps the game itself.
 //            Runs after the loader lock is released, so the core may load
 //            plugins and wait for the game to unpack.
 // The loader knows nothing about any game; the core decides whether to act.
@@ -30,6 +31,14 @@ std::uintptr_t MissingExport() {
     return 0;
 }
 
+// "#100" names the export with ordinal 100.
+FARPROC FindExport(HMODULE dll, const char* name) {
+    if (name[0] != '#') return GetProcAddress(dll, name);
+    WORD ordinal = 0;
+    for (const char* c = name + 1; *c >= '0' && *c <= '9'; ++c) ordinal = static_cast<WORD>(ordinal * 10 + (*c - '0'));
+    return GetProcAddress(dll, MAKEINTRESOURCEA(ordinal));
+}
+
 bool LoadReal() {
     wchar_t path[MAX_PATH];
     UINT n = GetSystemDirectoryW(path, MAX_PATH);
@@ -38,7 +47,7 @@ bool LoadReal() {
     lstrcatW(path, kProxyDll);
     g_real = LoadLibraryW(path);
     for (std::size_t i = 0; i < kProxyExportCount && i < 64; ++i) {
-        void* p = g_real ? reinterpret_cast<void*>(GetProcAddress(g_real, kProxyExports[i])) : nullptr;
+        void* p = g_real ? reinterpret_cast<void*>(FindExport(g_real, kProxyExports[i])) : nullptr;
         g_shvi_proxy_targets[i] = p ? p : reinterpret_cast<void*>(&MissingExport);
     }
     return g_real != nullptr;

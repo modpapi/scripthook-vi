@@ -43,6 +43,7 @@ inline HostInfo HostInfoFromTitle(HMODULE base, std::wstring_view exePath) {
     auto slash = h.exePath.find_last_of(L"\\/");
     h.exeDir = slash == std::wstring::npos ? std::wstring() : h.exePath.substr(0, slash);
     h.exeName = slash == std::wstring::npos ? h.exePath : h.exePath.substr(slash + 1);
+    h.shviDir = h.exeDir + L"\\shvi";
     if (auto v = pe::GetModuleVersion(base)) h.version = *v;
     return h;
 }
