@@ -52,14 +52,14 @@ time, and SEH around every call.
 |---|---|---|
 | Player | 49 | 15 |
 | Weapons | 16 | 4 |
-| Vehicle | 35 | 7 |
+| Vehicle | 35 | 6 |
 | Spawn | 18 | 6 |
 | Teleport | 19 | 1 |
 | Time | 9 | 0 |
 | Weather | 9 | 1 |
 | World | 23 | 2 |
 | Misc | 16 | 3 |
-| **Total** | **194** | **39** |
+| **Total** | **194** | **38** |
 
 Two features are blocked outright: they stay in the menu, are never run, and the label says why. They were
 tried in the running game on 2026-12-06 and cannot work (see "Checked in the running game (2026-12-06)"
