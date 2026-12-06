@@ -429,15 +429,16 @@ void TestSetWantedAndVitals() {
 void TestAsyncFeaturesAreBlocked() {
     // Runs 8 and 9 (2026-11-25): the async natives need a script program's Task<T>; both built-in tokens
     // took the game down. So the item-give features never call the native themselves: they go through the
-    // wrapper the core builds in module "native" (sentinel 0xFFFFFF02), and pin the task it returns.
+    // host's native task call (ABI 1.9) with the game's own Task type, and pin the task it returns.
     Fixture fx;
     static int calls, pins;
     static std::vector<std::uint64_t> args;
     calls = pins = 0; args.clear();
-    fx.t.SetScriptCall([] { return true; }, [](std::uint32_t prog, std::uint32_t off, const std::uint64_t* a, std::uint32_t n,
-                                             std::uint64_t* ret, std::uint32_t retc) {
-        CHECK(prog == 0x48391B87u && off == 0xFFFFFF02u && n == 9 && retc == 1);
-        args.assign(a, a + n); ++calls; *ret = 0x1234; return SHVI_OK;
+    fx.t.SetScriptCall([] { return true; }, [](std::uint32_t, std::uint32_t, const std::uint64_t*, std::uint32_t, std::uint64_t*,
+                                             std::uint32_t) { return SHVI_E_UNSUPPORTED; });
+    fx.t.SetNativeTask([](std::uint64_t native, std::uint64_t type, const std::uint64_t* a, std::uint32_t n, std::uint64_t* task) {
+        CHECK(native == shvi::sdk::EngineHash("VI_GIVE_ITEM_TO_PED_ASYNC") && type == 0x8DD851918FCDCCA4ull && n == 9);
+        args.assign(a, a + n); ++calls; *task = 0x1234; return SHVI_OK;
     });
     fx.t.SetPin([](std::uint64_t task, std::uint64_t* pin) { CHECK(task == 0x1234); ++pins; *pin = 7; return SHVI_OK; },
                 [](std::uint64_t) { return SHVI_OK; });

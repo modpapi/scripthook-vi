@@ -2057,26 +2057,6 @@ TEST(experimental_vehicle_wrapper_uses_closed_type_and_preserves_call_abi) {
     CHECK(std::equal(built->begin(), built->begin() + 19, ve::kPedWrapper.begin()));
     CHECK((*built)[33] == ve::kPedWrapper[33] && (*built)[34] == ve::kPedWrapper[34]);
 }
-TEST(item_give_wrapper_pushes_nine_arguments_and_the_task_type) {
-    namespace ve = shvi::gta6::vehicle_experiment;
-    namespace sc = shvi::gta6::script;
-    auto built = ve::BuildGive(ve::kPedWrapper.data(), ve::kPedWrapper.size());
-    CHECK(built.has_value());
-    if (!built) return;
-    auto enter = sc::DecodeAt(built->data(), built->size(), 0, true, sc::kXboxKeys, 0x3315);
-    auto args = sc::DecodeAt(built->data(), built->size(), 3, true, sc::kXboxKeys, 0x3315);
-    auto token = sc::DecodeAt(built->data(), built->size(), 7, true, sc::kXboxKeys, 0x3315);
-    auto call = sc::DecodeAt(built->data(), built->size(), 13, true, sc::kXboxKeys, 0x3315);
-    auto ret = sc::DecodeAt(built->data(), built->size(), 21, true, sc::kXboxKeys, 0x3315);
-    CHECK(enter && enter->caseId == 131 && (enter->a & 0xFF) == 0x90);
-    CHECK(args && args->caseId == 7 && (args->a & 0xFFFF) == 0x0900);
-    CHECK(token && token->caseId == 47 && (token->a & 0xFFFFFFFFu) == 0x8C4);
-    CHECK(call && call->caseId == 139 && (call->a & 0xFFFFFFFFu) == 0x4A87F20u);
-    CHECK(call && ((call->a >> 32) & 0xFF) == 10 && ((call->a >> 40) & 0xFF) == 1);
-    auto donorRet = sc::DecodeAt(ve::kPedWrapper.data(), ve::kPedWrapper.size(), 33, true, sc::kXboxKeys, 0x3315);
-    CHECK(ret && donorRet && ret->caseId == donorRet->caseId);
-    CHECK(!ve::BuildGive(ve::kPedWrapper.data(), ve::kPedWrapper.size() - 1));
-}
 TEST(experimental_vehicle_wrapper_rejects_other_donors) {
     namespace ve = shvi::gta6::vehicle_experiment;
     CHECK(!ve::Build(nullptr, ve::kPedWrapper.size()));

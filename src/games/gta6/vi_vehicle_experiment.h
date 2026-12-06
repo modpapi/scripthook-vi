@@ -11,12 +11,8 @@ inline constexpr std::uint32_t kSentinel = 0xFFFFFF01u;
 inline constexpr std::uint32_t kProgram = 0x48391B87u;
 inline constexpr std::uint32_t kCodeSize = 0x30528u, kPedOffset = 0x18247u;
 inline constexpr std::uint32_t kTaskType = 0xAFAu;
-// The item-give native (0x4A87F20, 10 cells: ped 2, item block 6, cancellation token, task type) has no wrapper in module "native" either. Its task type is in
-// that module's type table all the same (token 0x8C4, the type the game's own callers pass).
-inline constexpr std::uint32_t kGiveSentinel = 0xFFFFFF02u, kGiveTaskType = 0x8C4u, kGiveNative = 0x4A87F20u;
-inline bool ValidTaskType(std::uint32_t handle, std::uint32_t baseToken, std::uint32_t baseHandle,
-                          std::uint32_t want = kTaskType) {
-    return handle == want && baseToken == 0x8000002Fu && baseHandle == 0x8000002Eu;
+inline bool ValidTaskType(std::uint32_t handle, std::uint32_t baseToken, std::uint32_t baseHandle) {
+    return handle == kTaskType && baseToken == 0x8000002Fu && baseHandle == 0x8000002Eu;
 }
 inline constexpr std::array<std::uint8_t, 35> kPedWrapper{{
     0x37,0xAB,0x95,0x7A,0x08,0xB0,0x17,0xE0,0x5E,0xA4,0xEB,0x85,0xC2,0x1C,0xE0,0xAB,
@@ -33,32 +29,6 @@ inline std::optional<std::array<std::uint8_t, 35>> Build(const std::uint8_t* don
     };
     operand(19, kTaskType);
     operand(25, 0x4A80260u);
-    return bytes;
-}
-// The item-give wrapper, from pieces of the same donor: enter (9 arguments, no locals), push the 9
-// arguments, push the task type, call the 10-cell native, return its one cell.
-inline std::optional<std::array<std::uint8_t, 23>> BuildGive(const std::uint8_t* donor, std::size_t n) {
-    if (!donor || n != kPedWrapper.size() || !std::equal(kPedWrapper.begin(), kPedWrapper.end(), donor))
-        return std::nullopt;
-    std::array<std::uint8_t, 23> bytes{};
-    std::size_t at = 0;
-    const std::uint8_t inv = script::InverseMod256(script::kXboxKeys.mul);
-    // One instruction of the donor (its opcode kept), with new operand bytes.
-    auto piece = [&](std::size_t from, std::size_t len, std::initializer_list<std::uint8_t> operands) {
-        std::copy(kPedWrapper.begin() + from, kPedWrapper.begin() + from + len, bytes.begin() + at);
-        std::size_t j = 0;
-        for (std::uint8_t v : operands) {
-            bytes[at + 2 + j] = static_cast<std::uint8_t>(static_cast<std::uint8_t>(v * inv) ^ script::kXboxKeys.a[j]);
-            ++j;
-        }
-        at += len;
-    };
-    auto b = [](std::uint32_t v, unsigned i) { return static_cast<std::uint8_t>(v >> (8 * i)); };
-    piece(0, 3, {0x90});
-    piece(15, 4, {0, 9});
-    piece(19, 6, {b(kGiveTaskType, 0), b(kGiveTaskType, 1), b(kGiveTaskType, 2), b(kGiveTaskType, 3)});
-    piece(25, 8, {b(kGiveNative, 0), b(kGiveNative, 1), b(kGiveNative, 2), b(kGiveNative, 3), 10, 1});
-    piece(33, 2, {});
     return bytes;
 }
 }  // namespace shvi::gta6::vehicle_experiment

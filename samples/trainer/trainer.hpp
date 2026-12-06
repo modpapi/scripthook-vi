@@ -228,6 +228,9 @@ public:
             const shvi_api* a = shvi::api();
             return a && SHVI_API_HAS(a, script_owner_tick) && a->script_owner_tick ? a->script_owner_tick() : SHVI_OK;
         };
+        nativeTask_ = [](std::uint64_t native, std::uint64_t type, const std::uint64_t* args, std::uint32_t argc, std::uint64_t* task) {
+            return shvi::script_native_task(native, type, args, argc, task);
+        };
         pinScript_ = [](std::uint64_t obj, std::uint64_t* pin) { return shvi::script_object_pin(obj, pin); };
         unpinScript_ = [](std::uint64_t pin) { return shvi::script_object_unpin(pin); };
         clock_ = [] {
@@ -242,6 +245,8 @@ public:
     using ScriptCall = std::function<int(std::uint32_t, std::uint32_t, const std::uint64_t*, std::uint32_t, std::uint64_t*, std::uint32_t)>;
     void SetScriptCall(std::function<bool()> can, ScriptCall call) { canScriptCall_ = std::move(can); callScript_ = std::move(call); }
     void SetOwnerTick(std::function<int()> f) { ownerTick_ = std::move(f); }
+    using NativeTaskFn = std::function<int(std::uint64_t, std::uint64_t, const std::uint64_t*, std::uint32_t, std::uint64_t*)>;
+    void SetNativeTask(NativeTaskFn f) { nativeTask_ = std::move(f); }
     using PinFn = std::function<int(std::uint64_t, std::uint64_t*)>;
     using UnpinFn = std::function<int(std::uint64_t)>;
     void SetPin(PinFn pin, UnpinFn unpin) { pinScript_ = std::move(pin); unpinScript_ = std::move(unpin); }
@@ -372,7 +377,7 @@ public:
             {C::Player, "Movement", {"player.moverate", "player.fastrun", "player.autowalk", "player.jump", "player.launch", "player.freeze",
                                      "player.nogravity", "player.nocollision"}},
             {C::Player, "Appearance", {"player.invisible", "player.alpha", "player.model", "player.mandy", "player.vicky", "player.lucia", "player.sweat", "player.clean", "player.extinguish"}},
-            {C::Player, "Story", {"player.bringsecond", "player.stoptasks"}},
+            {C::Player, "Story", {"player.bringsecond", "player.switchchar", "player.stoptasks"}},
             {C::Weapons, "Ammo", {"weapon.infclip", "weapon.refill", "weapon.autorefill", "weapon.fillclip", "weapon.ammotype",
                                   "weapon.setammo", "weapon.removeammo"}},
             {C::Weapons, "Weapons", {"weapon.collection", "weapon.bestcollection", "weapon.equip", "weapon.givecount", "weapon.give",
@@ -673,14 +678,15 @@ private:
     // what scripts pass with count -1), count +0x1C, reason hash +0x24 (0xE4DF46D5 in scripts), flag +0x28.
     // Then the cancellation token (none) and the Task type.
     // The native builds its task from a type of the calling script program, so it is not called directly
-    // (runs 8 and 9 crashed the game). The core builds a wrapper in module "native" that passes that module's
-    // own type for it and runs it for this sentinel offset. The task is pinned for a few seconds: the native
-    // holds it weakly, and the request dies with a reclaimed task (as with entity creation).
-    static constexpr std::uint32_t kGiveItemWrapper = 0xFFFFFF02u;
+    // (runs 8 and 9 crashed the game). It goes through the host's native task call (ABI 1.9), which runs it
+    // from a script wrapper with the closed Task type the game's own callers pass (type hash below, read from
+    // lib_C3607FD5). The task is pinned for a few seconds: the native holds it weakly, and the request dies
+    // with a reclaimed task (as with entity creation).
+    static constexpr std::uint64_t kGiveItemTask = 0x8DD851918FCDCCA4ull;
     struct GivePin { std::uint64_t pin = 0; std::uint32_t until = 0; std::uint64_t task = 0; };
     std::vector<GivePin> givePins_;
     void GiveItem(const Ref& ped, std::uint32_t item, int count) {
-        if (!callScript_ || !pinScript_ || !unpinScript_) { Log("trainer: item give needs script calls and task pins (ABI 1.7)"); return; }
+        if (!nativeTask_ || !pinScript_ || !unpinScript_) { Log("trainer: item give needs native tasks and task pins (ABI 1.9)"); return; }
         std::uint64_t a[9] = {};
         a[0] = ped.lo;
         a[1] = ped.hi;
@@ -690,7 +696,7 @@ private:
         a[6] = 0xE4DF46D5ull << 32;
         a[7] = 1;
         std::uint64_t task = 0;
-        const int rc = callScript_(0x48391B87u, kGiveItemWrapper, a, 9, &task, 1);
+        const int rc = nativeTask_(shvi::sdk::EngineHash("VI_GIVE_ITEM_TO_PED_ASYNC"), kGiveItemTask, a, 9, &task);
         // Task state 3 is a running request; 5 at return means the engine refused it at once (the ped cannot
         // take this item, as with 10 of the 22 listed hashes in the 2026-12-06 run).
         std::uint64_t q[4] = {};
@@ -1379,6 +1385,23 @@ private:
         // ============================================================ PLAYER
         Toggle(C::Player, "player.god", "Invincible", {"SET_ENTITY_INVINCIBLE"}, Hold::Interval,
                [](Ctx& c, Feature& f) { A::SET_ENTITY_INVINCIBLE(c.ped, f.on); });
+        // The game's own wrapper in module "native" (func_029143: character hash, cancellation token, three
+        // flags) passes the Task type itself. Scripts call the native with the flags 0, 1, 0.
+        { Feature& sf = Action(C::Player, "player.switchchar", "Switch to the other story character",
+                               {"VI_SWITCH_PLAYER_CHARACTER_ASYNC", "VI_GET_PLAYER_CHARACTER_HASH", "GET_PLAYER_INDEX"}, [this](Ctx&, Feature&) {
+              constexpr std::uint32_t jason = 0x072B3FF4u, lucia = 0xD058819Fu;
+              const std::uint32_t now = static_cast<std::uint32_t>(A::VI_GET_PLAYER_CHARACTER_HASH(A::GET_PLAYER_INDEX()));
+              const std::uint64_t a[5] = {now == jason ? lucia : jason, 0, 0, 1, 0};
+              std::uint64_t task = 0;
+              const int rc = callScript_(kNativeModule, 0x29143u, a, 5, &task, 1);
+              char m[160];
+              std::snprintf(m, sizeof(m), "trainer: character switch from 0x%08X to 0x%08X -> status %d, task 0x%llX", now,
+                            static_cast<std::uint32_t>(a[0]), rc, static_cast<unsigned long long>(task));
+              Log(m);
+              std::uint64_t pin = 0;
+              if (rc == SHVI_OK && task && pinScript_ && pinScript_(task, &pin) == SHVI_OK && pin) givePins_.push_back({pin, ctx_.nowMs + 30000, task});
+          }); sf.scriptCall = true;
+          sf.checked = "2026-12-07: Lucia to Jason and back; the character hash changed each time and the game kept running"; }
         // The second story character's ped exists all the time, parked off-world (seen in game, run 23).
         Action(C::Player, "player.bringsecond", "Bring the second character here", {"VI_GET_SECONDARY_PLAYER_PED", "SET_ENTITY_COORDS"},
                [this](Ctx& c, Feature&) {
@@ -1424,11 +1447,14 @@ private:
                   float mx = A::VI_GET_PED_VITAL_MAX(c.ped, i);
                   if (mx > 0.0f) A::VI_SET_PED_VITAL(c.ped, mx * f.f, i);
               });
-        Int(C::Player, "player.maxhealth", "Max health", {"SET_PED_MAX_HEALTH", "SET_ENTITY_HEALTH"}, 200, 100, 10000, 100,
-            [none](Ctx& c, Feature& f) {
-                A::SET_PED_MAX_HEALTH(c.ped, f.i);
-                A::SET_ENTITY_HEALTH(c.ped, f.i, none, false, false);
-            });
+        // The engine raises the maximum and stops at 200; it never lowers it. Lucia starts at 200 (nothing to
+        // see), Jason at 180: 400 asked gave 200, 150 asked left 200 (2026-12-07).
+        Action(C::Player, "player.maxhealth", "Raise max health to 200 (the game's limit) and heal", {"SET_PED_MAX_HEALTH", "SET_ENTITY_HEALTH"},
+               [none](Ctx& c, Feature&) {
+                   A::SET_PED_MAX_HEALTH(c.ped, 200);
+                   A::SET_ENTITY_HEALTH(c.ped, 200, none, false, false);
+               })
+            .checked = "2026-12-07: as Jason the maximum went from 180 to 200";
         Float(C::Player, "player.regen", "Health recharge multiplier", {"SET_PLAYER_HEALTH_RECHARGE_MULTIPLIER", "GET_PLAYER_INDEX"},
               1.0f, 0.0f, 20.0f, 0.5f,
               [](Ctx&, Feature& f) { A::SET_PLAYER_HEALTH_RECHARGE_MULTIPLIER(A::GET_PLAYER_INDEX(), f.f); });
@@ -1650,10 +1676,11 @@ private:
         Action(C::Weapons, "weapon.drop", "Drop current weapon", {"MAKE_PED_DROP_WEAPON"},
                [](Ctx& c, Feature&) { A::MAKE_PED_DROP_WEAPON(c.ped, true, 0, false, false); });
         // The engine takes items away only from an inventory whose kind is 0xC0000001 or a mission inventory
-        // (0xBFFFFFFA..C): the check at 0x1404DD0A0 refuses every other kind, whatever the reason key. The player
-        // of 2026-12-06 (free roam) has kind 0xC0000002, so no count went down; on 2026-11-26 the same native
-        // emptied pistol 100 and a second type 12. The same check stops SET_PED_AMMO_BY_TYPE from lowering.
-        Action(C::Weapons, "weapon.removeammo", "Remove all ammo (the game allows it for some characters only)", {"_REMOVE_ALL_PED_AMMO"},
+        // (0xBFFFFFFA..C): the check at 0x1404DD0A0 refuses every other kind, whatever the reason key. In free
+        // roam Lucia's inventory is kind 0xC0000002 and Jason's 0xC0000003 (read in the running game), so no
+        // count went down for either; on 2026-11-26, in the intro, the same native emptied pistol 100 and a
+        // second type 12. The same check stops SET_PED_AMMO_BY_TYPE from lowering.
+        Action(C::Weapons, "weapon.removeammo", "Remove all ammo (the game allows it in missions only)", {"_REMOVE_ALL_PED_AMMO"},
                [](Ctx& c, Feature&) { A::_REMOVE_ALL_PED_AMMO(c.ped); })
             .guess = true;
         Toggle(C::Weapons, "weapon.hide", "Hide carried weapons", {"_HIDE_PED_WEAPONS"}, Hold::None,
@@ -2449,7 +2476,6 @@ private:
         // nothing, or harm. They stay in the menu as blocked, with the reason, until someone finds the right call.
         static constexpr struct { const char* id; const char* why; } kTestedNoEffect[] = {
             {"veh.alarm", "no alarm: the native found under this name only sets a generic flag of the vehicle, and IS_VEHICLE_ALARM_ACTIVATED stayed 0"},
-            {"player.maxhealth", "the player's maximum stays at 200 whatever is asked (150 and 300 tried). It did raise an intro ped from 130 to 200 on 2026-11-25, so 200 looks like the engine's cap"},
             {"player.abilityoff", "no effect: IS_SPECIAL_ABILITY_ENABLED stayed 1"},
             {"veh.burnout", "the native under this name only sets bit 26 of the vehicle's script flags: the car drove off as usual and IS_VEHICLE_IN_BURNOUT stayed 0, also with throttle and brake held"},
         };
@@ -2580,6 +2606,7 @@ private:
     Clock clock_;
     std::function<bool()> canScriptCall_;
     ScriptCall callScript_;
+    NativeTaskFn nativeTask_;
     PinFn pinScript_;
     UnpinFn unpinScript_;
     std::string status_;

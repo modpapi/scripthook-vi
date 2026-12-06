@@ -499,18 +499,18 @@ void CensusProgram(void* program) {
 }
 
 // The vehicle wrapper: only bytecode of our own is written. Existing code, sizes and frame PCs stay intact.
-bool SehVehicleDonor(std::uintptr_t program, std::uint8_t* donor, std::uintptr_t* code, std::uint32_t taskType) {
+bool SehVehicleDonor(std::uintptr_t program, std::uint8_t* donor, std::uintptr_t* code) {
     __try {
         namespace ve = gta6::vehicle_experiment;
         const auto count = *reinterpret_cast<const std::uint32_t*>(program + 0x2C);
         const auto types = *reinterpret_cast<const std::uintptr_t*>(program + 0x30);
-        if (!types || count <= taskType ||
+        if (!types || count <= ve::kTaskType ||
             *reinterpret_cast<const std::uint32_t*>(program + 0xF8) != ve::kCodeSize) return false;
-        const auto record = types + taskType * gta6::script::type::kStride;
+        const auto record = types + ve::kTaskType * gta6::script::type::kStride;
         const auto base = *reinterpret_cast<const std::uintptr_t*>(record + 0x20);
         if (!base || !ve::ValidTaskType(*reinterpret_cast<const std::uint32_t*>(record + 0x1C),
                                       *reinterpret_cast<const std::uint32_t*>(record + 0x34),
-                                      *reinterpret_cast<const std::uint32_t*>(base + 0x1C), taskType)) return false;
+                                      *reinterpret_cast<const std::uint32_t*>(base + 0x1C))) return false;
         *code = *reinterpret_cast<const std::uintptr_t*>(program + 0xE8);
         if (!*code) return false;
         std::memcpy(donor, reinterpret_cast<const void*>(*code + ve::kPedOffset), ve::kPedWrapper.size());
@@ -519,9 +519,8 @@ bool SehVehicleDonor(std::uintptr_t program, std::uint8_t* donor, std::uintptr_t
 }
 // Last 256 bytes of the committed read-write view holding the program's end; they and at least 4 KiB
 // before them must be zero. The program ends at the larger of its code end and its import table end.
-// Each wrapper has its own 64-byte slot there.
 bool SehVehicleTail(std::uintptr_t program, std::uintptr_t code, const std::uint8_t* bytes, std::size_t n,
-                    std::uintptr_t* out, unsigned slot) {
+                    std::uintptr_t* out) {
     __try {
         namespace ve = gta6::vehicle_experiment;
         const auto imports = *reinterpret_cast<const std::uintptr_t*>(program + gta6::script::program::kImports);
@@ -532,35 +531,26 @@ bool SehVehicleTail(std::uintptr_t program, std::uintptr_t code, const std::uint
         if (!VirtualQuery(reinterpret_cast<void*>(last), &memory, sizeof(memory)) || memory.State != MEM_COMMIT ||
             memory.Protect != PAGE_READWRITE) return false;
         const auto regionEnd = reinterpret_cast<std::uintptr_t>(memory.BaseAddress) + memory.RegionSize;
-        const auto first = regionEnd - 0x100;
-        const auto stub = first + slot * 0x40u;
-        if (slot > 3 || n > 0x40 || first < last + 0x1000 || stub - code > UINT32_MAX) return false;
-        const auto* p = reinterpret_cast<const std::uint8_t*>(first - 0x1000);
-        const auto* mine = reinterpret_cast<const std::uint8_t*>(stub);
-        bool zero = true, ours = std::equal(bytes, bytes + n, mine);
-        for (std::size_t i = 0; i < 0x1000 && !ours; ++i) zero = zero && p[i] == 0;
-        for (std::size_t i = 0; i < 0x40 && !ours; ++i) zero = zero && mine[i] == 0;
+        const auto stub = regionEnd - 0x100;
+        if (stub < last + 0x1000 || stub - code > UINT32_MAX) return false;
+        const auto* p = reinterpret_cast<const std::uint8_t*>(stub - 0x1000);
+        bool zero = true, ours = std::equal(bytes, bytes + n, reinterpret_cast<const std::uint8_t*>(stub));
+        for (std::size_t i = 0; i < 0x1100 && !ours; ++i) zero = zero && p[i] == 0;
         if (!zero && !ours) return false;
         if (!ours) std::memcpy(reinterpret_cast<void*>(stub), bytes, n);
         *out = stub;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
-// give: the item-give wrapper (slot 1) in place of the vehicle one (slot 0).
-bool VehicleStubOffset(std::uintptr_t program, std::uint32_t* offset, bool give = false) {
+bool VehicleStubOffset(std::uintptr_t program, std::uint32_t* offset) {
     namespace ve = gta6::vehicle_experiment;
     std::array<std::uint8_t, ve::kPedWrapper.size()> donor{};
     std::uintptr_t code = 0;
-    if (!SehVehicleDonor(program, donor.data(), &code, give ? ve::kGiveTaskType : ve::kTaskType)) {
+    if (!SehVehicleDonor(program, donor.data(), &code)) {
         SHVI_LOG("vehicle wrapper:program or task metadata validation failed");
         return false;
     }
-    std::optional<std::vector<std::uint8_t>> bytes;
-    if (give) {
-        if (auto g = ve::BuildGive(donor.data(), donor.size())) bytes.emplace(g->begin(), g->end());
-    } else if (auto v = ve::Build(donor.data(), donor.size())) {
-        bytes.emplace(v->begin(), v->end());
-    }
+    auto bytes = ve::Build(donor.data(), donor.size());
     if (!bytes) {
         SHVI_LOG("vehicle wrapper:donor bytecode differs from expected wrapper");
         return false;
@@ -569,8 +559,7 @@ bool VehicleStubOffset(std::uintptr_t program, std::uint32_t* offset, bool give 
     static std::mutex mutex;
     static std::unordered_map<std::uintptr_t, Stub> stubs;
     std::lock_guard lock(mutex);
-    const std::uintptr_t key = program + (give ? 1 : 0);
-    if (auto i = stubs.find(key); i != stubs.end() && i->second.code == code) {
+    if (auto i = stubs.find(program); i != stubs.end() && i->second.code == code) {
         *offset = i->second.offset;
         return true;
     }
@@ -598,7 +587,7 @@ bool VehicleStubOffset(std::uintptr_t program, std::uint32_t* offset, bool give 
                     return false;
                 }
                 *offset = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(stub) - code);
-                stubs[key] = {code, *offset}; // The VM may retain the bytecode, so keep it for the process.
+                stubs[program] = {code, *offset}; // The VM may retain the bytecode, so keep it for the process.
                 SHVI_LOG("vehicle wrapper:standalone wrapper offset 0x%X, original code unchanged", *offset);
                 return true;
             }
@@ -610,7 +599,7 @@ bool VehicleStubOffset(std::uintptr_t program, std::uint32_t* offset, bool give 
     // Emulated guest memory reserves the whole window, so nothing is MEM_FREE. Fall back to the zero
     // tail of the committed view that ends the program (after its import table), far from its last byte.
     std::uintptr_t tail = 0;
-    if (!SehVehicleTail(program, code, bytes->data(), bytes->size(), &tail, give ? 1u : 0u)) {
+    if (!SehVehicleTail(program, code, bytes->data(), bytes->size(), &tail)) {
         SHVI_LOG("vehicle wrapper:no free page near the code and no usable zero tail");
         return false;
     }
@@ -2166,14 +2155,6 @@ public:
                 program != gta6::vehicle_experiment::kProgram || argc != 13 || retc != 1 ||
                 !VehicleStubOffset(prog, &offset)) {
                 SHVI_LOG("vehicle wrapper: refused (build %u, program %08X, argc %u, retc %u, or no place for the wrapper); no native was called",
-                         build_, program, argc, retc);
-                return SHVI_E_UNSUPPORTED;
-            }
-        }
-        if (offset == gta6::vehicle_experiment::kGiveSentinel) {
-            if (build_ != 1794606036u || program != gta6::vehicle_experiment::kProgram || argc != 9 || retc != 1 ||
-                !VehicleStubOffset(prog, &offset, true)) {
-                SHVI_LOG("item-give wrapper: refused (build %u, program %08X, argc %u, retc %u, or no place for the wrapper); no native was called",
                          build_, program, argc, retc);
                 return SHVI_E_UNSUPPORTED;
             }

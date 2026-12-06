@@ -50,7 +50,7 @@ time, and SEH around every call.
 
 | Category | Features | Experimental |
 |---|---|---|
-| Player | 48 | 15 |
+| Player | 49 | 15 |
 | Weapons | 16 | 4 |
 | Vehicle | 35 | 7 |
 | Spawn | 18 | 6 |
@@ -59,11 +59,11 @@ time, and SEH around every call.
 | Weather | 9 | 1 |
 | World | 23 | 2 |
 | Misc | 16 | 3 |
-| **Total** | **193** | **39** |
+| **Total** | **194** | **39** |
 
-Four features are blocked outright: they stay in the menu, are never run, and the label says why. They were
+Three features are blocked outright: they stay in the menu, are never run, and the label says why. They were
 tried in the running game on 2026-12-06 and cannot work (see "Checked in the running game (2026-12-06)"
-below): max health, disable special ability, vehicle alarm, burnout.
+below): disable special ability, vehicle alarm, burnout.
 
 By weakest native: 45 features rest on behaviour-checked names only, 106 on layout-corroborated names,
 2 on strictly inferred names, 39 on guide-only or loosely inferred names, and 1 on a name that
@@ -159,7 +159,9 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 | Steering bias | Set once, it was gone the next frame | Applied every frame while not 0 |
 | Any repeated `SET_ENTITY_COORDS` (teleports, launch, no-clip) | The native waits with no time limit for the entity's update jobs (`0x14542C600`). On a plugin tick a pending job does not finish while the tick waits: the thread stayed in `WaitForSingleObject` and the game's watchdog ended the game 30 s later. About one teleport in fifty, and no-clip within seconds | The core looks at the entity's jobs first and leaves the call out while one is pending, keeps the move and makes it at the start of a later tick (dropped after 3 s; the log counts them). No hang since. Checked with the test switch `shvi\move_putoff_test.txt` (N = put the next N moves off first): 20 teleports were all put off and all made on later ticks |
 | Teleports, launch upwards, no-clip | `SET_ENTITY_COORDS` with its first flag false ends the ped's tasks on each call. Repeated quickly, that faulted inside the game's task teardown (`0x143652E11`) and the game ended in its own update of the same tasks: at the third launch, seconds into a second no-clip session, and at the tenth teleport of two a second | Every move passes the first flag true (keep tasks). 90 teleports at two a second, 18 launches and 15 no-clip sessions without a fault |
-| Give weapon, give every listed weapon | Blocked: the native needs a task type of a script program, and the block's count mode held the count | The core builds a script wrapper that passes module `native`'s own type (§5), and the block is filled as scripts fill it: 3 to 12 listed weapons |
+| Give weapon, give every listed weapon | Blocked: the native needs a task type of a script program, and the block's count mode held the count | The host's native task call (ABI 1.9) runs it from a script wrapper with the game's own Task type (§5), and the block is filled as scripts fill it: 3 to 12 listed weapons |
+| Switch to the other story character (new) | No feature; story characters by hash have no handle in free roam | The game's own wrapper `native.func_029143` (character hash, cancellation token, flags 0, 1, 0) started through a script call: Lucia to Jason and back on 2026-12-07, the character hash changed each time |
+| Max health | Blocked: stays at 200 | The engine only raises the maximum and stops at 200. Jason starts at 180: the feature is now "Raise max health to 200 and heal" (180 to 200 seen) |
 | Jump | The game has no free jump: the pad buttons, `TASK_JUMP` and a forced jump input all left `IS_PED_JUMPING` at 0 with no height change | A small launch: the player is raised frame by frame and falls back. Three hops from 3.14 m to about 4.5 m and back within a second, health unchanged |
 | Gravity | `SET_GRAVITY_LEVEL` writes one global that nothing in the code reads: a car dropped from 24 m fell the same at level 0 and 3 | Now "Gravity for vehicles nearby" (normal / none), through `SET_VEHICLE_GRAVITY` on every vehicle within 150 m and the player's own. A launched car came back down in 1.6 s at normal; at none it rose to 5.99 m and stayed. Back at normal, a vehicle at rest in the air comes down when it next moves |
 | Bring the second character, teleport to the second character | Read as "nothing to act on" earlier | The second character's ped does exist in free roam (`VI_GET_SECONDARY_PLAYER_PED`). Brought 6 m ahead of the player; the teleport then put the player 1 m from that point |
@@ -185,7 +187,7 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 
 | Feature | What the run showed |
 |---|---|
-| Max health | Stays at 200 with 150 or 300 asked, and with 400 through `SET_ENTITY_MAX_HEALTH` |
+| Max health | Stays at 200 with 150 or 300 asked, and with 400 through `SET_ENTITY_MAX_HEALTH`. As Jason (2026-12-07): 180 at start, 400 asked gave 200, 150 asked left 200. So it is a raise to 200 only |
 | Disable special ability | `IS_SPECIAL_ABILITY_ENABLED` stayed 1. The meter cannot be emptied either: reset leaves it at 10 of 20 and a negative charge changes nothing |
 | Burnout | The native under this name only sets bit 26 of the vehicle's script flags. The car drove off as usual and `IS_VEHICLE_IN_BURNOUT` stayed 0, also with throttle and brake held. `TASK_VEHICLE_TEMP_ACTION` 23 and 30 on the player's car did not start one either |
 | Vehicle alarm | The native under this name sets a generic flag of the vehicle; `IS_VEHICLE_ALARM_ACTIVATED` stayed 0. `START_VEHICLE_ALARM` is not bound in this build |
@@ -194,7 +196,7 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 
 | Feature | What the run showed |
 |---|---|
-| Remove all ammo, lowering with set ammo | No count went down. The engine takes items away only from an inventory of kind `0xC0000001` or a mission inventory (`0xBFFFFFFA`..`C`); its check (`0x1404DD0A0`) refuses every other kind, whatever the reason key. This player's inventory is kind `0xC0000002` (read in the running game: the check answers 0 for all four keys). Remove all ammo did empty the pistol on 2026-11-26, with another character |
+| Remove all ammo, lowering with set ammo | No count went down. The engine takes items away only from an inventory of kind `0xC0000001` or a mission inventory (`0xBFFFFFFA`..`C`); its check (`0x1404DD0A0`) refuses every other kind, whatever the reason key. Lucia's inventory is kind `0xC0000002` and Jason's `0xC0000003` (read in the running game: the check answers 0 for all four keys), so neither can lose ammo in free roam (Jason: 300 and 100 stayed). Remove all ammo did empty the pistol on 2026-11-26, in the intro. Vitals read -1 for Jason too |
 | Restore / keep vitals, set one vital | `VI_GET_PED_VITAL` and `VI_GET_PED_VITAL_MAX` answer -1 for all six indices in free roam (read again after setting each to half): this ped has no vitals, so there is nothing to set |
 | Story characters by hash (spawn, list, bring) | 0 of 22 story characters have a handle in free roam: the game registers their definitions only at certain points of the story |
 | No-clip | Holds the entity with gravity and collision off and moves it along the camera with the stick or W/S (120 m in 12 s each way). Fifteen sessions with launches between them ran without a fault once the move kept the ped's tasks (above). It stays experimental: it was tested only on this build under the emulator at 17 to 28 frames a second, and it moves only forward and back along the camera |
@@ -338,10 +340,9 @@ on this build (`shvi\script_heap.txt` = `auto`, `0`-`2` or `off` overrides).
 **Single-weapon give (2026-12-06).** Called directly with a built-in task type it crashed in runs 8 and 9, and
 module `native` has no wrapper for `VI_GIVE_ITEM_TO_PED_ASYNC` (`0x4A87F20`, 10 cells: ped, the 48-byte block,
 cancellation token, task type). But that module's type table does hold the task type the game's own callers
-pass (token `0x8C4`, the same type hash as in `lib_C3607FD5`). So the core builds a second wrapper from pieces
-of the ped wrapper: enter with 9 arguments, push them, push type `0x8C4`, call the native, return. It runs for
-the sentinel offset `0xFFFFFF02` and sits in its own 64-byte slot next to the vehicle wrapper. The trainer pins
-the returned task for 5 s.
+pass (token `0x8C4`, the same type hash as in `lib_C3607FD5`). The trainer passes that type hash
+(`0x8DD851918FCDCCA4`) to the host's `script_native_task` (ABI 1.9), which builds the wrapper: enter with 9
+arguments, push them, push type `0x8C4`, call the native, return. The trainer pins the returned task for 5 s.
 
 The block, as the engine reads it (`0x14192DA80`): item hash `+0x10`, count mode `+0x18` (0 = count times the
 item's standard amount, 1 = count as given, 2 = the engine's own amount), count `+0x1C`, reason hash `+0x24`,
