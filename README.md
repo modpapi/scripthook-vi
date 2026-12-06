@@ -21,7 +21,7 @@
 > **There is no GTA VI PC build yet.** Everything here runs today against the **Xbox Series executable
 > (`game_scarlett_master.exe`, version 1.0.2.1)**, executed on Windows by a work-in-progress
 > **Xbox-to-PC compatibility layer based on [VIctory](#how-it-runs-today-the-victory-host)**
-> (the fork in use is p1nkman-VI). The hook is loaded into that process through a small host patch.
+> (the fork in use is cool_fox). The hook is loaded into that process through a small host patch.
 >
 > All signatures, offsets and native tables are **per game build** and must be re-derived for every
 > version (and for the PC release). The goal of the project is a **generic hook**: one core, plus a small
@@ -122,7 +122,7 @@ trainer. The root page counts the features bound for this build in each category
 
 [VIctory](https://github.com/Marvisak/VIctory) is an open-source (GPL-3.0) layer that runs the Xbox Series build of GTA VI on
 Windows: it maps the title, provides the Xbox system libraries and translates the GPU work to D3D12.
-The fork used for the current runs is **p1nkman-VI** ([codeberg.org/p1nkman/p1nkman-VI](https://codeberg.org/p1nkman/p1nkman-VI), commit `9aaa9ec`; itself based on community VIctory forks).
+The fork used for the current runs is **cool_fox** by codec-d (snapshot `f4b48ad`, 2026-11-26; itself based on community VIctory forks). Earlier runs used p1nkman-VI `9aaa9ec`.
 
 ```
  victory.exe ─ maps game_scarlett_master.exe
@@ -290,7 +290,7 @@ You need your own legally obtained copy of the Xbox build, and a build of the la
 
    ```powershell
    $env:VICTORY_LOAD_DLLS = "<game>\shvi\shvi_core.dll"
-   .\target\release\victory.exe run "<game>\game_scarlett_master.exe" --execute
+   .\target\diag\victory.exe run "<game>\game_scarlett_master.exe" --console series-s --execute
    ```
 
 5. Press **F4** in the game window to open the trainer. Arrows / numpad move, Enter selects, Backspace goes
