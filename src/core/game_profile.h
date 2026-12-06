@@ -96,6 +96,9 @@ public:
     // ABI 1.9: run native calls as a running script (see shvi.h script_context_enter).
     virtual int EnterScriptContext(std::uint32_t /*program*/) { return -4; }
     virtual int LeaveScriptContext() { return -4; }
+    // Ends every open script context on this thread before a plugin script yields: every plugin fiber
+    // runs on the same game thread, so the next one must not inherit them. Returns how many were open.
+    virtual std::size_t EndScriptContexts() { return 0; }
     // ABI 1.9: an async native called from a script wrapper with a closed Task type.
     virtual int CallNativeTask(std::uint64_t /*native*/, std::uint64_t /*taskType*/, const std::uint64_t* /*args*/,
                                std::uint32_t /*argc*/, std::uint64_t* /*task*/) { return -4; }

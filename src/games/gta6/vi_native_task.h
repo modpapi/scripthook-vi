@@ -10,8 +10,10 @@
 namespace shvi::gta6::native_task {
 inline constexpr std::uint32_t kProgram = 0x48391B87u;
 inline constexpr std::uint32_t kMaxArgs = 15;
-// Base type tokens of a closed Task<T> record (record +0x34, base record +0x1C).
+// Base type tokens of a closed Task<T> record (record +kGenericBase, base record +0x1C).
 inline constexpr std::uint32_t kTaskOfT = 0x8000002Fu, kTask = 0x8000002Eu;
+// u32 in a type record: the token of the generic type a closed generic type was made from.
+inline constexpr std::size_t kGenericBase = 0x34;
 // native.func_0044C5: the game's own 2-cell wrapper, the template every wrapper here follows.
 inline constexpr std::uint32_t kDonorOffset = 0x44C5u;
 inline constexpr std::uint32_t kDonorType = 0xF80u, kDonorNative = 0x03E8F720u;

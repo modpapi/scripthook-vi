@@ -91,6 +91,12 @@ bool FetchOutfit(shvi_entity_ref ped) {
     bool done = false;
     // Creates a new, empty outfit collection.
     const std::int32_t collection = N::PLAYER::_0xF3C87E2F9F2FF6B1();
+    // 0 or -1: no collection was made, so there is nothing to fill or release.
+    if (collection == 0 || collection == -1) {
+        std::snprintf(msg, sizeof(msg), "script_tasks: outfit fetch: no collection (%d)", collection);
+        Log(msg);
+        return false;
+    }
     // Copies the player's current outfit into the collection. The ped is only read.
     const bool copied = N::_UNNAMED::_0xB50C7619AE6B8700(ped, collection);
     {

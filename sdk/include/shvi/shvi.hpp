@@ -142,8 +142,9 @@ inline int script_object_unpin(std::uint64_t pin) {
 inline int script_native_task(std::uint64_t native, std::uint64_t taskType, const std::uint64_t* args, std::uint32_t argc,
                               std::uint64_t* task) {
     const shvi_api* a = api();
-    return a && SHVI_API_HAS(a, script_native_task) ? a->script_native_task(native, taskType, args, argc, task)
-                                                    : SHVI_E_UNSUPPORTED;
+    return a && SHVI_API_HAS(a, script_native_task) && a->script_native_task
+               ? a->script_native_task(native, taskType, args, argc, task)
+               : SHVI_E_UNSUPPORTED;
 }
 inline int script_native_task(std::string_view native, std::uint64_t taskType, const std::uint64_t* args,
                               std::uint32_t argc, std::uint64_t* task) {
@@ -153,34 +154,41 @@ inline int script_native_task(std::string_view native, std::uint64_t taskType, c
 inline int script_task_is_completed(std::uint64_t task, bool* done) {
     const shvi_api* a = api();
     std::int32_t d = 0;
-    const int rc = a && SHVI_API_HAS(a, script_task_is_completed) ? a->script_task_is_completed(task, &d) : SHVI_E_UNSUPPORTED;
+    const int rc = a && SHVI_API_HAS(a, script_task_is_completed) && a->script_task_is_completed
+                       ? a->script_task_is_completed(task, &d)
+                       : SHVI_E_UNSUPPORTED;
     if (done) *done = rc == SHVI_OK && d != 0;
     return rc;
 }
 
 // ABI 1.9: natives called while this object lives run as the running script `program`
 // (see shvi.h script_context_enter). Ok() is false when no such script runs.
+// A wait (shvi::wait, the game's WAIT, NativeTask::Wait) ends the context: natives after it run as the
+// plugin's own script again, and Ok() no longer says otherwise. Make a new ScriptContext after a wait.
 class ScriptContext {
 public:
-    explicit ScriptContext(std::uint32_t program) {
-        const shvi_api* a = api();
-        ok_ = SHVI_API_HAS(a, script_context_leave) && a->script_context_enter(program) == SHVI_OK;
+    explicit ScriptContext(std::uint32_t program) : a_(api()) {
+        ok_ = a_ && SHVI_API_HAS(a_, script_context_leave) && a_->script_context_enter && a_->script_context_leave &&
+              a_->script_context_enter(program) == SHVI_OK;
     }
+    // After a wait the host has already ended the context; its leave then returns SHVI_E_INVALID_ARG.
     ~ScriptContext() {
-        if (ok_) api()->script_context_leave();
+        if (ok_) a_->script_context_leave();
     }
     ScriptContext(const ScriptContext&) = delete;
     ScriptContext& operator=(const ScriptContext&) = delete;
     bool Ok() const { return ok_; }
 
 private:
+    const shvi_api* a_;
     bool ok_ = false;
 };
 
 namespace sdk {
-// Copies game memory. Returns false instead of crashing when the read faults (MSVC builds).
+// Copies game memory. Returns false for a null or low address. MSVC builds also return false
+// instead of crashing when the read faults; other compilers have no such guard.
 inline bool ReadMemory(void* out, std::uint64_t at, std::size_t size) {
-    if (!at || !out) return false;
+    if (!out || at < 0x10000 || at + size < at) return false;
 #if defined(_MSC_VER)
     __try {
         std::memcpy(out, reinterpret_cast<const void*>(at), size);
@@ -249,7 +257,7 @@ public:
         bool done = false;
         return pinned_ && script_task_is_completed(task_, &done) == SHVI_OK && done;
     }
-    // Waits until the task is done or timeoutMs of real time passes. Script callbacks only. A wait ends open ScriptContexts.
+    // Waits until the task is done or timeoutMs of real time passes. Script callbacks only. Its waits end open ScriptContexts.
     bool Wait(std::uint32_t timeoutMs, std::uint32_t pollMs = 50) const {
         const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
         while (pinned_) {

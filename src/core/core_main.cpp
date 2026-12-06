@@ -206,7 +206,13 @@ void ApiModuleUnregister(void* module) {
         benchmarkPostPhysicsOwner.store(nullptr, std::memory_order_release);
     }
 }
-void ApiScriptWait(std::uint32_t ms) { FiberScheduler::Wait(ms); }
+// A plugin script ends its open script contexts before it yields (shvi.h script_context_enter).
+void WaitInScript(std::uint32_t ms) {
+    if (!FiberScheduler::InScript()) return;
+    if (g && g->profile) g->profile->EndScriptContexts();
+    FiberScheduler::Wait(ms);
+}
+void ApiScriptWait(std::uint32_t ms) { WaitInScript(ms); }
 
 void ApiNativeInit(std::uint64_t hash) {
     if (!g || !g->invoker) return;
@@ -231,7 +237,7 @@ std::uint64_t* ApiNativeCall() {
     }
     if (g->pendingWait) {
         g->pendingWait = false;
-        if (FiberScheduler::InScript()) FiberScheduler::Wait(g->pendingWaitMs);
+        WaitInScript(g->pendingWaitMs);
         // in a tick callback WAIT would stall the game thread: ignored (return instead)
         return g_zero;
     }

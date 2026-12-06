@@ -214,14 +214,18 @@ typedef struct shvi_api {
 
     /* --- ABI 1.9 ------------------------------------------------------- */
     /* Native calls between script_context_enter and script_context_leave run
-       as if the running script `program` (name hash) made them: the game's
-       current script thread is that script's thread. Natives that return a
-       script array or another script-typed value look the type up in the
-       calling script, so they need a script that calls them itself.
-       Contexts nest. A wait ends every open context of the tick: enter again
-       after it. SHVI_E_NOT_READY when no running script has that name or
-       outside a script callback; SHVI_E_UNSUPPORTED on other game builds.
-       Script callbacks only. Check SHVI_API_HAS(api, script_context_leave). */
+       as if the running script `program` (name hash: the script's own name or
+       its program's) made them: the game sees that script as the caller.
+       Natives that return a script array or another script-typed value look
+       the type up in the calling script, so they need a script that calls
+       them itself. script_object_pin still pins for the plugin's own script.
+       Contexts nest; leave ends the newest. A wait (script_wait or the game's
+       WAIT) ends every context the script has open, before other plugin
+       scripts run: enter again after it. A leave with none open returns
+       SHVI_E_INVALID_ARG. SHVI_E_NOT_READY when no running script has that
+       name or outside a script callback; SHVI_E_UNSUPPORTED on other game
+       builds. Script callbacks only.
+       Check SHVI_API_HAS(api, script_context_leave). */
     int       (*script_context_enter)(uint32_t program);
     int       (*script_context_leave)(void);
 

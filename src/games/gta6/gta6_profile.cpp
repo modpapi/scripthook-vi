@@ -638,8 +638,8 @@ std::int64_t SehFindTaskType(const TaskProgram& tp, std::uint64_t hash) {
             if (*reinterpret_cast<const std::uint64_t*>(r + ty::kShortHash) != hash) continue;
             const auto base = *reinterpret_cast<const std::uintptr_t*>(r + ty::kBase);
             if (*reinterpret_cast<const std::uint32_t*>(r + ty::kHandle) != i || !base ||
-                *reinterpret_cast<const std::uint32_t*>(r + 0x34) != nt::kTaskOfT ||
-                *reinterpret_cast<const std::uint32_t*>(base + ty::kHandle) != nt::kTask) return -1;
+                *reinterpret_cast<const std::uint32_t*>(r + nt::kGenericBase) != nt::kTaskOfT ||
+                *reinterpret_cast<const std::uint32_t*>(base + ty::kHandle) != nt::kTask) continue;
             return i;
         }
         return -1;
@@ -1280,7 +1280,9 @@ std::uint64_t JasonVehicleService() {
 // TLS +0x1478 holds the VM thread of the calling script. The game finds the calling script from the VM thread's
 // owner id and searches that script's module (+0x270) for script types. Instances all run the worker program
 // B407AF85. Named scripts such as story000 are entries of the thread array (GTA6ScriptFinder), with the same layout
-// but no VM thread. For those, the current VM thread's owner is pointed at the entry until the context ends.
+// but no VM thread. For both, the current VM thread's owner is pointed at the script and a frame running its
+// module is pushed on that VM thread until the context ends. An instance's own VM thread is never touched: it may
+// be running on another thread.
 namespace script_context {
 inline constexpr std::uintptr_t kThreadArrayRva = 0x9DF7858;
 inline constexpr std::uintptr_t kThreadCountRva = 0x9DF7860;
@@ -1297,37 +1299,40 @@ inline constexpr std::size_t kMaxDepth = 8;
 struct Saved {
     std::uintptr_t slot, previous;
 };
-enum class Kind { Thread, Owner };
+// One open context: the current VM thread's owner and frame pointer (+0x48) before it.
+// Only the calling thread's own VM thread is changed: another script's VM thread may be running elsewhere.
 struct Entry {
-    Kind kind;
-    Saved saved;
-    Saved frame;  // thread +0x48 before the pushed frame
+    Saved owner;
+    Saved frame;
 };
 thread_local Entry t_stack[kMaxDepth];
 thread_local std::size_t t_depth = 0;
 
 bool Plausible(std::uintptr_t p) { return p > 0x10000 && p < 0x7FFFFFFFFFFFull && (p & 7) == 0; }
 
-// The VM thread of a script instance named `program`, or 0 when this one is not it.
-std::uintptr_t VmThreadOf(std::uintptr_t g, std::uint32_t program) {
-    if (!Plausible(g)) return 0;
+// True when script `g` is called `program`, by its own name or by its module's.
+bool NamedAs(std::uintptr_t g, std::uint32_t program) {
+    if (*reinterpret_cast<const std::uint32_t*>(g + kNameHash) == program) return true;
     const auto module = *reinterpret_cast<const std::uintptr_t*>(g + kModule);
-    const std::uint32_t name = *reinterpret_cast<const std::uint32_t*>(g + kNameHash);
-    const std::uint32_t moduleName = Plausible(module) ? *reinterpret_cast<const std::uint32_t*>(module + kModuleNameHash) : 0;
-    if (name != program && moduleName != program) return 0;
+    return Plausible(module) && *reinterpret_cast<const std::uint32_t*>(module + kModuleNameHash) == program;
+}
+
+// Script instance `g` when it is live and called `program`, else 0.
+std::uintptr_t LiveInstanceOf(std::uintptr_t g, std::uint32_t program) {
+    if (!Plausible(g) || !NamedAs(g, program)) return 0;
     const std::uint32_t id = *reinterpret_cast<const std::uint32_t*>(g + kId);
     const auto vm = *reinterpret_cast<const std::uintptr_t*>(g + kVmThread);
     if (!id || !Plausible(vm) || *reinterpret_cast<const std::uintptr_t*>(vm + kVmOwner) != g) return 0;
-    return vm;
+    return g;
 }
 
-// The VM thread of a live instance named `program`, or 0. Reads only, under SEH.
-std::uintptr_t SehFindVmThread(std::uintptr_t instances, std::uint32_t program) {
+// A live script instance called `program`, or 0. Reads only, under SEH.
+std::uintptr_t SehFindInstance(std::uintptr_t instances, std::uint32_t program) {
     std::uintptr_t found = 0;
     __try {
         if (!instances) return 0;
         gta6::script::ForEachInstance(instances, [&](std::uintptr_t inst, std::uintptr_t) {
-            if (!found) found = VmThreadOf(inst, program);
+            if (!found) found = LiveInstanceOf(inst, program);
         });
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         found = 0;
@@ -1344,11 +1349,7 @@ std::uintptr_t SehFindArrayEntry(std::uintptr_t image, std::uint32_t program) {
         for (std::uint32_t i = 0; i < count; ++i) {
             const auto g = reinterpret_cast<const std::uintptr_t*>(arr)[i];
             if (!Plausible(g)) continue;
-            const auto module = *reinterpret_cast<const std::uintptr_t*>(g + kModule);
-            if (!Plausible(module)) continue;
-            const std::uint32_t name = *reinterpret_cast<const std::uint32_t*>(g + kNameHash);
-            const std::uint32_t moduleName = *reinterpret_cast<const std::uint32_t*>(module + kModuleNameHash);
-            if (name != program && moduleName != program) continue;
+            if (!Plausible(*reinterpret_cast<const std::uintptr_t*>(g + kModule)) || !NamedAs(g, program)) continue;
             const std::uint8_t state = *reinterpret_cast<const std::uint8_t*>(g + kState);
             const std::uint32_t id = *reinterpret_cast<const std::uint32_t*>(g + kId);
             if (id && state >= 1 && state <= 3) return g;
@@ -1358,12 +1359,13 @@ std::uintptr_t SehFindArrayEntry(std::uintptr_t image, std::uint32_t program) {
     return 0;
 }
 
-// Pushes a frame running the program of script `g` on VM thread `vm` (gta6::script::PushProgramFrame).
-// Fills `out` and returns true, or returns false and changes nothing.
-bool SehPushFrame(std::uintptr_t vm, std::uintptr_t g, std::uint32_t program, Saved* out) {
+// Pushes a frame running the module of script `g` on VM thread `vm` (gta6::script::PushProgramFrame).
+// `g` was matched by its own name or its module's (NamedAs), so an instance runs its own module, such as
+// the worker program B407AF85. Fills `out` and returns true, or returns false and changes nothing.
+bool SehPushFrame(std::uintptr_t vm, std::uintptr_t g, Saved* out) {
     __try {
         const auto prog = *reinterpret_cast<const std::uintptr_t*>(g + kModule);
-        if (!Plausible(prog) || *reinterpret_cast<const std::uint32_t*>(prog + kModuleNameHash) != program) return false;
+        if (!Plausible(prog)) return false;
         const std::uintptr_t prev = gta6::script::PushProgramFrame(vm, prog);
         if (!prev) return false;
         *out = {vm + gta6::script::thread::kFrame, prev};
@@ -1373,11 +1375,39 @@ bool SehPushFrame(std::uintptr_t vm, std::uintptr_t g, std::uint32_t program, Sa
     }
 }
 
-// Puts back one entry: the frame first, then the thread or owner slot.
+// Puts back one entry: the frame first, then the owner.
 void Restore(const Entry& e) {
-    if (e.frame.slot) *reinterpret_cast<std::uintptr_t*>(e.frame.slot) = e.frame.previous;
-    *reinterpret_cast<std::uintptr_t*>(e.saved.slot) = e.saved.previous;
+    *reinterpret_cast<std::uintptr_t*>(e.frame.slot) = e.frame.previous;
+    *reinterpret_cast<std::uintptr_t*>(e.owner.slot) = e.owner.previous;
 }
+
+// Sets the open contexts aside while it lives, so the calling script is the plugin's own again,
+// then puts them back as they were. The pushed frames stay in place in between.
+class Suspended {
+public:
+    Suspended() : depth_(t_depth) {
+        for (std::size_t i = depth_; i-- > 0;) {
+            now_[i] = {Read(t_stack[i].owner.slot), Read(t_stack[i].frame.slot)};
+            Restore(t_stack[i]);
+        }
+    }
+    ~Suspended() {
+        for (std::size_t i = 0; i < depth_; ++i) {
+            *reinterpret_cast<std::uintptr_t*>(t_stack[i].frame.slot) = now_[i].frame;
+            *reinterpret_cast<std::uintptr_t*>(t_stack[i].owner.slot) = now_[i].owner;
+        }
+    }
+    Suspended(const Suspended&) = delete;
+    Suspended& operator=(const Suspended&) = delete;
+
+private:
+    static std::uintptr_t Read(std::uintptr_t slot) { return *reinterpret_cast<const std::uintptr_t*>(slot); }
+    struct Values {
+        std::uintptr_t owner, frame;
+    };
+    std::size_t depth_;
+    Values now_[kMaxDepth]{};
+};
 
 // The VM thread in TLS when it has a readable owner, or 0.
 std::uintptr_t SehCurrentVmThread(std::uintptr_t slot) {
@@ -1895,6 +1925,8 @@ public:
     int PinScriptObject(std::uint64_t object, std::uint64_t* pin) override {
         if (!g_heaps.imageBase) return SHVI_E_UNSUPPORTED;
         if (!t_tickThread) return SHVI_E_NOT_READY;
+        // The pin belongs to the plugin's own script, not to a script whose context is open: that one may end first.
+        script_context::Suspended asOwnScript;
         std::uintptr_t instance = 0;
         if (!SehCurrentScriptInstance(EngineTlsBlock(), &instance) || !instance) return SHVI_E_NOT_READY;
         std::lock_guard lock(g_pins.mu);
@@ -1985,43 +2017,34 @@ public:
         if (build_ != 1794606036u || !g_heaps.imageBase) return SHVI_E_UNSUPPORTED;
         if (sc::t_depth >= sc::kMaxDepth) return SHVI_E_INVALID_ARG;
         const std::uintptr_t tls = EngineTlsBlock();
-        const std::uintptr_t vm = sc::SehFindVmThread(instances_, program);
-        const std::uintptr_t slot = tls ? tls + g_vi.threadEngine.tlsThreadOffset : 0;
-        if (!vm && slot) {
-            const std::uintptr_t entry = sc::SehFindArrayEntry(g_heaps.imageBase, program);
-            const std::uintptr_t cur = entry ? sc::SehCurrentVmThread(slot) : 0;
-            static std::atomic<int> ownerLogged{0};
-            if (ownerLogged.fetch_add(1) < 16)
-                SHVI_LOG("gta6: script context 0x%08X: thread array entry %p, current VM thread %p", program,
-                         reinterpret_cast<void*>(entry), reinterpret_cast<void*>(cur));
-            sc::Saved frame{};
-            if (entry && cur && sc::SehPushFrame(cur, entry, program, &frame)) {
-                const std::uintptr_t ownerSlot = cur + sc::kVmOwner;
-                sc::t_stack[sc::t_depth++] = {sc::Kind::Owner, {ownerSlot, *reinterpret_cast<const std::uintptr_t*>(ownerSlot)}, frame};
-                *reinterpret_cast<std::uintptr_t*>(ownerSlot) = entry;
-                return SHVI_OK;
-            }
-        }
+        if (!tls) return SHVI_E_NOT_READY;
+        const std::uintptr_t slot = tls + g_vi.threadEngine.tlsThreadOffset;
+        std::uintptr_t script = sc::SehFindInstance(instances_, program);
+        if (!script) script = sc::SehFindArrayEntry(g_heaps.imageBase, program);
+        const std::uintptr_t cur = script ? sc::SehCurrentVmThread(slot) : 0;
         static std::atomic<int> logged{0};
         if (logged.fetch_add(1) < 16)
-            SHVI_LOG("gta6: script context 0x%08X: VM thread %p", program, reinterpret_cast<void*>(vm));
-        if (!vm) {
+            SHVI_LOG("gta6: script context 0x%08X: script %p, current VM thread %p", program,
+                     reinterpret_cast<void*>(script), reinterpret_cast<void*>(cur));
+        if (!script) {
             static std::atomic<int> dumped{0};
             if (dumped.fetch_add(1) < 2) {
                 sc::SehLogThreads(g_heaps.imageBase, tls, g_vi.threadEngine.tlsThreadOffset, program);
                 sc::SehLogInstances(instances_);
             }
-        }
-        if (!tls || !vm) return SHVI_E_NOT_READY;
-        sc::Saved frame{};
-        if (!sc::SehPushFrame(vm, *reinterpret_cast<const std::uintptr_t*>(vm + sc::kVmOwner), program, &frame)) {
-            SHVI_LOG("gta6: script context 0x%08X: no room for a frame on VM thread %p", program, reinterpret_cast<void*>(vm));
             return SHVI_E_NOT_READY;
         }
-        sc::t_stack[sc::t_depth++] = {sc::Kind::Thread, {slot, *reinterpret_cast<const std::uintptr_t*>(slot)}, frame};
-        *reinterpret_cast<std::uintptr_t*>(slot) = vm;
+        sc::Saved frame{};
+        if (!cur || !sc::SehPushFrame(cur, script, &frame)) {
+            SHVI_LOG("gta6: script context 0x%08X: no room for a frame on VM thread %p", program, reinterpret_cast<void*>(cur));
+            return SHVI_E_NOT_READY;
+        }
+        const std::uintptr_t ownerSlot = cur + sc::kVmOwner;
+        sc::t_stack[sc::t_depth++] = {{ownerSlot, *reinterpret_cast<const std::uintptr_t*>(ownerSlot)}, frame};
+        *reinterpret_cast<std::uintptr_t*>(ownerSlot) = script;
         return SHVI_OK;
     }
+    std::size_t EndScriptContexts() override { return script_context::Unwind(); }
     int LeaveScriptContext() override {
         namespace sc = script_context;
         if (!sc::t_depth) return SHVI_E_INVALID_ARG;

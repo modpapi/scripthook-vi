@@ -417,6 +417,36 @@ TEST(invoker_has_mapped_and_abi_1_5) {
         CHECK(!ctx.Ok());
     }
     {
+        // No api yet, or a host whose size covers 1.9 but leaves the entries null: no context, no task, no crash.
+        shvi::api() = nullptr;
+        CHECK(!shvi::ScriptContext(0x17CA1D94u).Ok());
+        shvi_api empty{};
+        empty.size = sizeof(shvi_api);
+        shvi::api() = &empty;
+        CHECK(!shvi::ScriptContext(0x17CA1D94u).Ok());
+        std::uint64_t task = 1, arg = 0;
+        bool done = true;
+        CHECK(shvi::script_native_task(1, 2, &arg, 1, &task) == SHVI_E_UNSUPPORTED);
+        CHECK(shvi::script_task_is_completed(1, &done) == SHVI_E_UNSUPPORTED && !done);
+    }
+    {
+        // The context leaves through the api it entered with.
+        static int enters, leaves;
+        enters = leaves = 0;
+        shvi_api fake{};
+        fake.size = sizeof(shvi_api);
+        fake.script_context_enter = [](std::uint32_t program) { return ++enters, program == 7 ? SHVI_OK : SHVI_E_NOT_READY; };
+        fake.script_context_leave = [] { return ++leaves, SHVI_OK; };
+        shvi::api() = &fake;
+        {
+            shvi::ScriptContext ok(7), missing(8);
+            CHECK(ok.Ok() && !missing.Ok() && enters == 2);
+            shvi::api() = nullptr;
+        }
+        CHECK(leaves == 1);
+    }
+    CHECK(!shvi::sdk::ReadMemory(&a, 0x8, 1) && !shvi::sdk::ReadMemory(nullptr, 0x20000, 1));
+    {
         shvi_api old{};
         old.size = offsetof(shvi_api, hud_subtitle_show);  // a 1.7 host
         shvi::api() = &old;
