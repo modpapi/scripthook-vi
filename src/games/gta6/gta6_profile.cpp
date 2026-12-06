@@ -1087,12 +1087,99 @@ bool SehMoveGuardBusy(rage::NativeCallContext* ctx) {
         return entity && SehEntityJobsPending(g_moveGuard.base, entity) == 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+// A move that was put off is kept and made at the start of a later tick, once the entity's jobs are done, so
+// a single teleport is not lost. A newer move of the same entity replaces it; after 3 s it is dropped.
+// Used on plugin ticks only, and those run one at a time.
+struct PendingMove {
+    bool used = false;
+    std::uint32_t argc = 0;
+    std::uint64_t args[12] = {};
+    std::uint64_t deadlineUs = 0;
+};
+PendingMove g_pendingMoves[4];
+std::uint32_t g_movesLater = 0, g_movesDropped = 0;
+
+bool SehCopyMove(const rage::NativeCallContext* ctx, PendingMove* out) {
+    __try {
+        if (ctx->argCount < 2 || ctx->argCount > std::size(out->args)) return false;
+        std::memcpy(out->args, ctx->args, ctx->argCount * sizeof(std::uint64_t));
+        out->argc = ctx->argCount;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+void ForgetPendingMove(std::uint64_t lo, std::uint64_t hi) {
+    for (PendingMove& p : g_pendingMoves)
+        if (p.used && p.args[0] == lo && p.args[1] == hi) p.used = false;
+}
+bool SehReadRef(const rage::NativeCallContext* ctx, std::uint64_t* lo, std::uint64_t* hi) {
+    __try {
+        const auto* a = reinterpret_cast<const std::uint64_t*>(ctx->args);
+        if (!a || ctx->argCount < 2) return false;
+        *lo = a[0];
+        *hi = a[1];
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 bool MoveGuardLeaveOut(rage::NativeCallContext* ctx) {
-    if (!t_tickThread || !SehMoveGuardBusy(ctx)) return false;
+    if (!t_tickThread) return false;
+    std::uint64_t lo = 0, hi = 0;
+    const bool haveRef = SehReadRef(ctx, &lo, &hi);
+    if (!SehMoveGuardBusy(ctx)) {
+        if (haveRef) ForgetPendingMove(lo, hi);  // this newer move goes through now
+        return false;
+    }
     const std::uint32_t n = g_moveGuard.left.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n == 1 || n % 200 == 0)
-        SHVI_LOG("gta6: SET_ENTITY_COORDS left out while an update job of the entity is pending (%u time(s))", n);
+        SHVI_LOG("gta6: SET_ENTITY_COORDS put off while an update job of the entity is pending (%u time(s), %u made "
+                 "later, %u dropped)", n, g_movesLater, g_movesDropped);
+    if (haveRef) {
+        PendingMove* slot = nullptr;
+        for (PendingMove& p : g_pendingMoves)
+            if (p.used && p.args[0] == lo && p.args[1] == hi) slot = &p;
+        for (PendingMove& p : g_pendingMoves)
+            if (!slot && !p.used) slot = &p;
+        if (!slot) slot = &g_pendingMoves[0];
+        PendingMove m;
+        if (SehCopyMove(ctx, &m)) {
+            m.used = true;
+            m.deadlineUs = NowUs() + 3000000;
+            *slot = m;
+        }
+    }
     return true;
+}
+
+std::uint32_t MarkNativeLock();
+void RestoreNativeLock(std::uint32_t depth);
+bool SehCallRealMove(rage::NativeCallContext* ctx) {
+    __try {
+        if (g_moveGuard.real.handler) g_moveGuard.real.handler(ctx);
+        else g_moveGuard.real.thunk(g_moveGuard.real.fn, ctx);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// At the start of a plugin tick: make the moves that were put off, where the entity is free now.
+void MakePendingMoves() {
+    if (!g_moveGuard.real.Valid()) return;
+    for (PendingMove& p : g_pendingMoves) {
+        if (!p.used) continue;
+        if (NowUs() > p.deadlineUs) {
+            p.used = false;
+            ++g_movesDropped;
+            continue;
+        }
+        std::uint64_t ret[4] = {};
+        rage::NativeCallContext ctx{};
+        ctx.ret = ret;
+        ctx.args = p.args;
+        ctx.argCount = p.argc;
+        if (SehMoveGuardBusy(&ctx)) continue;
+        p.used = false;
+        const std::uint32_t mark = MarkNativeLock();
+        if (SehCallRealMove(&ctx)) ++g_movesLater;
+        else RestoreNativeLock(mark);
+    }
 }
 void MoveGuardHandler(rage::NativeCallContext* ctx) {
     if (!MoveGuardLeaveOut(ctx)) g_moveGuard.real.handler(ctx);
@@ -1323,6 +1410,7 @@ void TickAfterScriptCall() {
         lastCalls = c;
     }
     gta6::ScopedScriptThread ctx(g_vi.threadMode, g_vi.threadEngine);
+    MakePendingMoves();
     g_vi.tick();
 }
 

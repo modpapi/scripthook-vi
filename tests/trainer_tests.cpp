@@ -155,17 +155,17 @@ void TestMissingNativeDisablesOnlyItsFeatures() {
 
 void TestExperimentalGate() {
     Fixture fx(true, false);
-    trainer::Feature* refill = fx.t.Find("weapon.refill");  // a guide-only name
-    CHECK(refill->available && refill->experimental && !fx.t.Usable(*refill));
-    CHECK(fx.t.Label(*refill).rfind("[locked] ", 0) == 0);
-    CHECK(!fx.t.Activate(*refill) && Count("_REFILL_AMMO_IN_CURRENT_PED_WEAPON") == 0);
+    trainer::Feature* removeAmmo = fx.t.Find("weapon.removeammo");  // a guide-only name, no effect seen in game
+    CHECK(removeAmmo->available && removeAmmo->experimental && !fx.t.Usable(*removeAmmo));
+    CHECK(fx.t.Label(*removeAmmo).rfind("[locked] ", 0) == 0);
+    CHECK(!fx.t.Activate(*removeAmmo) && Count("_REMOVE_ALL_PED_AMMO") == 0);
     trainer::Feature* god = fx.t.Find("player.god");  // behaviour-checked
     CHECK(!god->experimental && fx.t.Usable(*god));
     trainer::Feature* proofs = fx.t.Find("player.proofs");  // corroborated name, guessed argument
     CHECK(proofs->experimental);
     fx.t.settings.allowExperimental = true;
-    CHECK(fx.t.Activate(*refill) && Count("_REFILL_AMMO_IN_CURRENT_PED_WEAPON") == 1);
-    CHECK(fx.t.Label(*refill).rfind("[exp] ", 0) == 0);
+    CHECK(fx.t.Activate(*removeAmmo) && Count("_REMOVE_ALL_PED_AMMO") == 1);
+    CHECK(fx.t.Label(*removeAmmo).rfind("[exp] ", 0) == 0);
 }
 
 void TestGodModeCellsAndReapply() {

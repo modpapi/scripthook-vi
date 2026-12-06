@@ -645,17 +645,20 @@ private:
     }
 
     static void MoveTo(const Ctx& c, const Vec3& p) {
-        // SET_ENTITY_COORDS(entity, pos, 4 flags, float): layout verified; the script-typical call passes
-        // the flags false and -1.0f.
-        A::SET_ENTITY_COORDS(c.Target(), p, false, false, false, false, -1.0f);
-    }
-    // The same move for callers that repeat it every frame. With the first flag false the engine ends the
-    // ped's tasks on each call (0x145C30320 sets bit 0x10 from it, 0x141CAAD90 tears the tasks down without),
-    // and doing that every frame faulted inside the game's task teardown (2026-12-06, launch and no-clip).
-    static void MoveKeepingTasks(const Ctx& c, const Vec3& p) {
+        // SET_ENTITY_COORDS(entity, pos, 4 flags, float): layout verified. With the first flag false the engine
+        // ends a ped's tasks on each call (0x145C30320 sets bit 0x10 from it, 0x141CAAD90 tears the tasks down
+        // without). Repeated quickly that faulted inside the game's task teardown and the game ended: at the
+        // third launch, seconds into a second no-clip session, and at the tenth teleport of two a second
+        // (2026-12-06). True keeps the tasks, and the ped still lands where it is sent.
         A::SET_ENTITY_COORDS(c.Target(), p, true, false, false, false, -1.0f);
     }
+    static void MoveKeepingTasks(const Ctx& c, const Vec3& p) { MoveTo(c, p); }
 
+    static void RefillAmmo(const Ref& ped) {
+        A::_REFILL_AMMO_IN_CURRENT_PED_WEAPON(ped);
+        for (const HashName& a : kAmmoTypes)
+            if (a.hash) A::SET_PED_AMMO_BY_TYPE(ped, a.hash, 9999, 0u);
+    }
     static constexpr int kVitals = 6;  // the engine accepts index 0..5
     static void RestoreVitals(const Ref& ped) {
         for (int i = 0; i < kVitals; ++i) {
@@ -798,6 +801,8 @@ private:
             if (c.hash == hash) return c.name;
         return "other";
     }
+    static constexpr std::uint32_t kWeatherSunny = 0x614A1F91u, kWeatherThunderstorm = 0x7C1C4A13u, kWeatherHurricane = 0x320D0951u;
+    static void SetWeatherNow(std::uint32_t type) { A::SET_WEATHER_TYPE(type, true, true, false, 0.0f, false, true); }
     static std::uint32_t WeatherAt(int index) {
         return index >= 0 && index < static_cast<int>(std::size(kWeatherList)) ? kWeatherList[index].hash : 0;
     }
@@ -1504,11 +1509,15 @@ private:
         // ============================================================ WEAPONS
         Toggle(C::Weapons, "weapon.infclip", "Infinite ammo (no reload)", {"SET_PED_INFINITE_AMMO_CLIP"}, Hold::Interval,
                [](Ctx& c, Feature& f) { A::SET_PED_INFINITE_AMMO_CLIP(c.ped, f.on); });
-        Action(C::Weapons, "weapon.refill", "Refill current weapon", {"_REFILL_AMMO_IN_CURRENT_PED_WEAPON"},
-               [](Ctx& c, Feature&) { A::_REFILL_AMMO_IN_CURRENT_PED_WEAPON(c.ped); });
-        Toggle(C::Weapons, "weapon.autorefill", "Keep current weapon full", {"_REFILL_AMMO_IN_CURRENT_PED_WEAPON"}, Hold::Interval,
-               [](Ctx& c, Feature& f) {
-                   if (f.on) A::_REFILL_AMMO_IN_CURRENT_PED_WEAPON(c.ped);
+        // _REFILL_AMMO_IN_CURRENT_PED_WEAPON alone left the reserve where it was (296 of 300 after four shots,
+        // 2026-12-06); SET_PED_AMMO_BY_TYPE raises a type and stops at its maximum, so asking for a large count
+        // of every listed type fills them all.
+        Action(C::Weapons, "weapon.refill", "Refill ammo (every type, to its maximum)",
+               {"_REFILL_AMMO_IN_CURRENT_PED_WEAPON", "SET_PED_AMMO_BY_TYPE"}, [](Ctx& c, Feature&) { RefillAmmo(c.ped); })
+            .checked = "2026-12-06: four shots took the held weapon's type from 300 to 296; refill put it back to 300";
+        Toggle(C::Weapons, "weapon.autorefill", "Keep ammo full", {"_REFILL_AMMO_IN_CURRENT_PED_WEAPON", "SET_PED_AMMO_BY_TYPE"},
+               Hold::Interval, [](Ctx& c, Feature& f) {
+                   if (f.on) RefillAmmo(c.ped);
                });
         // SET_AMMO_IN_CLIP reads its second argument as a pointer to the weapon's 16-byte inventory id, not as a
         // weapon hash (a hash there faulted, 2026-12-06). The id of the best handgun comes from the game.
@@ -1563,7 +1572,8 @@ private:
         // In game the native only raises the count and stops at the type's maximum: 0 -> 37 -> 60 took, 60 -> 10
         // did not, 250 gave 100. To lower, remove all ammo first.
         // The engine takes rounds away only for four context keys (read in the code); with 0 a lower count is
-        // ignored. Raising passes 0, as checked. On 2026-12-06 (Lucia, free roam) no count moved either way.
+        // ignored. Raising passes 0, as checked. On 2026-12-06 (Lucia, free roam) raising worked again (296 ->
+        // 300, the maximum); lowering did not, with any of the four keys.
         Int(C::Weapons, "weapon.setammo", "Set ammo of that type to", {"SET_PED_AMMO_BY_TYPE", "GET_PED_AMMO_BY_TYPE"}, 250, 0, 9999, 50,
             [this](Ctx& c, Feature& f) {
                 constexpr std::uint32_t kRemoveContext = 0x518E7A1Cu;
@@ -1571,7 +1581,7 @@ private:
                 std::uint32_t h = t ? HashAt(kAmmoTypes, t->i) : 0;
                 if (h) A::SET_PED_AMMO_BY_TYPE(c.ped, h, f.i, f.i < A::GET_PED_AMMO_BY_TYPE(c.ped, h) ? kRemoveContext : 0u);
             })
-            .checked = "2026-11-26: pistol ammo 0 -> 37 -> 60 by read-back; never lowers, capped at 100";
+            .checked = "2026-11-26: pistol ammo 0 -> 37 -> 60 by read-back; 2026-12-06: 296 -> 300. Never lowers, stops at the type's maximum";
         Action(C::Weapons, "weapon.drop", "Drop current weapon", {"MAKE_PED_DROP_WEAPON"},
                [](Ctx& c, Feature&) { A::MAKE_PED_DROP_WEAPON(c.ped, true, 0, false, false); });
         Action(C::Weapons, "weapon.removeammo", "Remove all ammo", {"_REMOVE_ALL_PED_AMMO"},
@@ -1700,10 +1710,13 @@ private:
             if (!c.inVehicle) return;
             for (int d = 0; d < 6; ++d) A::SET_VEHICLE_DOOR_BROKEN(c.veh, d, false);
         });
-        Float(C::Vehicle, "veh.power", "Engine power boost", {"SET_VEHICLE_CHEAT_POWER_INCREASE"}, 1.0f, 0.5f, 10.0f, 0.5f,
+        // SET_VEHICLE_CHEAT_POWER_INCREASE changed nothing, set once or every frame. MODIFY_VEHICLE_TOP_SPEED
+        // does: after 3.5 s of full throttle a car reached 22.8 m/s without it and 36.9 m/s with 100.
+        Float(C::Vehicle, "veh.power", "Engine power boost (percent, 0 = standard)", {"MODIFY_VEHICLE_TOP_SPEED"}, 0.0f, 0.0f, 300.0f, 25.0f,
               [](Ctx& c, Feature& f) {
-                  if (c.inVehicle) A::SET_VEHICLE_CHEAT_POWER_INCREASE(c.veh, f.f);
-              });
+                  if (c.inVehicle) A::MODIFY_VEHICLE_TOP_SPEED(c.veh, f.f);
+              })
+            .checked = "2026-12-06: 3.5 s of full throttle gave 22.8 m/s at 0 and 36.9 m/s at 100";
         // SET_VEHICLE_MAX_SPEED left a boosted car at 19.9 m/s with a limit of 5; the entity limit holds it.
         Float(C::Vehicle, "veh.maxspeed", "Top speed limit (m/s)", {"SET_ENTITY_MAX_SPEED"}, 80.0f, 5.0f, 300.0f, 5.0f,
               [](Ctx& c, Feature& f) {
@@ -2031,8 +2044,22 @@ private:
             A::CLEAR_OVERRIDE_WEATHER();
             A::CLEAR_WEATHER_TYPE_PERSIST();
         });
-        Float(C::Weather, "weather.rain", "Rain level", {"SET_RAIN"}, 0.0f, 0.0f, 1.0f, 0.1f, [](Ctx&, Feature& f) { A::SET_RAIN(f.f); }).guess = true;  // no readable effect in game: GET_RAIN_LEVEL stayed 0 for 36 s (runs 33, 52)
-        Float(C::Weather, "weather.wind", "Wind speed", {"SET_WIND_SPEED"}, 0.0f, 0.0f, 12.0f, 0.5f, [](Ctx&, Feature& f) { A::SET_WIND_SPEED(f.f); }).guess = true;  // no readable effect in game: GET_WIND_SPEED kept its own slow drift. The value is a floor on the global wind (0x140B0D480), and that getter reads another one (runs 33, 52)
+        // SET_RAIN and SET_WIND_SPEED have no readable effect, set once or every frame (GET_RAIN_LEVEL stayed 0,
+        // GET_WIND_SPEED kept its drift; runs 33, 52 and 2026-12-06). The weather type does move both: SUNNY
+        // reads rain 0 / wind 1.4, THUNDERSTORM 0.4 / 9.7, HURRICANE 1.0 / 30.5. So these two pick the weather
+        // that has the level asked for, and still pass the value to the native.
+        Float(C::Weather, "weather.rain", "Rain (0 none, from 0.2 storm, from 0.7 hurricane; sets the weather)", {"SET_RAIN", "SET_WEATHER_TYPE"},
+              0.0f, 0.0f, 1.0f, 0.1f, [](Ctx&, Feature& f) {
+                  A::SET_RAIN(f.f);
+                  SetWeatherNow(f.f >= 0.7f ? kWeatherHurricane : f.f >= 0.2f ? kWeatherThunderstorm : kWeatherSunny);
+              })
+            .checked = "2026-12-06: GET_RAIN_LEVEL 0 in SUNNY, 0.37 to 0.47 in THUNDERSTORM, 1.0 in HURRICANE";
+        Float(C::Weather, "weather.wind", "Wind (below 6 calm, from 6 storm, from 20 hurricane; sets the weather)", {"SET_WIND_SPEED", "SET_WEATHER_TYPE"},
+              0.0f, 0.0f, 30.0f, 1.0f, [](Ctx&, Feature& f) {
+                  A::SET_WIND_SPEED(f.f);
+                  SetWeatherNow(f.f >= 20.0f ? kWeatherHurricane : f.f >= 6.0f ? kWeatherThunderstorm : kWeatherSunny);
+              })
+            .checked = "2026-12-06: GET_WIND_SPEED 1.4 in SUNNY, 9.7 in THUNDERSTORM, 30.5 in HURRICANE";
         Float(C::Weather, "weather.winddir", "Wind direction", {"SET_WIND_DIRECTION"}, 0.0f, 0.0f, 6.28f, 0.2f, [](Ctx&, Feature& f) { A::SET_WIND_DIRECTION(f.f); });
 
         // ============================================================ WORLD
@@ -2352,12 +2379,10 @@ private:
             {"player.jump", "the game has no free jump here: no pad button lifted the player off the ground either, and a jump task or a simulated jump press did nothing"},
             {"player.maxhealth", "the player's maximum stays at 200 whatever is asked (150 and 300 tried). It did raise an intro ped from 130 to 200 on 2026-11-25, so 200 looks like the engine's cap"},
             {"player.abilityoff", "no effect: IS_SPECIAL_ABILITY_ENABLED stayed 1"},
+            {"veh.burnout", "the native under this name only sets bit 26 of the vehicle's script flags: the car drove off as usual and IS_VEHICLE_IN_BURNOUT stayed 0, also with throttle and brake held"},
         };
         for (const auto& t : kTestedNoEffect)
             if (Feature* f = Find(t.id); f && !f->blocked) f->blocked = t.why;
-        // Same pass: these ran without fault but the read-back showed no change. Experimental until one does.
-        for (const char* id : {"weapon.setammo", "weapon.refill", "veh.burnout", "veh.power"})
-            if (Feature* f = Find(id); f && !f->checked) f->guess = true;
     }
 
     // Adds the model of every vehicle within 150 m that is not listed yet, to the menu list and to

@@ -51,23 +51,23 @@ time, and SEH around every call.
 | Category | Features | Experimental |
 |---|---|---|
 | Player | 48 | 15 |
-| Weapons | 16 | 7 |
-| Vehicle | 35 | 8 |
+| Weapons | 16 | 6 |
+| Vehicle | 35 | 7 |
 | Spawn | 18 | 6 |
 | Teleport | 19 | 1 |
 | Time | 9 | 0 |
-| Weather | 9 | 3 |
+| Weather | 9 | 1 |
 | World | 23 | 3 |
 | Misc | 16 | 3 |
-| **Total** | **193** | **46** |
+| **Total** | **193** | **42** |
 
-Seven features are blocked outright: they stay in the menu, are never run, and the label says why. Two are the
-give-weapon features (§5). The other five were tried in the running game on 2026-12-06 and cannot work
+Eight features are blocked outright: they stay in the menu, are never run, and the label says why. Two are the
+give-weapon features (§5). The other six were tried in the running game on 2026-12-06 and cannot work
 (see "Checked in the running game (2026-12-06)" below): max health, jump, disable special ability, world gravity,
-vehicle alarm.
+vehicle alarm, burnout.
 
-By weakest native: 45 features rest on behaviour-checked names only, 105 on layout-corroborated names,
-2 on strictly inferred names, 40 on guide-only or loosely inferred names, and 1 on a name that
+By weakest native: 45 features rest on behaviour-checked names only, 106 on layout-corroborated names,
+2 on strictly inferred names, 39 on guide-only or loosely inferred names, and 1 on a name that
 contradicts the layout.
 
 - **Player:** invincible, heal, keep health full, restore / keep all vitals, set one vital, max health,
@@ -158,8 +158,12 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 | Fill clip | `SET_AMMO_IN_CLIP` takes a pointer to a 16-byte inventory id, not a weapon hash: it faulted | Takes the id from `GET_BEST_PED_SHORTARM_GUID`. Clip 9 to 10 |
 | Special ability charge / keep charged | The amount did not change | `VI_CHARGE_SPECIAL_ABILITY` needs its fourth argument true: 10 to 20 (20 is full) |
 | Steering bias | Set once, it was gone the next frame | Applied every frame while not 0 |
-| Any repeated `SET_ENTITY_COORDS` (teleports, launch, no-clip) | The native waits with no time limit for the entity's update jobs (`0x14542C600`). On a plugin tick a pending job does not finish while the tick waits: the thread stayed in `WaitForSingleObject` and the game's watchdog ended the game 30 s later. About one teleport in fifty, and no-clip within seconds | The core looks at the entity's jobs first and leaves the call out while one is pending (the log counts them). Launch and no-clip repeat the move on the next frame |
-| Launch upwards, no-clip (a move every frame) | `SET_ENTITY_COORDS` with its first flag false ends the ped's tasks on each call. Every frame, that faulted inside the game's task teardown (`0x143652E11`) and the game ended in its own update of the same tasks (`0x143651E13`): at the third launch, or seconds into a second no-clip session | The per-frame moves pass the first flag true (keep tasks). 15 launches and 11 no-clip sessions without a fault |
+| Any repeated `SET_ENTITY_COORDS` (teleports, launch, no-clip) | The native waits with no time limit for the entity's update jobs (`0x14542C600`). On a plugin tick a pending job does not finish while the tick waits: the thread stayed in `WaitForSingleObject` and the game's watchdog ended the game 30 s later. About one teleport in fifty, and no-clip within seconds | The core looks at the entity's jobs first and leaves the call out while one is pending, keeps the move and makes it at the start of a later tick (dropped after 3 s; the log counts them). No hang since |
+| Teleports, launch upwards, no-clip | `SET_ENTITY_COORDS` with its first flag false ends the ped's tasks on each call. Repeated quickly, that faulted inside the game's task teardown (`0x143652E11`) and the game ended in its own update of the same tasks: at the third launch, seconds into a second no-clip session, and at the tenth teleport of two a second | Every move passes the first flag true (keep tasks). 90 teleports at two a second, 18 launches and 15 no-clip sessions without a fault |
+| Refill ammo, keep ammo full | `_REFILL_AMMO_IN_CURRENT_PED_WEAPON` left the reserve where it was (296 of 300 after four shots) | Also raises every listed ammo type with `SET_PED_AMMO_BY_TYPE`, which stops at the type's maximum: 292 to 300 |
+| Set ammo | Read as "no effect" earlier the same day | The counts were already at their maximum. Below it, 296 to 300. It never lowers |
+| Rain, wind | `SET_RAIN` and `SET_WIND_SPEED` change nothing the getters show, set once or every frame | They pick the weather that has the level: rain 0 / 0.45 / 1.0 and wind 1.5 / 9.0 / 28.3 m/s for SUNNY / THUNDERSTORM / HURRICANE |
+| Engine power boost | `SET_VEHICLE_CHEAT_POWER_INCREASE` changed nothing | `MODIFY_VEHICLE_TOP_SPEED` (percent): about 19 m/s after 5 s of full throttle at 0, 37 m/s after 3.2 s at 100, and back to standard at 0 |
 | Entity lists (`world_get_all`) | Every call made new script references; the pool of 1,850 ran out and the game stopped (three crashes) | Looks up existing references first and keeps a quarter of the pool free; entries past that are null |
 
 **Confirmed working**
@@ -182,19 +186,17 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 | Max health | Stays at 200 with 150 or 300 asked |
 | Disable special ability | `IS_SPECIAL_ABILITY_ENABLED` stayed 1 |
 | World gravity | `SET_GRAVITY_LEVEL` writes one global that nothing in the code reads. A car dropped from 24 m fell the same at level 0 and 3 |
+| Burnout | The native under this name only sets bit 26 of the vehicle's script flags. The car drove off as usual and `IS_VEHICLE_IN_BURNOUT` stayed 0, also with throttle and brake held |
 | Vehicle alarm | The native under this name sets a generic flag of the vehicle; `IS_VEHICLE_ALARM_ACTIVATED` stayed 0. No alarm native is known |
 
 **Ran without fault, no effect seen (experimental)**
 
 | Feature | What the run showed |
 |---|---|
-| Remove all ammo, set ammo, refill | No count moved (pistol 100, rifle 300), also when read in the same tick. The code takes rounds away only for four context keys; set ammo now passes one when lowering, and it still did not move here. Remove all ammo did empty the pistol on 2026-11-26, so it depends on the save |
-| Rain, wind | No getter shows the change |
-| Burnout | `IS_VEHICLE_IN_BURNOUT` stayed 0 with the car standing still |
+| Remove all ammo, lowering with set ammo | No count went down (also 6 s later, with each of the four context keys the code accepts). Remove all ammo did empty the pistol on 2026-11-26, so it depends on the save |
 | Restore / keep vitals, set one vital | The six vitals read -1 in free roam: nothing to set |
 | Story characters (bring, teleport to second) | 0 of 22 story characters have a handle in free roam |
-| Power boost | Acceleration over 3.5 s was the same with the boost set once or every frame |
-| No-clip | Holds the entity with gravity and collision off and moves it along the camera with the stick or W/S (120 m in 12 s each way). Eleven sessions with launches between them ran without a fault once the move kept the ped's tasks (above). It stays experimental: it was tested only on this build under the emulator at 17 to 28 frames a second, and it moves only forward and back along the camera |
+| No-clip | Holds the entity with gravity and collision off and moves it along the camera with the stick or W/S (120 m in 12 s each way). Fifteen sessions with launches between them ran without a fault once the move kept the ped's tasks (above). It stays experimental: it was tested only on this build under the emulator at 17 to 28 frames a second, and it moves only forward and back along the camera |
 
 Ran without fault, effect not read back: vehicle lights, full beam, hazards, interior light, handbrake, seatbelt,
 clean, extinguish, own, break doors, flip;
@@ -212,6 +214,9 @@ Two things to know when testing:
 - "Enter nearest vehicle" faulted once in `SET_PED_INTO_VEHICLE` (the nearest vehicle was a motorbike lying on its
   side); the game went on. A boost on a motorbike throws the rider off.
 - A parked vehicle that is launched stops being the nearest one: read it back by its own handle.
+- Ammo counts belong to an ammo type, and the held weapon's type is not always the obvious one (the handgun here
+  uses `AMMO_SMG`, 0x6C7D23B8). `_GET_CURRENT_AMMO_TYPE_FROM_GUID` with the id from `GET_BEST_PED_SHORTARM_GUID`
+  gives it.
 - `SET_ENTITY_COORDS` puts the entity's base at the point; `GET_ENTITY_COORDS` returns its centre (about 1 m
   higher for a ped, 0.7 m for a car). Setting what was just read lifts the entity each time.
 - `SET_TIME_SCALE(0)` freezes the world and scripts keep running; `SET_GAME_PAUSED` stops scripts too.
