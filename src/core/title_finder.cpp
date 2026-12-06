@@ -137,17 +137,26 @@ std::optional<TitleFile> ReadTitleFile(const std::wstring& path) {
     return result;
 }
 
+namespace {
+bool IsImageStart(const MEMORY_BASIC_INFORMATION& mbi) {
+    return mbi.State == MEM_COMMIT && mbi.BaseAddress == mbi.AllocationBase && mbi.RegionSize >= kHeaderBytes &&
+           Readable(mbi.Protect);
+}
+}  // namespace
+
 std::uintptr_t FindRunningTitle(const TitleFile& file) {
-    if (file.imageBase && IsRunningTitle(static_cast<std::uintptr_t>(file.imageBase), file))
-        return static_cast<std::uintptr_t>(file.imageBase);
+    MEMORY_BASIC_INFORMATION mbi{};
+    // Runners log every access fault, so check the preferred base is mapped before reading it.
+    if (auto base = static_cast<std::uintptr_t>(file.imageBase);
+        base && VirtualQuery(reinterpret_cast<LPCVOID>(base), &mbi, sizeof(mbi)) == sizeof(mbi) &&
+        IsImageStart(mbi) && IsRunningTitle(base, file))
+        return base;
 
     std::uintptr_t address = 0;
-    MEMORY_BASIC_INFORMATION mbi{};
     while (VirtualQuery(reinterpret_cast<LPCVOID>(address), &mbi, sizeof(mbi)) == sizeof(mbi)) {
         auto region = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
         if (mbi.RegionSize == 0) break;
-        if (mbi.State == MEM_COMMIT && mbi.BaseAddress == mbi.AllocationBase && mbi.RegionSize >= kHeaderBytes &&
-            Readable(mbi.Protect) && IsRunningTitle(region, file))
+        if (IsImageStart(mbi) && IsRunningTitle(region, file))
             return region;
         address = region + mbi.RegionSize;
     }
