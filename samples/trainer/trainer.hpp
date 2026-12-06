@@ -325,6 +325,7 @@ public:
         CheckSpawnWatch();
         StepRetry();
         StepOwnerWork();
+        StepFrameHolds();
         StepCollectionScan();
     }
 
@@ -1430,8 +1431,14 @@ private:
         Action(C::Player, "player.suicide", "Suicide", {"SET_ENTITY_HEALTH"},
                [none](Ctx& c, Feature&) { A::SET_ENTITY_HEALTH(c.ped, 0, none, false, false); });
 
-        Action(C::Player, "player.launch", "Launch upwards", {"SET_ENTITY_VELOCITY"},
-               [](Ctx& c, Feature&) { A::SET_ENTITY_VELOCITY(c.ped, V(0, 0, 18.0f)); });
+        Action(C::Player, "player.launch", "Launch upwards (on foot; the fall can hurt)", {"SET_ENTITY_COORDS", "GET_ENTITY_COORDS"},
+               [this](Ctx& c, Feature&) {
+                   if (c.inVehicle) return;
+                   launchSpeed_ = 12.0f;
+                   launchLastMs_ = c.nowMs;
+                   launchZ_ = A::GET_ENTITY_COORDS(c.ped, true).z - 1.0f;  // the feet
+               })
+            .checked = "2026-12-06: the player rose from 2.95 m to 10.64 m and fell back; health 200 -> 184";
         Int(C::Player, "player.accuracy", "Accuracy", {"SET_PED_ACCURACY"}, 100, 0, 100, 10,
             [](Ctx& c, Feature& f) { A::SET_PED_ACCURACY(c.ped, f.i); });
         Float(C::Player, "player.sweat", "Sweat", {"SET_PED_SWEAT"}, 0.0f, 0.0f, 100.0f, 10.0f,
@@ -1468,14 +1475,14 @@ private:
         // The ability meter (types 0 and 1 are the only ones scripts use). Names read from the code, not yet
         // confirmed in game: experimental through their confidence.
         Action(C::Player, "player.abilitycharge", "Charge special ability", {"VI_CHARGE_SPECIAL_ABILITY"}, [](Ctx& c, Feature&) {
-            A::VI_CHARGE_SPECIAL_ABILITY(c.ped, 0, 1.0f, false, false);  // the form scripts use
-            A::VI_CHARGE_SPECIAL_ABILITY(c.ped, 1, 1.0f, false, false);
+            A::VI_CHARGE_SPECIAL_ABILITY(c.ped, 0, 1.0f, true, false);  // with the first flag false nothing changed; with it true 10 -> 20, the full meter (2026-12-06)
+            A::VI_CHARGE_SPECIAL_ABILITY(c.ped, 1, 1.0f, true, false);
         });
         // The amount getter is not a 0..1 fraction (read 10.0 in game), so this charges on every interval.
         Toggle(C::Player, "player.abilityfull", "Keep special ability charged", {"VI_CHARGE_SPECIAL_ABILITY"}, Hold::Interval,
                [](Ctx& c, Feature& f) {
                    if (!f.on) return;
-                   for (int t = 0; t < 2; ++t) A::VI_CHARGE_SPECIAL_ABILITY(c.ped, t, 1.0f, false, false);
+                   for (int t = 0; t < 2; ++t) A::VI_CHARGE_SPECIAL_ABILITY(c.ped, t, 1.0f, true, false);
                });
         Action(C::Player, "player.abilityreset", "Reset special ability", {"VI_RESET_PLAYER_SPECIAL_ABILITY"},
                [](Ctx& c, Feature&) { A::VI_RESET_PLAYER_SPECIAL_ABILITY(c.ped, 0); });
@@ -1497,11 +1504,27 @@ private:
                [](Ctx& c, Feature& f) {
                    if (f.on) A::_REFILL_AMMO_IN_CURRENT_PED_WEAPON(c.ped);
                });
-        Action(C::Weapons, "weapon.fillclip", "Fill clip of best weapon",
-               {"GET_BEST_PED_WEAPON", "GET_MAX_AMMO_IN_CLIP", "SET_AMMO_IN_CLIP"}, [](Ctx& c, Feature&) {
-                   std::uint32_t w = A::GET_BEST_PED_WEAPON(c.ped, false, true);
-                   if (w) A::SET_AMMO_IN_CLIP(c.ped, w, A::GET_MAX_AMMO_IN_CLIP(c.ped, w));
-               }).blocked = "SET_AMMO_IN_CLIP takes an inventory item id in this game, not a weapon hash: it faulted (2026-12-06). Use Refill current weapon";
+        // SET_AMMO_IN_CLIP reads its second argument as a pointer to the weapon's 16-byte inventory id, not as a
+        // weapon hash (a hash there faulted, 2026-12-06). The id of the best handgun comes from the game.
+        Action(C::Weapons, "weapon.fillclip", "Fill clip of best handgun",
+               {"GET_BEST_PED_SHORTARM_GUID", "SET_AMMO_IN_CLIP", "_GET_AMMO_IN_CLIP_BY_INVENTORY_UID"}, [](Ctx& c, Feature&) {
+                   std::uint64_t id[2] = {0, 0};
+                   A::GET_BEST_PED_SHORTARM_GUID(c.ped, shvi_p2u(id), true, true);
+                   if (!id[0] && !id[1]) { Log("trainer: no handgun in the inventory"); return; }
+                   std::uint64_t before = 0, after = 0;
+                   A::_GET_AMMO_IN_CLIP_BY_INVENTORY_UID(c.ped, shvi_p2u(&before), shvi_p2u(id));
+                   const shvi_api* a = shvi::api();
+                   a->native_init(shvi::sdk::EngineHash("SET_AMMO_IN_CLIP"));
+                   a->native_push64(c.ped.lo); a->native_push64(c.ped.hi);
+                   a->native_push64(shvi_p2u(id));
+                   a->native_push64(static_cast<std::uint64_t>(kFillClipRounds));
+                   a->native_call();
+                   A::_GET_AMMO_IN_CLIP_BY_INVENTORY_UID(c.ped, shvi_p2u(&after), shvi_p2u(id));
+                   char b[96];
+                   std::snprintf(b, sizeof(b), "trainer: clip %d -> %d", static_cast<int>(before), static_cast<int>(after));
+                   Log(b);
+               })
+            .checked = "2026-12-06: after one shot the clip read 9, then 10 (the engine keeps what the clip holds)";
         Choice(C::Weapons, "weapon.collection", "Give weapon collection", {"_GIVE_WEAPON_COLLECTION_TO_PED"}, kWeaponCollections,
                [](Ctx& c, Feature& f) {
                    // scripts call it as (ped, collection, 0x066532DD "LoadOut")
@@ -1586,7 +1609,7 @@ private:
                });
         Toggle(C::Vehicle, "veh.engine", "Engine running", {"SET_VEHICLE_ENGINE_ON"}, Hold::None, [](Ctx& c, Feature& f) {
             if (c.inVehicle) A::SET_VEHICLE_ENGINE_ON(c.veh, f.on, true, false);
-        });
+        }).checked = "2026-12-06: switched off, the car started moving 1 s later under full throttle (the driver starts it again)";
         Float(C::Vehicle, "veh.boostspeed", "Boost speed (m/s)", {}, 40.0f, 5.0f, 150.0f, 5.0f, [](Ctx&, Feature&) {});
         Action(C::Vehicle, "veh.boost", "Boost", {"SET_VEHICLE_FORWARD_SPEED"}, [this](Ctx& c, Feature&) {
             Feature* s = Find("veh.boostspeed");
@@ -1684,7 +1707,8 @@ private:
         Float(C::Vehicle, "veh.steerbias", "Steering bias", {"SET_VEHICLE_STEER_BIAS"}, 0.0f, -1.0f, 1.0f, 0.1f,
               [](Ctx& c, Feature& f) {
                   if (c.inVehicle) A::SET_VEHICLE_STEER_BIAS(c.veh, f.f);
-              });
+              })
+            .checked = "2026-12-06: sent every frame (StepFrameHolds) the car turned by itself, 0.7 rad in 4 s at 1; sent once it did nothing";
         Action(C::Vehicle, "veh.own", "Mark as owned, not stolen", {"SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER", "SET_VEHICLE_IS_STOLEN"},
                [](Ctx& c, Feature&) {
                    if (!c.inVehicle) return;
@@ -1836,8 +1860,10 @@ private:
                    Vec3 w = A::_GET_WAYPOINT_COORDS();
                    Vec3 me = A::GET_ENTITY_COORDS(c.Target(), true);
                    MoveTo(c, V(w.x, w.y, w.z != 0.0f ? w.z : me.z));
-               });
-        Action(C::Teleport, "tp.clearwaypoint", "Remove map waypoint", {"SET_WAYPOINT_OFF"}, [](Ctx&, Feature&) { A::SET_WAYPOINT_OFF(); });
+               })
+            .checked = "2026-12-06: with a waypoint set on the map the car moved 349 m to it and stood on the ground";
+        Action(C::Teleport, "tp.clearwaypoint", "Remove map waypoint", {"SET_WAYPOINT_OFF"}, [](Ctx&, Feature&) { A::SET_WAYPOINT_OFF(); })
+            .checked = "2026-12-06: IS_WAYPOINT_ACTIVE 1 -> 0";
         Float(C::Teleport, "tp.step", "Step (m)", {}, 5.0f, 1.0f, 500.0f, 1.0f, [](Ctx&, Feature&) {});
         Action(C::Teleport, "tp.forward", "Step forward", {"GET_ENTITY_FORWARD_VECTOR", "GET_ENTITY_COORDS", "SET_ENTITY_COORDS"},
                [this](Ctx& c, Feature&) {
@@ -1881,16 +1907,54 @@ private:
         Action(C::Teleport, "tp.streamedstop", "Cancel engine teleport", {"STOP_PLAYER_TELEPORT"}, [](Ctx&, Feature&) { A::STOP_PLAYER_TELEPORT(); });
         Float(C::Teleport, "tp.heading", "Heading (degrees)", {"SET_ENTITY_HEADING"}, 0.0f, 0.0f, 359.0f, 15.0f,
               [](Ctx& c, Feature& f) { A::SET_ENTITY_HEADING(c.Target(), f.f * kDegToRad); });  // radians on both sides: the getter is atan2 folded into [0, 2pi) (0x142084FA0), the setter wraps with pi and 2pi (0x143C27550)
-        Toggle(C::Teleport, "tp.noclip", "No-clip (walk direction, frozen)", {"FREEZE_ENTITY_POSITION", "SET_ENTITY_COORDS", "GET_ENTITY_COORDS", "GET_GAMEPLAY_CAM_ROT"},
+        // SET_ENTITY_COORDS puts the entity's base at the point, and GET_ENTITY_COORDS gives its centre (about
+        // 1 m higher for a ped). Setting what was read every frame lifted a frozen ped 1 m per frame, and after
+        // 13 such frames the call never came back: the game stopped 30 s later (2026-12-06). It also hung without
+        // the lift, after 3 s of moving a frozen ped. So the entity is not frozen: gravity and collision off hold
+        // it in the air (a ped stayed at 6.89 m for 5 s). The wanted point is kept here, the entity is moved only
+        // while there is input, and the height the call adds is measured from the frame after it.
+        Toggle(C::Teleport, "tp.noclip", "No-clip (W/S or left stick, along the camera)",
+               {"SET_PED_GRAVITY", "SET_VEHICLE_GRAVITY", "SET_ENTITY_COLLISION", "SET_ENTITY_COORDS", "GET_ENTITY_COORDS", "GET_GAMEPLAY_CAM_ROT",
+                "GET_CONTROL_NORMAL"},
                Hold::Frame, [this](Ctx& c, Feature& f) {
+                   constexpr std::uint32_t kMoveUD = 0xFDA83190u;  // INPUT_MOVE_UD
+                   auto hold = [](const Ref& e, bool vehicle, bool on) {
+                       if (vehicle) A::SET_VEHICLE_GRAVITY(e, !on);
+                       else A::SET_PED_GRAVITY(e, !on);
+                       A::SET_ENTITY_COLLISION(e, !on, !on, false);
+                   };
                    Ref t = c.Target();
-                   A::FREEZE_ENTITY_POSITION(t, f.on);
-                   if (!f.on) return;
+                   if (!f.on || (noclip_.on && !Same(t, noclip_.entity))) {  // switched off, or got in or out of a vehicle
+                       if (noclip_.on) hold(noclip_.entity, noclip_.vehicle, false);
+                       noclip_ = Noclip{};
+                       if (!f.on) return;
+                   }
+                   Vec3 at = A::GET_ENTITY_COORDS(t, true);
+                   if (!noclip_.on) {
+                       noclip_.on = true;
+                       noclip_.entity = t;
+                       noclip_.vehicle = c.inVehicle;
+                       noclip_.want = at;
+                       hold(t, c.inVehicle, true);
+                   }
+                   if (noclip_.moved) {
+                       noclip_.moved = false;
+                       const float dx = at.x - noclip_.want.x, dy = at.y - noclip_.want.y, dz = at.z - noclip_.want.z;
+                       if (dx * dx + dy * dy < 0.25f && std::fabs(dz) < 2.0f)
+                           noclip_.lift += dz;  // held in place, so the difference is what the last move added
+                       else
+                           noclip_.want = at;  // the core left the move out (an update job was pending): go on from here
+                   }
+                   const float input = noclipInput_ - A::GET_CONTROL_NORMAL(0, kMoveUD);
+                   const float step = Find("tp.step")->f * std::min(c.dt, 0.1f) * input;
+                   if (std::fabs(step) < 1e-4f) return;
                    // glide along the camera direction at `tp.step` metres per second
                    Vec3 rot = A::GET_GAMEPLAY_CAM_ROT(2);
                    float yaw = rot.z * 0.0174532925f, pitch = rot.x * 0.0174532925f;
                    Vec3 dir = V(-std::sin(yaw) * std::cos(pitch), std::cos(yaw) * std::cos(pitch), std::sin(pitch));
-                   MoveTo(c, Add(A::GET_ENTITY_COORDS(t, true), Mul(dir, Find("tp.step")->f * c.dt * noclipInput_)));
+                   noclip_.want = Add(noclip_.want, Mul(dir, step));
+                   MoveTo(c, V(noclip_.want.x, noclip_.want.y, noclip_.want.z - noclip_.lift));
+                   noclip_.moved = true;
                })
             .guess = true;  // camera rotation order 2 and the Euler convention are GTA V's
 
@@ -2030,7 +2094,12 @@ private:
                });
         ChoiceList(C::World, "world.gravity", "Gravity level", {"SET_GRAVITY_LEVEL"}, {"Normal", "Low", "Very low", "None"},
                    [](Ctx&, Feature& f) { A::SET_GRAVITY_LEVEL(f.i); });
-        Toggle(C::World, "world.pause", "Pause game", {"SET_GAME_PAUSED"}, Hold::None, [](Ctx&, Feature& f) { A::SET_GAME_PAUSED(f.on); });
+        // SET_GAME_PAUSED stops the scripts this runs on, so nothing could switch it off again (2026-12-06).
+        // Game speed 0 stops the world and leaves the scripts running.
+        Toggle(C::World, "world.pause", "Pause game (freeze the world)", {"SET_TIME_SCALE"}, Hold::Frame, [this](Ctx&, Feature& f) {
+            Feature* hold = Find("time.holdscale");
+            A::SET_TIME_SCALE(f.on ? 0.0f : hold && hold->on ? Find("time.scale")->f : 1.0f);
+        }).checked = "2026-12-06: GET_GAME_TIMER moved 19 ms in 3 s at speed 0 and the trainer still answered";
 
         Action(C::World, "world.stopfires", "Put out fires nearby", {"STOP_FIRE_IN_RANGE", "GET_ENTITY_COORDS"}, [this](Ctx& c, Feature&) {
             A::STOP_FIRE_IN_RANGE(A::GET_ENTITY_COORDS(c.ped, true), Find("world.radius")->f);
@@ -2274,23 +2343,46 @@ private:
         static constexpr struct { const char* id; const char* why; } kTestedNoEffect[] = {
             {"world.gravity", "the game stores the level and nothing reads it (one write, no reader in the code): falls were the same at every level"},
             {"veh.alarm", "no alarm: the native found under this name only sets a generic flag of the vehicle, and IS_VEHICLE_ALARM_ACTIVATED stayed 0"},
-            {"world.pause", "it stops the game scripts the trainer runs on, so nothing can switch it off again (the game stayed paused)"},
-            {"player.jump", "no effect: the engine ignores a scripted jump task on the ped the player controls"},
-            {"player.launch", "no real effect on foot: velocity and forces on the player's ped are overridden (a 0.8 m hop at most). Use Teleport > up"},
+            {"player.jump", "the game has no free jump here: no pad button lifted the player off the ground either, and a jump task or a simulated jump press did nothing"},
             {"player.maxhealth", "the player's maximum stays at 200 whatever is asked (150 and 300 tried). It did raise an intro ped from 130 to 200 on 2026-11-25, so 200 looks like the engine's cap"},
-            {"player.abilitycharge", "no effect: the ability amount stayed at 10 after the charge call"},
-            {"player.abilityfull", "no effect: the ability amount stayed at 10 after the charge call"},
             {"player.abilityoff", "no effect: IS_SPECIAL_ABILITY_ENABLED stayed 1"},
         };
         for (const auto& t : kTestedNoEffect)
             if (Feature* f = Find(t.id); f && !f->blocked) f->blocked = t.why;
         // Same pass: these ran without fault but the read-back showed no change. Experimental until one does.
-        for (const char* id : {"weapon.setammo", "weapon.refill", "veh.burnout"})
+        for (const char* id : {"weapon.setammo", "weapon.refill", "veh.burnout", "veh.power"})
             if (Feature* f = Find(id); f && !f->checked) f->guess = true;
     }
 
     // Adds the model of every vehicle within 150 m that is not listed yet, to the menu list and to
     // shvi\trainer_models.txt when SetModelFile was called: "name  0xKEY" when the key has a known name.
+    // Values the engine takes for one frame only: set once they did nothing (2026-12-06), so they are sent
+    // every frame while they differ from their neutral value.
+    static constexpr int kFillClipRounds = 999;  // the engine keeps what the clip holds
+    struct Noclip { bool on = false; bool moved = false; bool vehicle = false; Ref entity{}; Vec3 want{}; float lift = 0.0f; };
+    Noclip noclip_;
+    float launchSpeed_ = 0.0f;
+    float launchZ_ = 0.0f;
+    decltype(Ctx::nowMs) launchLastMs_ = 0;
+    void StepFrameHolds() {
+        const Ctx& c = ctx_;
+        // On foot the engine holds the player's ped to the ground: a velocity or a force gives a 1.4 m hop at
+        // most (2026-12-06). The rise is done by moving the ped; the fall after it is the game's own.
+        if (launchSpeed_ > 0.0f) {
+            // SET_ENTITY_COORDS takes the ped's feet and GET_ENTITY_COORDS gives its centre, about 1 m higher:
+            // adding a step to what was read lifted the ped 1 m more every frame (24 m, a fatal fall). The
+            // height is kept here instead and only x and y are read.
+            const float dt = std::clamp(static_cast<float>(c.nowMs - launchLastMs_) / 1000.0f, 0.0f, 0.1f);
+            launchLastMs_ = c.nowMs;
+            launchZ_ += launchSpeed_ * dt;
+            Vec3 p = A::GET_ENTITY_COORDS(c.ped, true);
+            MoveTo(c, V(p.x, p.y, launchZ_));
+            launchSpeed_ -= 9.8f * dt;
+        }
+        if (!c.inVehicle) return;
+        if (Feature* f = Find("veh.steerbias"); f && f->available && f->f != 0.0f) A::SET_VEHICLE_STEER_BIAS(c.veh, f->f);
+    }
+
     void CollectVehicleModels(const Ctx& c) {
         Feature* m = Find("spawn.model");
         if (models_.empty()) m->options.clear();

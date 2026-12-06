@@ -155,6 +155,10 @@ void CallNative(trainer::Trainer& t, const std::string& line) {
         else if (s == "nveh") pushRef(t.NearestEntity(SHVI_ENTITY_VEHICLE));
         else if (s == "nped") pushRef(t.NearestEntity(SHVI_ENTITY_PED));
         else if (s == "last") pushRef(t.LastSpawned());
+        else if (s == "&buf") {  // a 32-byte scratch buffer that stays between calls, for out and in-out arguments
+            static std::uint64_t buf[4];
+            cells.push_back(shvi_p2u(buf));
+        }
         else if (s == "&last" || s == "&nveh" || s == "&nped") {  // the address of a reference, as the DELETE_* natives take it
             static trainer::Ref held;
             held = s == "&last" ? t.LastSpawned() : t.NearestEntity(s == "&nveh" ? SHVI_ENTITY_VEHICLE : SHVI_ENTITY_PED);

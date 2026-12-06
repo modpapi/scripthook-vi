@@ -1005,6 +1005,113 @@ bool InstallCallHook(std::uintptr_t fn) {
     return MH_EnableHook(target) == MH_OK;
 }
 
+// --- the ped update job wait (live finding 2026-12-06) ---
+// A native that moves an entity (SET_ENTITY_COORDS and the calls under it) first waits for the entity's
+// update jobs: 0x14542C600 reads the job's state byte and, when it is not 0, sleeps on an event with no
+// time limit. On a plugin tick that wait sometimes never ends: the job is queued behind the script update
+// the tick itself runs in, the thread stays in WaitForSingleObject and the game's watchdog stops the game
+// 30 s later (no-clip within seconds, about one plain teleport in fifty). Captured stack, innermost first:
+// 0x140056A0D, 0x14542C600, 0x14095F276, 0x141A14471, 0x14183C013 ... SET_ENTITY_COORDS.
+// On a plugin tick the wait is therefore bounded: poll the state for a short time, and when the job is
+// still pending leave the native with an exception the invoker catches (going on without the wait crashed).
+std::uint64_t NowUs();  // below, with the tick state
+using JobWaitFn = char (*)(std::int64_t, std::int64_t, std::uint8_t);
+JobWaitFn g_jobWaitOriginal = nullptr;
+std::atomic<std::uint32_t> g_jobWaitPolled{0}, g_jobWaitSkipped{0};
+constexpr std::uint64_t kJobWaitLimitUs = 20000;
+
+// 0 the job is idle or finished within the limit, 1 still pending, 2 unreadable.
+int SehPollJob(std::int64_t job, std::uint8_t which) {
+    __try {
+        const auto* state = reinterpret_cast<const volatile std::uint8_t*>(job + (which ^ 1u) + 197);
+        if (*state == 0) return 0;
+        const std::uint64_t until = NowUs() + kJobWaitLimitUs;
+        do {
+            SwitchToThread();
+            if (*state == 0) return 0;
+        } while (NowUs() < until);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 2; }
+}
+
+char JobWaitDetour(std::int64_t manager, std::int64_t job, std::uint8_t which) {
+    if (!t_tickThread) return g_jobWaitOriginal(manager, job, which);  // the game's own callers
+    const int pending = SehPollJob(job, which);
+    if (pending != 1) return g_jobWaitOriginal(manager, job, which);
+    const std::uint32_t n = g_jobWaitSkipped.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n == 1 || n % 500 == 0)
+        SHVI_LOG("gta6: an entity update job was still pending after %llu ms on a plugin tick; gave up the native instead of "
+                 "waiting for ever (%u time(s))", static_cast<unsigned long long>(kJobWaitLimitUs / 1000), n);
+    // Leave the native here: nothing below has changed the entity yet, the invoker catches this and reports
+    // the call as failed, and the plugin tries again on a later frame.
+    RaiseException(0xE0534856u, 0, 0, nullptr);
+    return 0;
+}
+
+// The same question before the native runs, so the call can be left out with nothing started: the entity's
+// update jobs for the current phase (0x14095F180 walks the same five slots) and their state bytes.
+// 1 a job is pending, 0 none, -1 unreadable.
+int SehEntityJobsPending(std::uintptr_t base, const void* entity) {
+    __try {
+        const auto e = reinterpret_cast<std::uintptr_t>(entity);
+        const std::uint32_t id = *reinterpret_cast<const std::uint32_t*>(e + 156);
+        const auto set = reinterpret_cast<std::uintptr_t (*)(std::uint32_t)>(base + 0x4D9FA40)(id);
+        if (!set) return 0;
+        const std::uint8_t phase = *reinterpret_cast<const volatile std::uint8_t*>(base + 0x9E40E88);
+        for (int k = 25; k <= 29; ++k) {
+            const std::uint8_t slot = *reinterpret_cast<const std::uint8_t*>(set + 6u * phase + k);
+            if (slot == 30) continue;
+            const auto job = *reinterpret_cast<const std::uintptr_t*>(set + 8u * slot + 160);
+            if (job && *reinterpret_cast<const volatile std::uint8_t*>(job + 56 + 198) != 0) return 1;
+        }
+        return 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+// SET_ENTITY_COORDS behind that question. While a job of the entity is pending the call is left out (the
+// position stays as it was); callers that repeat the move every frame simply get it a few frames later.
+using EntityResolveFn2 = void* (*)(const std::uint64_t* ref);
+struct MoveGuard {
+    std::uintptr_t base = 0;
+    EntityResolveFn2 resolve = nullptr;
+    NativeTarget real;
+    std::atomic<std::uint32_t> left{0};
+};
+MoveGuard g_moveGuard;
+
+bool SehMoveGuardBusy(rage::NativeCallContext* ctx) {
+    __try {
+        const auto* ref = reinterpret_cast<const std::uint64_t*>(ctx->args);
+        if (!ref || ref[0] == 0) return false;
+        const void* entity = g_moveGuard.resolve(ref);
+        return entity && SehEntityJobsPending(g_moveGuard.base, entity) == 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool MoveGuardLeaveOut(rage::NativeCallContext* ctx) {
+    if (!t_tickThread || !SehMoveGuardBusy(ctx)) return false;
+    const std::uint32_t n = g_moveGuard.left.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n == 1 || n % 200 == 0)
+        SHVI_LOG("gta6: SET_ENTITY_COORDS left out while an update job of the entity is pending (%u time(s))", n);
+    return true;
+}
+void MoveGuardHandler(rage::NativeCallContext* ctx) {
+    if (!MoveGuardLeaveOut(ctx)) g_moveGuard.real.handler(ctx);
+}
+void MoveGuardThunk(void* fn, rage::NativeCallContext* ctx) {
+    if (!MoveGuardLeaveOut(ctx)) g_moveGuard.real.thunk(fn, ctx);
+}
+
+bool InstallJobWaitHook(std::uintptr_t fn) {
+    if (!fn || g_jobWaitOriginal) return false;
+    MH_STATUS st = MH_Initialize();
+    if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED) return false;
+    void* original = nullptr;
+    auto target = reinterpret_cast<void*>(fn);
+    if (MH_CreateHook(target, reinterpret_cast<void*>(&JobWaitDetour), &original) != MH_OK) return false;
+    g_jobWaitOriginal = reinterpret_cast<JobWaitFn>(original);
+    return MH_EnableHook(target) == MH_OK;
+}
+
 // --- tick: after the outermost script_call (live finding 2026-11-24) ---
 // script_mgr_update (0x1429DFAF0) turned out to be a skeleton *init* function (it switches on
 // the init mode: 1 core, 8 session), so it never runs per frame. Scripts do run through
@@ -1357,7 +1464,16 @@ public:
         return ResolveResult::Ok;
     }
 
-    NativeTarget FindTarget(std::uint64_t hash) override { return engine_.Find(hash); }
+    NativeTarget FindTarget(std::uint64_t hash) override {
+        NativeTarget t = engine_.Find(hash);
+        if (t.Valid() && g_jobWaitOriginal && entityResolve_ && hash == EngineHash("SET_ENTITY_COORDS")) {
+            g_moveGuard.base = g_ownerCheckBase;
+            g_moveGuard.resolve = entityResolve_;
+            g_moveGuard.real = t;
+            return t.handler ? NativeTarget(&MoveGuardHandler) : NativeTarget(&MoveGuardThunk, t.fn);
+        }
+        return t;
+    }
     Invoker::FaultRecovery NativeFaultRecovery() const override {
         return g_nativeLock.Valid() ? Invoker::FaultRecovery{&MarkNativeLock, &RestoreNativeLock} : Invoker::FaultRecovery{};
     }
@@ -1822,6 +1938,8 @@ private:
         if (build_ == 1794606036u) {
             g_heaps.imageBase = exe.image.begin;
             g_ownerCheckBase = exe.image.begin;
+            SHVI_LOG("gta6: entity update job wait bounded on plugin ticks: %s",
+                     InstallJobWaitHook(exe.image.begin + 0x542C600) ? "yes" : "NO (hook failed)");
             // Default heap 2: the pooled types the async creators allocate have regions in heaps 1 and 2, and
             // heap 1 crashed the game in run 17; ped and object creation completed under heap 2 (2026-11-26).
             std::string m = ReadSmallFile(host.exeDir + L"\\shvi\\script_heap.txt");
