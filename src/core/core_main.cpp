@@ -19,7 +19,7 @@
 #include "log.h"
 #include "online_guard.h"
 #include "overlay_d3d12.h"
-#include "overlay_drawlist.h"
+#include "engine/draw.h"
 #include "shvi/shvi.h"
 
 #include <windows.h>
@@ -128,7 +128,7 @@ void LogOverlayStatusIfChanged() {
 
 // The guard latched: drop the menu and stop all overlay GPU work (the core is inert from here on).
 void OverlayOffForLatch() {
-    overlay::FinishTickDrawList(false);
+    draw::FinishTick(false);
     overlay::SetEnabled(false);
 }
 
@@ -154,7 +154,7 @@ void OnTick() {  // game script thread, once per frame
     if (g->ready.Changed())
         SHVI_LOG("game-ready gate %s", open ? "open: plugins run" : "closed: plugins paused");
     if (!open) {
-        if (g->ready.Changed()) overlay::FinishTickDrawList(false);  // gate just closed: drop the last frame
+        if (g->ready.Changed()) draw::FinishTick(false);  // gate just closed: drop the last frame
         return;
     }
     t_inTickCallback = true;
@@ -166,7 +166,7 @@ void OnTick() {  // game script thread, once per frame
     }
     g->scheduler.Tick();
     if (g->guard.Latched()) OverlayOffForLatch();
-    else overlay::FinishTickDrawList(true);
+    else draw::FinishTick(true);
 }
 
 // ------------------------------------------------------------------ C ABI
@@ -518,7 +518,7 @@ int Start(HostInfo hostIn, bool hosted) {
     // shvi\overlay.off: no DXGI hooks at all (to tell the overlay's effects apart from the host's).
     if (GetFileAttributesW((host.exeDir + L"\\shvi\\overlay.off").c_str()) != INVALID_FILE_ATTRIBUTES) {
         SHVI_LOG("overlay: off (shvi\\overlay.off)");
-    } else if (overlay::Install(&overlay::GlobalDrawList())) {
+    } else if (overlay::Install(&draw::List())) {
         bool pattern = GetFileAttributesW((host.exeDir + L"\\shvi\\overlay_test.on").c_str()) != INVALID_FILE_ATTRIBUTES;
         overlay::SetTestPattern(pattern);
         SHVI_LOG("overlay: installed%s", pattern ? "; test pattern on (shvi\\overlay_test.on)" : "");

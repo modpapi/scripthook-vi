@@ -8,7 +8,7 @@
 //   shvi_overlay_warp fp16    R16G16B16A16_FLOAT swap chain (scRGB composite)
 //   shvi_overlay_warp fault   a second present callback faults; it is dropped, drawing goes on
 #include "core/overlay_d3d12.h"
-#include "core/overlay_drawlist.h"
+#include "engine/draw.h"
 #include "shvi/shvi.h"
 
 #include <d3d12.h>
@@ -220,7 +220,7 @@ int SecondSwapChain(IDXGISwapChain3** out) {
 }
 
 // The tick's part: re-publish the menu rect, as core_main's OnTick does every tick.
-ov::DrawList* g_list = nullptr;
+shvi::draw::DrawList* g_list = nullptr;
 bool g_ticking = true;
 void Tick() {
     if (!g_ticking || !g_list) return;
@@ -328,7 +328,7 @@ int ExtraMode(const std::string& mode) {
 }
 
 int Run(const std::string& mode) {
-    ov::DrawList list;
+    shvi::draw::DrawList list;
     const bool late = mode == "late";
     if (mode == "fp16") g.format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 

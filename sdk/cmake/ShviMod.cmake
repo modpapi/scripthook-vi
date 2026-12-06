@@ -40,11 +40,20 @@ option(SHVI_BUILD_SIM "Build shvi_sim and a <mod>_sim test for every mod (win64,
 
 set(SHVI_ENGINE_SOURCES
   ${SHVI_ROOT}/src/engine/host.cpp
-  ${SHVI_ROOT}/src/engine/scheduler.cpp)
+  ${SHVI_ROOT}/src/engine/scheduler.cpp
+  ${SHVI_ROOT}/src/engine/draw.cpp)
 set(SHVI_PS5_RUNTIME_SOURCES
   ${SHVI_ROOT}/platforms/ps5/runtime/runtime.cpp
   ${SHVI_ROOT}/platforms/ps5/runtime/runtime_main.cpp
-  ${SHVI_ROOT}/platforms/ps5/runtime/pad_map.c)
+  ${SHVI_ROOT}/platforms/ps5/runtime/draw.cpp
+  ${SHVI_ROOT}/platforms/ps5/runtime/draw_scaleform.cpp
+  ${SHVI_ROOT}/platforms/ps5/runtime/gpu_overlay.cpp
+  ${SHVI_ROOT}/platforms/ps5/runtime/hooks.cpp
+  ${SHVI_ROOT}/platforms/ps5/runtime/native_call.c
+  ${SHVI_ROOT}/platforms/ps5/runtime/natives_ps5.cpp
+  ${SHVI_ROOT}/platforms/ps5/runtime/script_ps5.cpp
+  ${SHVI_ROOT}/platforms/ps5/runtime/pad_map.c
+  ${SHVI_ROOT}/platforms/ps5/runtime/flip.c)
 
 # Common compile settings for anything the SDK builds.
 function(_shvi_target_defaults tgt)
@@ -101,6 +110,17 @@ function(shvi_add_mod name)
     add_executable(${name} ${M_SOURCES} ${SHVI_ENGINE_SOURCES} ${SHVI_PS5_RUNTIME_SOURCES})
     set_target_properties(${name} PROPERTIES SUFFIX ".elf")
     target_include_directories(${name} PRIVATE ${SHVI_ROOT}/platforms/ps5/runtime)
+    # Export the runtime entry points (shvi_ps5_runtime_start/frame/pad/draw, and the hook thunks) into
+    # .dynsym so the loader can resolve them by name with shvi_elf_find_export. Without this the linker
+    # keeps them out of the executable's dynamic symbol table and the mapper cannot find the entry point
+    # (proven on hardware: the image mapped but "no shvi_ps5_runtime_start export").
+    # Only the shvi_ps5_* symbols: --export-dynamic exported everything (~24,500 symbols, 4 MB of
+    # .dynsym/.dynstr), and GTA VI's mmap refused the resulting 7 MB image (proven on hardware).
+    target_link_options(${name} PRIVATE -Wl,--dynamic-list=${SHVI_ROOT}/platforms/ps5/runtime/exports.list)
+    set_property(TARGET ${name} APPEND PROPERTY LINK_DEPENDS ${SHVI_ROOT}/platforms/ps5/runtime/exports.list)
+    # The image is mapped into the game's few free MiB: optimise for size and drop unreferenced code/data.
+    target_compile_options(${name} PRIVATE -Os -ffunction-sections -fdata-sections)
+    target_link_options(${name} PRIVATE -Wl,--gc-sections)
     set(_dest ps5/shvi/mods)
   else()
     if(SHVI_PLATFORM STREQUAL "win64")
@@ -159,7 +179,11 @@ function(shvi_add_ps5_loader)
     return()
   endif()
   set(P ${SHVI_ROOT}/platforms/ps5/payload)
-  add_executable(shvi_loader ${P}/main.c ${P}/proc.c ${P}/proc_select.c ${P}/inject.c)
+  add_executable(shvi_loader ${P}/main.c ${P}/proc.c ${P}/proc_select.c ${P}/inject.c ${P}/detour.c
+                 ${P}/elfmap.c ${P}/dynsym.c ${P}/imgmap.c ${P}/profile.c ${P}/hooks.c ${P}/notify.c
+                 ${P}/target.c ${P}/scan.c ${P}/resolve.c ${P}/targets_ps5.c
+                 # the native handler-id check and sweep (resolve.c), shared with the runtime
+                 ${SHVI_ROOT}/platforms/ps5/runtime/native_call.c)
   set_target_properties(shvi_loader PROPERTIES SUFFIX ".elf" C_STANDARD 11)
   target_compile_options(shvi_loader PRIVATE -Wall -Wextra -O2)
   install(TARGETS shvi_loader RUNTIME DESTINATION ps5)

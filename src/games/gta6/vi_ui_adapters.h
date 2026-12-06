@@ -4,9 +4,9 @@
 //   UI_DISABLE_MENU_CONTROLS  -> PAD.DISABLE_CONTROL_ACTION(0, control, false)
 //                               for each control the menu keys overlap.
 //                               Handler 0x144BC94F0, behaviour-checked (crossmap).
-//   UI_DRAW_RECT, UI_DRAW_TEXT -> the core's overlay draw list (T7.1,
-//                               core/overlay_drawlist.h), drawn on the present
-//                               thread by core/overlay_d3d12. This build has no
+//   UI_DRAW_RECT, UI_DRAW_TEXT -> draw::Rect / draw::Text, the shared draw list
+//                               (engine/draw.h), drawn on the present thread by
+//                               core/overlay_d3d12. This build has no
 //                               script draw natives: none of the 6,798 natives
 //                               the shipped scripts call draws a rect or text,
 //                               and none of the 31 uncalled handlers has that
@@ -21,11 +21,9 @@
 #pragma once
 #include "core/joaat.h"
 #include "core/native_context.h"
-#include "core/overlay_drawlist.h"
 
 #include <array>
 #include <cstdint>
-#include <string_view>
 
 namespace shvi::gta6 {
 
@@ -48,19 +46,6 @@ inline void DisableControls(rage::ViNativeHandler disableControlAction, std::uin
         rage::ViNativeContext ctx{args, ret, 3, 0};
         disableControlAction(&ctx);
     }
-}
-
-// UI_DRAW_RECT(x, y, w, h, rgba) -> overlay draw list (back frame).
-inline void UiDrawRect(float x, float y, float w, float h, std::uint32_t rgba) {
-    overlay::GlobalDrawList().AddRect(x, y, w, h, rgba);
-}
-
-// UI_DRAW_TEXT(utf8, x, y, scale, font, rgba, align). Null text is ignored.
-inline void UiDrawText(const char* utf8, float x, float y, float scale, std::int32_t font, std::uint32_t rgba,
-                       std::int32_t align) {
-    if (!utf8) return;
-    int a = align < 0 ? 0 : align > 2 ? 2 : align;
-    overlay::GlobalDrawList().AddText(std::string_view(utf8), x, y, scale, rgba, a, font);
 }
 
 }  // namespace shvi::gta6

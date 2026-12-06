@@ -360,6 +360,9 @@ void TestAsyncFeaturesAreBlocked() {
     fx.t.SetModelList({"# comment", "0x1234ABCD", "adder"});
     CHECK(fx.t.Find("spawn.model")->options.size() == 2);
     CHECK(trainer::ParseHashEntry("adder") == 0xB779A091u);  // joaat("adder"), the public GTA V value
+    // "name  0xKEY": the name is only shown, the 64-bit key is used
+    CHECK(trainer::ParseHashEntry("sultan  0x17E47FD641C94862") == 0x17E47FD641C94862ull);
+    CHECK(trainer::ParseHashEntry("0x65A46D35B8A9CFAD") == 0x65A46D35B8A9CFADull);
 }
 
 void TestSpawnThroughScriptWrappers() {
@@ -406,6 +409,194 @@ void TestSpawnThroughScriptWrappers() {
     CHECK(Count("VI_CREATE_PED_ASYNC") == 0 && Count("VI_CREATE_OBJECT_ASYNC") == 0);  // never the natives directly
 }
 
+void VehicleExperimentEnv(const char* value) {
+#ifdef _WIN32
+    _putenv_s("SHVI_EXPERIMENTAL_VEHICLE", value);
+#else
+    if (*value) setenv("SHVI_EXPERIMENTAL_VEHICLE", value, 1);
+    else unsetenv("SHVI_EXPERIMENTAL_VEHICLE");
+#endif
+}
+void TestExperimentalVehicleUsesScriptAndPinOnly() {
+    const char* saved = std::getenv("SHVI_EXPERIMENTAL_VEHICLE");
+    const std::string previous = saved ? saved : "";
+    VehicleExperimentEnv("");
+    { Fixture off; CHECK(off.t.Find("spawn.vehicle")->blocked); CHECK(!off.t.Activate("spawn.vehicle")); }
+    VehicleExperimentEnv("1");
+    Fixture fx;
+    static int calls = 0, pins = 0;
+    static std::vector<std::uint64_t> args;
+    calls = pins = 0; args.clear();
+    fx.t.SetModelList({"0x123456789ABCDEF0"});
+    fx.t.SetScriptCall([] { return true; }, [](std::uint32_t prog, std::uint32_t off,
+                                             const std::uint64_t* a, std::uint32_t n,
+                                             std::uint64_t* ret, std::uint32_t retc) {
+        CHECK(prog == 0x48391B87u && off == 0xFFFFFF01u && retc == 1);
+        args.assign(a, a + n); ++calls; *ret = 0x1234; return SHVI_OK;
+    });
+    fx.t.SetPin([](std::uint64_t task, std::uint64_t* pin) {
+        CHECK(task == 0x1234); ++pins; *pin = 7; return SHVI_OK;
+    }, [](std::uint64_t) { return SHVI_OK; });
+    fx.t.Refresh();
+    CHECK(!fx.t.Find("spawn.vehicle")->blocked && fx.t.Find("spawn.vehicle")->experimental);
+    CHECK(!fx.t.Find("spawn.vehiclecopy")->blocked && fx.t.Find("spawn.vehiclecopy")->experimental);
+    CHECK(fx.t.Find("weapon.give")->blocked && fx.t.Find("weapon.giveall")->blocked);
+    fx.api.script_object_pin = nullptr;
+    fx.api.script_object_unpin = nullptr;
+    CHECK(fx.t.Activate("spawn.vehicle")); // No pin API: refuse before script call.
+    CHECK(calls == 0 && pins == 0);
+    fx.api.script_object_pin = [](std::uint64_t, std::uint64_t*) { return SHVI_OK; };
+    fx.api.script_object_unpin = [](std::uint64_t) { return SHVI_OK; };
+    CHECK(fx.t.Activate("spawn.vehicle"));
+    CHECK(calls == 1 && pins == 1 && args.size() == 13);
+    CHECK(args.size() == 13 && args[0] == 0x123456789ABCDEF0ull && args[12] == 0);
+    CHECK(Count("VI_CREATE_VEHICLE_ASYNC") == 0);
+    VehicleExperimentEnv("");
+    CHECK(fx.t.Activate("spawn.vehicle")); // Removing opt-in also prevents an already registered action.
+    CHECK(calls == 1);
+    VehicleExperimentEnv(previous.c_str());
+}
+
+void TestQuaternionNativeCells() {
+    Fixture fx;
+    const char* name = "_0xAE4D2A87E110B846";
+    g_results[H(name)] = {PackXY(0.25f, -0.5f), PackXY(0.75f, -1.0f)};
+
+    const auto result = shvi::nativedb::_UNNAMED::_0xAE4D2A87E110B846(
+        0.5f, {1.0f, 2.0f, 3.0f, -4.0f}, {-5.0f, 6.0f, 7.0f, 8.0f});
+    const Call* c = Last(name);
+    CHECK(c && c->args == (std::vector<std::uint64_t>{
+        F(0.5f), PackXY(1.0f, 2.0f), PackXY(3.0f, -4.0f),
+        PackXY(-5.0f, 6.0f), PackXY(7.0f, 8.0f)}));
+    CHECK(result.x == 0.25f && result.y == -0.5f && result.z == 0.75f && result.w == -1.0f);
+}
+
+void TestJasonVehicleRegistration() {
+    Fixture fx(true, false);
+    constexpr std::uint64_t service = 0x6000, jason = 0x072B3FF4;
+    std::uint32_t active = 0, tracked = 0x5678;
+    bool staleCache = false;
+    int lookups = 0, registrations = 0, finalizations = 0;
+    fx.t.SetScriptCall([] { return true; }, [&](std::uint32_t program, std::uint32_t offset,
+            const std::uint64_t* args, std::uint32_t argc, std::uint64_t* result, std::uint32_t retc) {
+        if (offset == 0x4C5B7) {
+            CHECK(program == 0x0E8E47D1 && argc == 4 && args[0] == service && args[1] == jason);
+            CHECK(args[2] && args[3] == 0 && retc == 1 && result);
+            *reinterpret_cast<std::uint64_t*>(args[2]) = 0x4000;
+            *result = 1;
+        } else if (offset == 0x6E0BD) {
+            ++lookups;
+            CHECK(program == 0x08D17348 && argc == 1 && args[0] == 0x4000);
+            CHECK(retc == 2 && result);
+            result[0] = active ? 0x80000000u : 0;
+            result[1] = active ? (staleCache ? 0xB000u : 0x8000u) : 0;
+        } else if (offset == 0x6F19F) {
+            CHECK(program == 0x08D17348 && argc == 4 && args[0] == 0x4000 && args[1] == 0x80000000);
+            CHECK(args[3] && retc == 1 && result);
+            *reinterpret_cast<std::uint64_t*>(args[3]) = args[2] + 0x400;
+            *result = 1;
+        } else if (offset == 0x2756B9) {
+            CHECK(program == 0x08D17348 && argc == 1 && retc == 1 && result);
+            *result = args[0] + 0x400;
+            g_results[H("VI_GET_JASON_VEHICLE_ITEM_SERIAL")] = {args[0] == 0x8400 ? active : 0};
+        } else if (offset == 0x612CD5) {
+            CHECK(program == 0x08D17348 && argc == 2 && args[0] == 0x4000 && args[1] && result);
+            *reinterpret_cast<std::uint64_t*>(args[1]) = 0x10000;
+            *result = active ? 1 : 0;
+        } else if (offset == 0x81050) {
+            CHECK(program == 0xB6CB0CEB && argc == 1 && args[0] == 0x10000 && retc == 1 && result);
+            *result = active ? 2 : 0;
+        } else if (offset == 0x810A2) {
+            CHECK(program == 0xB6CB0CEB && argc == 2 && args[0] == 0x10000 && args[1] < 2 && retc == 8);
+            result[0] = 0x80000000;
+            result[1] = args[1] == 0 ? 0xB000 : 0x8000;
+        } else if (offset == 0x2373F9) {
+            CHECK(program == 0x0E8E47D1 && argc == 2 && args[0] == service && args[1] == jason);
+            CHECK(retc == 1 && result);
+            *result = tracked;
+        } else if (offset == 0x3A1A82) {
+            ++finalizations;
+            CHECK(program == 0x0E8E47D1 && retc == 0 && !result);
+            CHECK((std::vector<std::uint64_t>(args, args + argc) == std::vector<std::uint64_t>{
+                       service, kVeh.lo, kVeh.hi, 1, 0x1234, 0x80000000, 0x8000, 0x5678, 1}));
+        } else {
+            CHECK(program == 0x0E8E47D1);
+            ++registrations;
+            CHECK(offset == 0x3B079C && retc == 0 && !result);
+            CHECK((std::vector<std::uint64_t>(args, args + argc) == std::vector<std::uint64_t>{
+                       service, kVeh.lo, kVeh.hi, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 0x8DDD3E99}));
+        }
+        return SHVI_OK;
+    });
+    fx.t.Refresh();
+    auto activate = [&] { CHECK(fx.t.Activate("veh.jasonpersonal")); };
+    activate();
+    CHECK(fx.t.Status().find("Enter the vehicle") != std::string::npos);
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    fx.Frame();
+    activate();
+    CHECK(fx.t.Status().find("as Jason") != std::string::npos);
+    g_results[H("VI_GET_PLAYER_CHARACTER_HASH")] = {jason};
+    g_results[H("DOES_ENTITY_EXIST")] = {1};
+    g_results[H("VI_GET_JASON_VEHICLE_SERVICE")] = {1};
+    activate();
+    fx.Frame();
+    CHECK(lookups == 0 && registrations == 0);
+    g_results[H("VI_GET_JASON_VEHICLE_SERVICE")] = {service};
+    fx.Frame();  // Two zero serials must never count as the same registered vehicle.
+    CHECK(lookups == 1 && registrations == 1);
+    CHECK(Last("DECOR_GET_INT")->args == (std::vector<std::uint64_t>{kVeh.lo, kVeh.hi, 0x45EEBD7D}));
+    activate();
+    g_results[H("DECOR_GET_INT")] = {0x1234};
+    fx.Frame(250);
+    CHECK(registrations == 1 && fx.t.Status().find("now this vehicle") == std::string::npos);
+    active = 0x1234;
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {};  // Stock registration may eject the player.
+    g_results[H("DOES_ENTITY_EXIST")] = {0};
+    fx.Frame(250);
+    CHECK(finalizations == 0 && fx.t.Status().find("now this vehicle") == std::string::npos);
+    tracked = active;  // The stock callback completed after the garage grant.
+    fx.Frame(250);
+    CHECK(fx.t.Status().find("now this vehicle") != std::string::npos);
+    CHECK(Last("VI_GET_JASON_VEHICLE_ITEM_SERIAL")->args[0] == 0x8800);
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    g_results[H("DOES_ENTITY_EXIST")] = {1};
+    fx.Frame();
+    activate();
+    CHECK(registrations == 1 && fx.t.Status().find("already") != std::string::npos);
+    // A garage item can already be equipped while the story still tracks the prior car.
+    tracked = 0x5678;
+    staleCache = true;
+    activate();
+    CHECK(registrations == 1 && finalizations == 1);
+    activate();
+    fx.Frame(1050);
+    CHECK(registrations == 1 && finalizations == 1 && fx.t.Status().find("now this vehicle") == std::string::npos);
+    tracked = active;
+    fx.Frame(250);
+    CHECK(fx.t.Status().find("now this vehicle") != std::string::npos);
+    g_results[H("VI_GET_JASON_VEHICLE_SERVICE")] = {1};
+    activate();
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi + 1};
+    fx.Frame();
+    CHECK(registrations == 1 && fx.t.Status().find("Stay in the selected vehicle") != std::string::npos);
+    activate();
+    fx.Frame(10000);
+    CHECK(fx.t.Status().find("unavailable") != std::string::npos);
+    g_results[H("GET_VEHICLE_PED_IS_USING")] = {kVeh.lo, kVeh.hi};
+    g_results[H("VI_GET_JASON_VEHICLE_SERVICE")] = {service};
+    active = 0x5678;
+    fx.Frame();
+    activate();
+    fx.Frame(10000);
+    CHECK(registrations == 2 && fx.t.Status().find("did not confirm") != std::string::npos);
+    activate();
+    active = 0x1234;
+    tracked = 0x89AB;  // A different story operation replaced the original official car.
+    fx.Frame(1250);
+    CHECK(registrations == 3 && finalizations == 1 && fx.t.Status().find("changed during") != std::string::npos);
+}
+
 void TestStatusLine() {
     Fixture fx;
     g_results[H("GET_ENTITY_COORDS")] = {PackXY(1.5f, 2.5f), F(3.5f)};
@@ -431,10 +622,13 @@ int main() {
     TestTimeAndWeather();
     TestWorldUsesNearbyEntitiesOnly();
     TestMenuBuilds();
+    TestQuaternionNativeCells();
     TestStatusLine();
+    TestJasonVehicleRegistration();
     TestSetWantedAndVitals();
     TestAsyncFeaturesAreBlocked();
     TestSpawnThroughScriptWrappers();
+    TestExperimentalVehicleUsesScriptAndPinOnly();
     std::printf("trainer tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -130,11 +130,14 @@ inline std::uint32_t HashName32(std::string_view s) {
 // "name" or "0xHEX" -> hash (a user list entry)
 inline std::uint64_t ParseHashEntry(const std::string& e) {
     if (e.size() > 2 && e[0] == '0' && (e[1] == 'x' || e[1] == 'X')) return std::strtoull(e.c_str() + 2, nullptr, 16);
+    // "name  0xKEY": a display name followed by the 64-bit key (names alone do not resolve in GTA VI)
+    std::size_t k = e.rfind(" 0x");
+    if (k != std::string::npos) return std::strtoull(e.c_str() + k + 3, nullptr, 16);
     return HashName32(e);
 }
 inline std::uint64_t PackXY(const Vec3& v) { return shvi_f2u(v.x) | (shvi_f2u(v.y) << 32); }
 
-// GTA VI model keys are 64 bits: the low half is the name's joaat, the high half a second hash (seen in game
+// GTA VI model keys are 64 bits and neither half is the name's joaat (model info +0x68 holds that) (seen in game
 // 2026-11-26: the player's model is 0x6B13B6B43F959856; IS_MODEL_A_PED is 1 for it and 0 for 0x3F959856). The
 // generated wrappers type models as a 32-bit Hash and drop the high half, so model natives go through these.
 using ModelKey = std::uint64_t;
@@ -258,7 +261,13 @@ public:
         return nullptr;
     }
     const Ctx& Context() const { return ctx_; }
-    const std::string& Status() const { return status_; }
+    bool HasNotice() const { return !notice_.empty() && ctx_.nowMs - noticeTime_ < 5000; }
+    const std::string& Status() const { return HasNotice() ? notice_ : status_; }
+    void Notify(const std::string& message) {
+        notice_ = message;
+        noticeTime_ = ctx_.nowMs;
+        Log("trainer: " + message);
+    }
 
     // Which features can run in this build. Call once the host has bound its native table, and again
     // whenever that may have changed (cheap: one lookup per needed native).
@@ -307,6 +316,7 @@ public:
             ctx_.veh = A::GET_VEHICLE_PED_IS_USING(ctx_.ped, false);
             ctx_.inVehicle = Valid(ctx_.veh);
         }
+        if (Valid(registrationVehicle_)) StepRegistration();
         if (!Valid(ctx_.ped)) return;
         for (auto& f : features_) {
             if (f.kind != Kind::Toggle || !f.on || !Usable(f)) continue;
@@ -376,9 +386,10 @@ public:
                                      "veh.handbrake", "veh.burnout", "veh.flip", "veh.launch", "veh.nogravity", "veh.seatbelt"}},
             {C::Vehicle, "Lights and doors", {"veh.lights", "veh.fullbeam", "veh.hazards", "veh.interiorlight", "veh.alarm", "veh.locks",
                                               "veh.opendoors", "veh.closedoors", "veh.breakdoors"}},
+            {C::Vehicle, "Personal vehicle", {"veh.jasonpersonal"}},
             {C::Spawn, "Story characters", {"spawn.character", "spawn.charspawn", "spawn.charlist", "spawn.charinfo", "spawn.charbring",
                                             "spawn.chardespawn"}},
-            {C::Spawn, "Models", {"spawn.model", "spawn.distance", "spawn.vehicle", "spawn.vehiclecopy", "spawn.ped", "spawn.pedcopy",
+            {C::Spawn, "Models", {"spawn.model", "spawn.distance", "spawn.vehicle", "spawn.vehiclecopy", "spawn.collectvehicles", "spawn.ped", "spawn.pedcopy",
                                   "spawn.clone", "spawn.object", "spawn.objectcopy"}},
             {C::Spawn, "Clean up", {"spawn.deletepeds", "spawn.deletevehicles"}},
             {C::Teleport, "Quick", {"teleport.tosecond", "tp.waypoint", "tp.clearwaypoint", "tp.step", "tp.forward", "tp.up", "tp.down",
@@ -438,6 +449,7 @@ public:
         if (!f.available) return f.missing.empty() ? "Not available in this build" : "Needs " + f.missing;
         if (f.experimental && !settings.allowExperimental) return "Experimental: allow it in Settings";
         if (f.experimental) return std::string("Experimental: ") + (f.guess ? "an argument is assumed" : "native names are unconfirmed");
+        if (f.id == "veh.jasonpersonal") return "Replacing Jason's vehicle can remove his previous car from the garage.";
         return {};
     }
 
@@ -649,8 +661,27 @@ private:
         b[7] = 1ull << 16;
         b[8] = 1ull << 40;
         b[10] = static_cast<std::uint64_t>(shvi_f2u(-1.0f)) << 32;
-        LogTask("vehicle creation", model,
-                A::VI_CREATE_VEHICLE_ASYNC(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], 0, kTaskTypeToken));
+        const char* experiment = std::getenv("SHVI_EXPERIMENTAL_VEHICLE");
+        if (!experiment || std::strcmp(experiment, "1") || !shvi::api() ||
+            !SHVI_API_HAS(shvi::api(), script_object_pin) || !SHVI_API_HAS(shvi::api(), script_object_unpin) ||
+            !shvi::api()->script_object_pin || !shvi::api()->script_object_unpin) {
+            Log("trainer: vehicle experiment requires opt-in and task pin support");
+            return;
+        }
+        std::uint64_t args[13] = {};
+        std::copy(std::begin(b), std::end(b), args);
+        retry_.active = false;
+        StartSpawnWatch(SHVI_ENTITY_VEHICLE, model, p);
+        std::uint64_t task = 0;
+        const int rc = callScript_(0x48391B87u, 0xFFFFFF01u, args, 13, &task, 1);
+        LogScriptCall("experimental vehicle creation", model, rc, task);
+        watch_.task = rc == SHVI_OK ? task : 0;
+        if (!watch_.task) { EndWatch(); return; }
+        PinWatchedTask();
+        if (!watch_.pin) {
+            Log("trainer: vehicle task could not be pinned; no further attempt will be made");
+            EndWatch();
+        }
     }
     // Peds and objects are created through the game's own script wrappers in module "native"
     // (program 0x48391B87), which pass a valid Task<T> type themselves:
@@ -930,6 +961,122 @@ private:
         if (FailedAtOnce(watch_.task)) { ScheduleRetry(false, model); return; }
         retry_.active = false;
         PinWatchedTask();
+    }
+
+    void FinishRegistration(const char* message) {
+        registrationVehicle_ = {};
+        Notify(message);
+    }
+
+    std::uint32_t GarageItemSerial(std::uint64_t inventory, const std::uint64_t* guid) {
+        if (!guid[0] && !guid[1]) return 0;
+        std::uint64_t item = 0, valid = 0, detail = 0;
+        const std::uint64_t lookup[]{inventory, guid[0], guid[1], reinterpret_cast<std::uint64_t>(&item)};
+        if (callScript_(0x08D17348u, 0x6F19F, lookup, 4, &valid, 1) != SHVI_OK ||
+            !static_cast<std::uint32_t>(valid) || !item) return 0;
+        if (callScript_(0x08D17348u, 0x2756B9, &item, 1, &detail, 1) != SHVI_OK || !detail) return 0;
+        return shvi::invoke<std::uint32_t>(shvi::sdk::EngineHash("VI_GET_JASON_VEHICLE_ITEM_SERIAL"), detail);
+    }
+
+    bool EquippedVehicleSerial(std::uint64_t manager, std::uint64_t (&guid)[2], std::uint32_t& serial) {
+        constexpr std::uint32_t playerJason = 0x072B3FF4u;
+        alignas(16) std::uint64_t inventory = 0, ready = 0;
+        const std::uint64_t lookup[]{manager, playerJason, reinterpret_cast<std::uint64_t>(&inventory), 0};
+        if (callScript_(0x0E8E47D1u, 0x4C5B7, lookup, 4, &ready, 1) != SHVI_OK ||
+            !static_cast<std::uint32_t>(ready) || !inventory) return false;
+        if (callScript_(0x08D17348u, 0x6E0BD, &inventory, 1, guid, 2) != SHVI_OK) return false;
+        serial = GarageItemSerial(inventory, guid);
+        if (serial) return true;
+        // After loading a save the cached GUID can still reference a demoted car.
+        // Walk the same owned-item list the game uses when updating vehicle equipment.
+        std::uint64_t list = 0, count = 0;
+        const std::uint64_t owned[]{inventory, reinterpret_cast<std::uint64_t>(&list)};
+        if (callScript_(0x08D17348u, 0x612CD5, owned, 2, &ready, 1) != SHVI_OK || !list ||
+            callScript_(0xB6CB0CEBu, 0x81050, &list, 1, &count, 1) != SHVI_OK) return false;
+        for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(count); ++i) {
+            std::uint64_t row[8]{};
+            const std::uint64_t index[]{list, i};
+            if (callScript_(0xB6CB0CEBu, 0x810A2, index, 2, row, 8) != SHVI_OK) return false;
+            serial = GarageItemSerial(inventory, row);
+            if (serial) {
+                guid[0] = row[0];
+                guid[1] = row[1];
+                return true;
+            }
+        }
+        return !(guid[0] || guid[1]);  // An unreadable cached car is not an empty garage.
+    }
+
+    void StepRegistration() {
+        constexpr std::uint32_t playerJason = 0x072B3FF4u;
+        if (!registrationSent_ && (!Same(ctx_.veh, registrationVehicle_) ||
+            A::VI_GET_PLAYER_CHARACTER_HASH(A::GET_PLAYER_INDEX()) != playerJason)) {
+            FinishRegistration("Stay in the selected vehicle as Jason.");
+            return;
+        }
+        if (ctx_.nowMs - registrationStart_ >= 10000) {
+            FinishRegistration(registrationSent_ ? "Game did not confirm the personal vehicle swap."
+                                                 : "Story vehicle service is unavailable.");
+            return;
+        }
+        if (registrationSent_ && ctx_.nowMs - registrationChecked_ < 200) return;
+        const auto manager = shvi::invoke<std::uint64_t>(shvi::sdk::EngineHash("VI_GET_JASON_VEHICLE_SERVICE"));
+        if (manager == 1) return;  // Wait for the main story VM.
+        if (!manager) {
+            if (!registrationSent_) FinishRegistration("Story vehicle service is unavailable.");
+            return;
+        }
+        registrationChecked_ = ctx_.nowMs;
+        // A car without a serial receives one during the game's registration.
+        if (!registrationSerial_ && A::DOES_ENTITY_EXIST(registrationVehicle_))
+            registrationSerial_ = static_cast<std::uint32_t>(A::DECOR_GET_INT(registrationVehicle_, 0x45EEBD7D));
+        std::uint32_t equipped = 0;
+        alignas(16) std::uint64_t guid[2]{};
+        if (!EquippedVehicleSerial(manager, guid, equipped)) {
+            if (!registrationSent_) FinishRegistration("Could not read Jason's equipped vehicle.");
+            return;
+        }
+        const std::uint64_t lookup[]{manager, playerJason};
+        std::uint64_t result = 0;
+        if (callScript_(0x0E8E47D1u, 0x2373F9, lookup, 2, &result, 1) != SHVI_OK) {
+            if (!registrationSent_) FinishRegistration("Could not read Jason's personal vehicle.");
+            return;
+        }
+        const auto tracked = static_cast<std::uint32_t>(result);
+        if (!registrationSent_) registrationPrevious_ = tracked;
+        if (registrationSerial_ && registrationSerial_ != UINT32_MAX && registrationSerial_ == equipped) {
+            if (tracked == equipped) {
+                FinishRegistration(registrationSent_ ? "Jason's personal vehicle is now this vehicle."
+                                                     : "This is already Jason's personal vehicle.");
+                return;
+            }
+            if (registrationFinalized_ || (registrationSent_ && ctx_.nowMs - registrationGrant_ < 1000)) return;
+            // The garage grant may finish before its story tracking callback.
+            // Resume that callback with the actual equipped GUID, once, while
+            // the same vehicle and original personal slot can still be verified.
+            if (tracked && tracked != UINT32_MAX && tracked != registrationPrevious_) {
+                FinishRegistration("Jason's personal vehicle changed during registration.");
+                return;
+            }
+            if (A::VI_GET_PLAYER_CHARACTER_HASH(A::GET_PLAYER_INDEX()) != playerJason ||
+                !A::DOES_ENTITY_EXIST(registrationVehicle_) ||
+                static_cast<std::uint32_t>(A::DECOR_GET_INT(registrationVehicle_, 0x45EEBD7D)) != equipped) return;
+            const auto previous = tracked == UINT32_MAX ? 0u : tracked;
+            const std::uint64_t finish[]{manager, registrationVehicle_.lo, registrationVehicle_.hi, 1,
+                                         equipped, guid[0], guid[1], previous, previous ? 1u : 0u};
+            registrationFinalized_ = registrationSent_ = true;
+            if (callScript_(0x0E8E47D1u, 0x3A1A82, finish, 9, nullptr, 0) != SHVI_OK)
+                FinishRegistration("Game could not finish tracking the equipped vehicle.");
+            return;
+        }
+        if (registrationSent_) return;
+        registrationSent_ = true;
+        registrationGrant_ = ctx_.nowMs;
+        // Register through the same service as the shop, using the story grant cost.
+        const std::uint64_t args[]{manager, registrationVehicle_.lo, registrationVehicle_.hi,
+                                  0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 0x8DDD3E99};
+        if (callScript_(0x0E8E47D1u, 0x3B079C, args, 14, nullptr, 0) != SHVI_OK)
+            FinishRegistration("Game refused the personal vehicle swap.");
     }
 
     void UpdateStatus() {
@@ -1317,6 +1464,22 @@ private:
                    A::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER(c.veh, true);
                    A::SET_VEHICLE_IS_STOLEN(c.veh, false);
                });
+        auto& registration = Action(C::Vehicle, "veh.jasonpersonal", "Replace Jason's personal vehicle",
+               {"GET_VEHICLE_PED_IS_USING", "VI_GET_PLAYER_CHARACTER_HASH", "GET_PLAYER_INDEX",
+                "DECOR_GET_INT", "DOES_ENTITY_EXIST",
+                "VI_GET_JASON_VEHICLE_ITEM_SERIAL", "VI_GET_JASON_VEHICLE_SERVICE"}, [this](Ctx& c, Feature&) {
+                   if (!c.inVehicle) { Notify("Enter the vehicle you want to register as Jason."); return; }
+                   if (Valid(registrationVehicle_)) return;
+                   registrationVehicle_ = c.veh;
+                   registrationStart_ = c.nowMs;
+                   registrationSerial_ = 0;
+                   registrationSent_ = false;
+                   registrationFinalized_ = false;
+                   Notify("Checking Jason's personal vehicle...");
+                   StepRegistration();
+               });
+        registration.scriptCall = true;
+        registration.checked = "Uses the main story vehicle service and confirms Jason's registered serial.";
         Action(C::Vehicle, "veh.launch", "Launch upwards", {"SET_ENTITY_VELOCITY"}, [](Ctx& c, Feature&) {
             if (c.inVehicle) A::SET_ENTITY_VELOCITY(c.veh, V(0, 0, 25.0f));
         });
@@ -1330,9 +1493,12 @@ private:
         Feature& model = ChoiceList(C::Spawn, "spawn.model", "Model (shvi\\trainer_models.txt)", {}, {"(list is empty)"}, [](Ctx&, Feature&) {});
         (void)model;
         Float(C::Spawn, "spawn.distance", "Distance ahead (m)", {}, 6.0f, 1.0f, 50.0f, 1.0f, [](Ctx&, Feature&) {});
-        Action(C::Spawn, "spawn.vehicle", "Spawn vehicle: listed model", {"VI_CREATE_VEHICLE_ASYNC", "GET_ENTITY_COORDS", "GET_ENTITY_FORWARD_VECTOR", "GET_ENTITY_HEADING"},
-               [this](Ctx& c, Feature&) { SpawnVehicle(c, SelectedModel()); }).blocked = kAsyncBlocked;
-        Action(C::Spawn, "spawn.vehiclecopy", "Spawn vehicle: same model as mine or nearest",
+        const char* vehicleExperiment = std::getenv("SHVI_EXPERIMENTAL_VEHICLE");
+        const bool experimentalVehicle = vehicleExperiment && !std::strcmp(vehicleExperiment, "1");
+        { Feature& vf = Action(C::Spawn, "spawn.vehicle", "Spawn vehicle: listed model", {"VI_CREATE_VEHICLE_ASYNC", "GET_ENTITY_COORDS", "GET_ENTITY_FORWARD_VECTOR", "GET_ENTITY_HEADING"},
+               [this](Ctx& c, Feature&) { SpawnVehicle(c, SelectedModel()); });
+          vf.blocked = experimentalVehicle ? nullptr : kAsyncBlocked; vf.scriptCall = true; vf.guess = true; }
+        { Feature& vf = Action(C::Spawn, "spawn.vehiclecopy", "Spawn vehicle: same model as mine or nearest",
                {"VI_CREATE_VEHICLE_ASYNC", "GET_ENTITY_MODEL", "GET_ENTITY_COORDS", "GET_ENTITY_FORWARD_VECTOR", "GET_ENTITY_HEADING"},
                [this](Ctx& c, Feature&) {
                    Ref src = c.veh;
@@ -1342,7 +1508,10 @@ private:
                    }
                    if (Valid(src)) SpawnVehicle(c, ModelOf(src));
                    else Log("trainer: no vehicle to copy");
-               }).blocked = kAsyncBlocked;
+               });
+          vf.blocked = experimentalVehicle ? nullptr : kAsyncBlocked; vf.scriptCall = true; vf.guess = true; }
+        Action(C::Spawn, "spawn.collectvehicles", "Add nearby vehicle models to the list", {"GET_ENTITY_MODEL", "GET_ENTITY_COORDS"},
+               [this](Ctx& c, Feature&) { CollectVehicleModels(c); });
         { Feature& sf = Action(C::Spawn, "spawn.ped", "Spawn ped: listed model", {"GET_ENTITY_COORDS", "GET_ENTITY_FORWARD_VECTOR", "GET_ENTITY_HEADING"},
                [this](Ctx& c, Feature&) { SpawnPed(c, SelectedModel()); }); sf.scriptCall = true; sf.checked = kSpawnChecked; }
         { Feature& sf = Action(C::Spawn, "spawn.pedcopy", "Spawn ped: same model as nearest",
@@ -1873,7 +2042,34 @@ private:
         });
     }
 
+    // Adds the 64-bit model key of every vehicle within 150 m that is not listed yet, to the menu list
+    // and to shvi	rainer_models.txt when SetModelFile was called. Names cannot be used: they only give
+    // the low half of the key.
+    void CollectVehicleModels(const Ctx& c) {
+        Feature* m = Find("spawn.model");
+        if (models_.empty()) m->options.clear();
+        int added = 0;
+        for (Ref v : Nearby(c, SHVI_ENTITY_VEHICLE, 150.0f, false)) {
+            ModelKey key = ModelOf(v);
+            if (!key || std::find(models_.begin(), models_.end(), key) != models_.end()) continue;
+            char e[24];
+            std::snprintf(e, sizeof(e), "0x%016llX", static_cast<unsigned long long>(key));
+            models_.push_back(key);
+            m->options.emplace_back(e);
+            if (!modelFile_.empty())
+                if (std::FILE* f = std::fopen(modelFile_.c_str(), "a")) { std::fprintf(f, "%s\n", e); std::fclose(f); }
+            ++added;
+        }
+        if (m->options.empty()) m->options.emplace_back("(list is empty)");
+        if (m->i < 0 || m->i >= static_cast<int>(m->options.size())) m->i = 0;
+        char b[96];
+        std::snprintf(b, sizeof(b), "trainer: %d new vehicle model(s) listed, %zu in total", added, models_.size());
+        Log(b);
+    }
+    std::string modelFile_;
+
 public:
+    void SetModelFile(std::string path) { modelFile_ = std::move(path); }
     // Model list for the spawner: "name" (hashed) or "0xHEX" per entry. Call before BuildMenu().
     void SetModelList(const std::vector<std::string>& entries) {
         models_.clear();
@@ -1909,6 +2105,12 @@ private:
     PinFn pinScript_;
     UnpinFn unpinScript_;
     std::string status_;
+    std::string notice_;
+    std::uint32_t noticeTime_ = 0;
+    Ref registrationVehicle_{};
+    std::uint32_t registrationStart_ = 0, registrationChecked_ = 0, registrationSerial_ = 0;
+    std::uint32_t registrationGrant_ = 0, registrationPrevious_ = 0;
+    bool registrationSent_ = false, registrationFinalized_ = false;
     std::uint32_t lastTick_ = 0;
     float noclipInput_ = 0.0f;
     bool haveCore_ = false;

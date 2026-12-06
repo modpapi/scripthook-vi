@@ -1,25 +1,28 @@
-// GENERIC. See overlay_drawlist.h.
-#include "overlay_drawlist.h"
+// GENERIC. See draw.h.
+#include "draw.h"
 
-namespace shvi::overlay {
+#include <algorithm>
+#include <atomic>
+
+namespace shvi::draw {
 
 DrawList::DrawList() : front_(std::make_shared<const Frame>()) {}
 
 void DrawList::AddRect(float x, float y, float w, float h, std::uint32_t rgba) {
-    DrawItem it;
-    it.kind = DrawItem::Kind::Rect;
+    Item it;
+    it.kind = Item::Kind::Rect;
     it.x = x, it.y = y, it.w = w, it.h = h;
     it.rgba = rgba;
     back_.push_back(std::move(it));
 }
 
 void DrawList::AddText(std::string_view text, float x, float y, float scale, std::uint32_t rgba, int align, int font) {
-    DrawItem it;
-    it.kind = DrawItem::Kind::Text;
+    Item it;
+    it.kind = Item::Kind::Text;
     it.x = x, it.y = y;
     it.rgba = rgba;
     it.scale = scale;
-    it.align = align;
+    it.align = std::clamp(align, 0, 2);
     it.font = font >= 0 && font < kFontCount ? font : kFontRegular;
     it.text.assign(text);
     back_.push_back(std::move(it));
@@ -58,14 +61,31 @@ std::uint64_t DrawList::Generation() const {
     return gen_;
 }
 
-DrawList& GlobalDrawList() {
+DrawList& List() {
     static DrawList d;
     return d;
 }
 
-void FinishTickDrawList(bool pluginsRan) {
-    if (pluginsRan) GlobalDrawList().Publish();
-    else GlobalDrawList().Clear();
+void FinishTick(bool pluginsRan) {
+    if (pluginsRan) List().Publish();
+    else List().Clear();
 }
 
-}  // namespace shvi::overlay
+namespace {
+std::atomic<Platform*> g_platform{nullptr};
+}
+
+void SetPlatform(Platform* p) { g_platform.store(p); }
+
+void Rect(float x, float y, float w, float h, std::uint32_t rgba) { List().AddRect(x, y, w, h, rgba); }
+
+void Text(const char* utf8, float x, float y, float scale, std::int32_t font, std::uint32_t rgba, std::int32_t align) {
+    if (!utf8) return;
+    List().AddText(std::string_view(utf8), x, y, scale, rgba, align, font);
+}
+
+void DisableMenuControls() {
+    if (Platform* p = g_platform.load()) p->DisableMenuControls();
+}
+
+}  // namespace shvi::draw

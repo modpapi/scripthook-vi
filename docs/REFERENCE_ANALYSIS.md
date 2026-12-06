@@ -4,9 +4,12 @@ Sources read for this page (2026-11-23): Give-Two/ScriptHookV (`Scripting/Native
 `ScriptEngine.cpp`, `ScriptManager.cpp`, `ScriptThread.h`, `Hooking/Hooking.cpp`, `HashMapData.h` in part),
 citizenfx/fivem `code/components/rage-scripting-five` (`scrEngine.h/.cpp`, `scrThread.h`,
 `ScriptHandlerMgr.cpp`), and scripthookvdotnet `main` (`source/core/Scripting/{Script,ScriptDomain}.cs`,
-`source/core/Game/{NativeFunc,NativeMemory}.cs`, `source/loader/DllMain.cpp`). Where only part of a file was
-read, this page says so. The original ScriptHookV is closed source; what it does is inferred from its SDK and
-from these reimplementations.
+`source/core/Game/{NativeFunc,NativeMemory}.cs`, `source/loader/DllMain.cpp`). Where this page read only
+part of a file, it says so. The original ScriptHookV is closed source. This page infers what it does from its
+SDK and from these reimplementations.
+
+> This is a research and education project that uses reverse engineering. It shares no
+> proprietary files. See [Purpose and rules](../README.md#purpose-and-rules).
 
 ## 1. Locating the natives table
 
@@ -19,8 +22,8 @@ from these reimplementations.
 **Table layout (GTA V):** 256 buckets indexed by `hash & 0xFF`. Each bucket is a linked list of nodes holding
 up to **7** entries: `{u64 next1, u64 next2, handler[7], u32 numEntries1, u32 numEntries2, pad, hashes[7×16 B]}`
 (`#pragma pack(1)`). The next pointer, entry count and hashes are **XOR-obfuscated with their own addresses**:
-next = `&next1 ^ next1 ^ next2`, count = `&numEntries1 ^ numEntries1 ^ numEntries2`, hash *i* is decoded from
-the 16 bytes at `&next1 + 0x54 + 16*i`. In fivem the handlers themselves are stored raw.
+next = `&next1 ^ next1 ^ next2`, count = `&numEntries1 ^ numEntries1 ^ numEntries2`. The engine decodes hash
+*i* from the 16 bytes at `&next1 + 0x54 + 16*i`. fivem stores the handlers themselves raw.
 
 **A detail the brief doesn't mention.** Script programs resolve their natives **once, at load**, into a
 per-program table of handler pointers. Scripts don't look up hashes per call. So swapping a handler pointer
@@ -58,22 +61,22 @@ routine instead. `tests/tests.cpp: invoker_vector_fixup` covers it.
 
 ## 3. Script-thread impersonation
 
-There are two models in the references, and the brief merges them. They are different:
+The references show two models. The brief merges them, but they are different:
 
-- **Borrowing a real thread (Give-Two, and SHV as the community understands it).** No GtaThread is created.
-  `ScriptManager::MainFiber()` finds the game's running thread whose `ScriptHash` is `main_persistent` (this
-  can be changed with `changeScriptThread`). It calls `SetActiveThread(that)`, runs the plugin fibers, and
-  restores the previous thread. The active thread is read from TLS: `*(gs:[0x58])[0] + 0x830`, which is
+- **Borrowing a real thread (Give-Two, and SHV as the community understands it).** It creates no GtaThread.
+  `ScriptManager::MainFiber()` finds the game's running thread whose `ScriptHash` is `main_persistent` (you
+  can change this with `changeScriptThread`). It calls `SetActiveThread(that)`, runs the plugin fibers, and
+  restores the previous thread. It reads the active thread from TLS: `*(gs:[0x58])[0] + 0x830`, which is
   `rage::tlsContext::m_script_thread`.
 - **Owning a real thread (fivem).** `scrEngine::CreateThread(GtaThread*)` takes a free slot (`ThreadId == 0`)
   in the `pgPtrCollection<GtaThread>`, assigns `ThreadId = (*scrThreadId)++`, names it `scr_%d` and records it
-  in `g_ownedThreads`. If scripts aren't initialised yet, the call is queued and replayed from a startup hook
-  (`83 FB FF 0F 84 D6 00 00 00` −0x37). It hooks `GetThreadById` so custom threads resolve by ID. The script
-  handler (`CGameScriptHandlerMgr::AttachScript`) is what gives the thread entity ownership. fivem reads the
+  in `g_ownedThreads`. If scripts are not initialised yet, it queues the call and replays it from a startup
+  hook (`83 FB FF 0F 84 D6 00 00 00` −0x37). It hooks `GetThreadById` so custom threads resolve by ID. The
+  script handler (`CGameScriptHandlerMgr::AttachScript`) gives the thread entity ownership. fivem reads the
   TLS offset from code (`48 8B 04 D0 4A 8B 14 00 48 8B 01 F3 44 0F 2C 42 20`, −4) instead of hard-coding it.
 
-Borrowing is simpler and patch-friendlier. Owning is needed when scripts must own entities or survive the
-borrowed script being killed.
+Borrowing is simpler and easier to patch. You need owning when scripts must own entities or must survive the
+death of the borrowed script.
 
 ## 4. Execution model: fibers vs threads
 
@@ -96,12 +99,12 @@ runtimes (Lua/JS/C#) get their own scheduling on top.
 - `ScriptMain` (the SHV fiber) and `ClrThreadProc` hand control back and forth with two auto-reset events:
   `SetEvent(continue)`, `WaitForSingleObject(wait)`, `scriptWait(0)`. The CLR thread runs **while the game
   thread is blocked**. It is strict lockstep, not a free-running thread.
-- Natives *are* called from the CLR thread. Before each call, `SetTlsContext` swaps `gs:[0x58]` (the TEB's
+- The CLR thread *does* call natives. Before each call, `SetTlsContext` swaps `gs:[0x58]` (the TEB's
   TLS pointer) to the **game thread's TLS block**, through `ExecuteTaskWithGameThreadTlsContext`. That works
   only because the game thread is parked at that moment.
 - Each `Script` can also have its own background `Thread` with two `SemaphoreSlim`s (`_waitEvent`,
   `_continueEvent`). `Script.Wait` releases one and blocks on the other. `ScriptDomain.DoTick` drains a
-  `ConcurrentQueue<IScriptTask>` on the domain thread. (ScriptDomain.cs was only partly read.)
+  `ConcurrentQueue<IScriptTask>` on the domain thread. (This page read only part of ScriptDomain.cs.)
 
 So "they haven't found a way to tick on the game's main thread" is half right. Managed code never runs *on*
 the game thread. It runs on a thread that impersonates the game thread's TLS while that thread waits.
@@ -109,8 +112,8 @@ the game thread. It runs on a thread that impersonates the game thread's TLS whi
 ## 5. NativeMemory (SHVDN)
 
 - **Scanner:** `MemScanner.FindPatternBmh(pattern, mask)` (masked pattern, `x` exact / `?` wildcard; the
-  name says Boyer-Moore-Horspool) and `FindPatternNaive(..., start)`. MemScanner.cs wasn't read, so which
-  sections it scans is unconfirmed.
+  name says Boyer-Moore-Horspool) and `FindPatternNaive(..., start)`. This page did not read MemScanner.cs,
+  so which sections it scans is unconfirmed.
 - **RIP-relative:** `Rel32(addr, off)` and `Rel32<T>` read the disp32 at `off`. Offset 3 covers a 7-byte
   `mov rax,[rip+x]`. Negative offsets walk back from an anchor to the function start (`Rel32(address,-0xA)`).
   Struct offsets come straight from instruction bytes (`*(int*)(address+0x25)`), so field offsets follow
@@ -122,8 +125,8 @@ the game thread. It runs on a thread that impersonates the game thread's TLS whi
 - **Versioning:** patterns branch on `GameFileVersion` (for example `>= 1.0.3788.0` for the script GUID pool)
   and on SHV's `getGameVersion()` enum. Globals come from SHV's `getGlobalPtr` export.
 
-**Lesson for ScriptHook VI.** Structure offsets should be *read from code* next to a signature, not
-hard-coded. The scanner's `ReadI32` op exists for this (`tls_script_thread` in the GTA V profile).
+**Lesson for ScriptHook VI.** Read structure offsets *from code* next to a signature. Do not hard-code them.
+The scanner's `ReadI32` op exists for this (`tls_script_thread` in the GTA V profile).
 
 ## 6. Crossmap
 
@@ -148,7 +151,7 @@ hard-coded. The scanner's `ReadI32` op exists for this (`tls_script_thread` in t
   reimplementation (Give-Two) detours `WAIT` and **borrows** the running `main_persistent` thread
   (`SetActiveThread`). It doesn't create one. fivem is the one that **creates and registers** real
   `GtaThread`s. These are two different techniques with different costs.
-- **SHVDN "dedicated thread".** It is a lockstep thread, not a free-running one. Natives are called from it
+- **SHVDN "dedicated thread".** It is a lockstep thread, not a free-running one. SHVDN calls natives from it
   with the game thread's TLS block swapped in (`gs:[0x58]`) while the game thread is parked. The documented
   reason is that the CLR isn't fiber-safe (stack limits, VEH; issue #976). RAGE Plugin Hook and C++ try/catch
   don't come up in the code. Managed code has never run on the game thread itself because SHVDN's design

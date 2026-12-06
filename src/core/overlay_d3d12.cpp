@@ -80,7 +80,7 @@ struct Chain {
 
     // Dear ImGui
     ImGuiContext* imgui = nullptr;
-    ImFont* fonts[kFontCount] = {};  // regular, bold, display; null falls back to the regular face
+    ImFont* fonts[draw::kFontCount] = {};  // regular, bold, display; null falls back to the regular face
     ID3D12DescriptorHeap* srvHeap = nullptr;
     UINT srvSize = 0;
     bool srvUsed[kSrvDescriptors] = {};
@@ -102,7 +102,7 @@ struct Chain {
 
 struct Global {
     std::recursive_mutex mu;  // present / resize / status / callbacks
-    DrawList* list = nullptr;
+    draw::DrawList* list = nullptr;
 
     PresentPfn origPresent = nullptr;
     Present1Pfn origPresent1 = nullptr;
@@ -382,15 +382,15 @@ void LoadFonts(Chain& c, ImGuiIO& io) {
     char dir[MAX_PATH] = {};
     UINT n = GetWindowsDirectoryA(dir, MAX_PATH);
     std::string fonts = (n > 0 && n < MAX_PATH) ? std::string(dir) + "\\Fonts\\" : std::string("C:\\Windows\\Fonts\\");
-    static const char* const kFiles[kFontCount] = {"segoeui.ttf", "segoeuib.ttf", "bahnschrift.ttf"};
-    for (int i = 0; i < kFontCount; ++i) {
+    static const char* const kFiles[draw::kFontCount] = {"segoeui.ttf", "segoeuib.ttf", "bahnschrift.ttf"};
+    for (int i = 0; i < draw::kFontCount; ++i) {
         std::string path = fonts + kFiles[i];
         if (GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
         ImFontConfig cfg;
         cfg.OversampleH = 2;
         c.fonts[i] = io.Fonts->AddFontFromFileTTF(path.c_str(), 0.0f, &cfg);
     }
-    if (!c.fonts[kFontRegular]) c.fonts[kFontRegular] = io.Fonts->AddFontDefaultVector();
+    if (!c.fonts[draw::kFontRegular]) c.fonts[draw::kFontRegular] = io.Fonts->AddFontDefaultVector();
     SHVI_LOG("overlay: fonts %s / %s / %s", c.fonts[0] ? "regular" : "-", c.fonts[1] ? "bold" : "-", c.fonts[2] ? "display" : "-");
 }
 
@@ -465,12 +465,12 @@ ImU32 Col(std::uint32_t rgba) {
     return IM_COL32((rgba >> 24) & 0xFF, (rgba >> 16) & 0xFF, (rgba >> 8) & 0xFF, rgba & 0xFF);
 }
 
-void DrawItems(const Chain& c, ImDrawList* dl, const Frame& frame, float W, float H) {
-    ImFont* fallback = c.fonts[kFontRegular] ? c.fonts[kFontRegular] : ImGui::GetFont();
-    for (const DrawItem& it : frame) {
-        ImFont* font = it.font >= 0 && it.font < kFontCount && c.fonts[it.font] ? c.fonts[it.font] : fallback;
+void DrawItems(const Chain& c, ImDrawList* dl, const draw::Frame& frame, float W, float H) {
+    ImFont* fallback = c.fonts[draw::kFontRegular] ? c.fonts[draw::kFontRegular] : ImGui::GetFont();
+    for (const draw::Item& it : frame) {
+        ImFont* font = it.font >= 0 && it.font < draw::kFontCount && c.fonts[it.font] ? c.fonts[it.font] : fallback;
         ImU32 col = Col(it.rgba);
-        if (it.kind == DrawItem::Kind::Rect) {
+        if (it.kind == draw::Item::Kind::Rect) {
             dl->AddRectFilled(ImVec2(it.x * W, it.y * H), ImVec2((it.x + it.w) * W, (it.y + it.h) * H), col);
             continue;
         }
@@ -493,7 +493,7 @@ struct FrameArgs {
     IDXGISwapChain* sc = nullptr;
     IDXGISwapChain3* sc3 = nullptr;
     ID3D12Resource* bb = nullptr;
-    std::shared_ptr<const Frame> frame;
+    std::shared_ptr<const draw::Frame> frame;
 };
 
 struct CallbackArgs {
@@ -600,7 +600,7 @@ void DrawFrame(void* p) {
     ImGui_ImplDX12_NewFrame();
     ImGui::NewFrame();
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
-    std::shared_ptr<const Frame>& frame = a->frame;
+    std::shared_ptr<const draw::Frame>& frame = a->frame;
     frame = G->list ? G->list->Front() : nullptr;
     // Stale cut-off: ticks publish every frame, so a generation that stops moving means ticks stopped.
     const ULONGLONG now = GetTickCount64();
@@ -968,7 +968,7 @@ struct HookSpec {
     void** orig;
 };
 
-bool InstallOnce(DrawList* list) {
+bool InstallOnce(draw::DrawList* list) {
     G = new Global;  // lives for the process: hooks may run until exit
     G->list = list;
     Targets t;
@@ -1027,7 +1027,7 @@ bool InstallOnce(DrawList* list) {
 
 }  // namespace
 
-bool Install(DrawList* list) {
+bool Install(draw::DrawList* list) {
     static std::once_flag once;
     static bool ok = false;
     std::call_once(once, [list] { ok = InstallOnce(list); });

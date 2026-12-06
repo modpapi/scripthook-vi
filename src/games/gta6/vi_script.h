@@ -248,41 +248,83 @@ inline std::optional<Instruction> DecodeAt(const std::uint8_t* code, std::size_t
 }
 
 // ------------------------------------------------------------- native ids
-// Every native handler (6,805 on the Xbox build, T1.5) opens with
-//     cmp dword ptr [rcx+10h], 0     ; ctx->argc
-//     js  <cold>                     ; cold: mov rax,[rcx] ; mov r64, imm64 ; mov [rax], r64 ; jmp back
-// so with argc < 0 it writes a 64-bit id into args[0]. The ids are unique,
-// occur nowhere else in the exe and are not GTA V native hashes. They are a
-// per-native key read straight from the handler, independent of its address.
-// Whether they are stable across builds is checked on the PC build (TASKS T3.2).
-// Returns the id, or nullopt if `fn` does not start like a handler.
-// `avail` is how many bytes from `fn` may be read.
+// Native handlers compare the context argument count with zero. The negative
+// branch writes the handler's embedded ID through the argument pointer.
+inline constexpr std::array<std::uint8_t, 4> kNativeIdGuard{0x83, 0x79, 0x10, 0x00};
+
+// The longer Xbox prologues contain register pushes, a stack allocation and
+// VMOVAPS stores of nonvolatile XMM registers. Walk those instruction boundaries
+// so bytes inside a stack displacement cannot masquerade as the guard.
+inline std::optional<std::size_t> LongNativeIdGuard(const std::uint8_t* fn, std::size_t avail) {
+    constexpr std::size_t kLastGuard = 0x40;  // inclusive on Xbox 1.0.2.1
+    std::size_t i = 0;
+    while (i < kLastGuard && i < avail) {
+        if ((fn[i] & 0xF8) == 0x50) {
+            ++i;
+        } else if (avail - i >= 2 && fn[i] == 0x41 && (fn[i + 1] & 0xF8) == 0x50) {
+            i += 2;
+        } else {
+            break;
+        }
+    }
+    if (avail - i < 4 || fn[i] != 0x48 || fn[i + 2] != 0xEC) return std::nullopt;
+    if (fn[i + 1] == 0x83) i += 4;          // sub rsp, imm8
+    else if (fn[i + 1] == 0x81 && avail - i >= 7) i += 7;  // sub rsp, imm32
+    else return std::nullopt;
+
+    const std::size_t spills = i;
+    while (i <= kLastGuard && avail - i >= kNativeIdGuard.size()) {
+        if (i != spills && std::memcmp(fn + i, kNativeIdGuard.data(), kNativeIdGuard.size()) == 0)
+            return i;
+
+        // VEX.128.0F 29 /r with [rsp + disp8/disp32].
+        if (avail - i < 6 || fn[i] != 0xC5 || (fn[i + 1] & 0x7F) != 0x78 ||
+            fn[i + 2] != 0x29 || fn[i + 4] != 0x24) break;
+        const std::uint8_t address = fn[i + 3] & 0xC7;
+        if (address == 0x44) i += 6;
+        else if (address == 0x84 && avail - i >= 9) i += 9;
+        else break;
+    }
+    return std::nullopt;
+}
+
+// Returns the embedded ID, or nullopt if the handler cannot be identified.
+// avail is the number of bytes readable from fn, including the cold branch.
 inline std::optional<std::uint64_t> HandlerId(const std::uint8_t* fn, std::size_t avail) {
-    constexpr std::size_t kScan = 24;  // the cmp sits after at most a few pushes / sub rsp
-    for (std::size_t i = 0; i + 4 <= avail && i < kScan; ++i) {
-        if (!(fn[i] == 0x83 && fn[i + 1] == 0x79 && fn[i + 2] == 0x10 && fn[i + 3] == 0x00)) continue;
-        // a js within the next few instructions (a register move may sit in between)
-        for (std::size_t j = i + 4; j < i + 4 + 8 && j + 2 <= avail; ++j) {
-            std::size_t target;
-            if (fn[j] == 0x78) {
-                target = j + 2 + static_cast<std::size_t>(static_cast<std::int8_t>(fn[j + 1]));
-            } else if (fn[j] == 0x0F && j + 6 <= avail && fn[j + 1] == 0x88) {
-                std::int32_t rel;
-                std::memcpy(&rel, fn + j + 2, 4);
-                if (rel < 0) continue;  // the cold block follows the body
-                target = j + 6 + static_cast<std::size_t>(rel);
-            } else {
-                continue;
+    constexpr std::size_t kShortWindow = 24;
+    std::size_t guard = 0;
+    while (guard < kShortWindow && guard + kNativeIdGuard.size() <= avail &&
+           std::memcmp(fn + guard, kNativeIdGuard.data(), kNativeIdGuard.size()) != 0)
+        ++guard;
+
+    if (guard == kShortWindow || guard + kNativeIdGuard.size() > avail) {
+        auto extended = LongNativeIdGuard(fn, avail);
+        if (!extended) return std::nullopt;
+        guard = *extended;
+    }
+
+    // A register move can sit between the guard and the jump.
+    for (std::size_t j = guard + 4; j < guard + 12 && j + 2 <= avail; ++j) {
+        std::size_t target;
+        if (fn[j] == 0x78) {
+            target = j + 2 + static_cast<std::size_t>(static_cast<std::int8_t>(fn[j + 1]));
+        } else if (fn[j] == 0x0F && j + 6 <= avail && fn[j + 1] == 0x88) {
+            std::int32_t rel;
+            std::memcpy(&rel, fn + j + 2, 4);
+            if (rel < 0) continue;
+            target = j + 6 + static_cast<std::size_t>(rel);
+        } else {
+            continue;
+        }
+
+        if (target >= avail) return std::nullopt;
+        // Cold block: mov r64,[rcx] followed by mov r64, imm64.
+        for (std::size_t k = target; k - target < 8 && avail - k >= 10; ++k) {
+            if ((fn[k] == 0x48 || fn[k] == 0x49) && fn[k + 1] >= 0xB8 && fn[k + 1] <= 0xBF) {
+                std::uint64_t id;
+                std::memcpy(&id, fn + k + 2, 8);
+                return id;
             }
-            // cold block: mov r64,[rcx] (3 bytes) then mov r64, imm64 (REX.W B8+r)
-            for (std::size_t k = target; k < target + 8 && k + 10 <= avail; ++k) {
-                if ((fn[k] == 0x48 || fn[k] == 0x49) && fn[k + 1] >= 0xB8 && fn[k + 1] <= 0xBF) {
-                    std::uint64_t id;
-                    std::memcpy(&id, fn + k + 2, 8);
-                    return id;
-                }
-            }
-            return std::nullopt;
         }
         return std::nullopt;
     }

@@ -3,7 +3,8 @@
 // GTA VI has no public native names, so the backend calls three engine
 // functions by name (sdk::EngineHash). The profile binds them to whatever
 // draws in that build: the game's own HUD functions once they are found
-// (native discovery, docs/SCRIPT_MODDING.md), or the overlay (ARCHITECTURE §F).
+// (native discovery, docs/SCRIPT_MODDING.md), or the overlay (ARCHITECTURE §F). On PS5 the
+// runtime answers them itself and draws on the CPU (platforms/ps5/runtime/draw.h).
 // Until a profile binds them the calls do nothing: the invoker logs an
 // unknown hash once and returns zeros, so a menu plugin loads and runs blind.
 //

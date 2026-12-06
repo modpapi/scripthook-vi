@@ -1,9 +1,12 @@
 # Trainer (mod-menu logic)
 
-Updated 2026-11-25. `samples/trainer` is a trainer for GTA VI story mode built on the NativeDB
-(`NATIVEDB.md`). It is the menu logic only: no D3D12 hook and no renderer of its own. It ran in the game on
-2026-11-25: the script started, all 181 features were bound with the full table,
-and the calls that were tried behaved as expected. Most features have still only been analysed, not run.
+Updated 2026-11-25. `samples/trainer` is a trainer for GTA VI story mode. It is built on the NativeDB
+(`NATIVEDB.md`). It is the menu logic only. It has no D3D12 hook and no renderer of its own. It ran in the
+game on 2026-11-25. The script started. The full table bound all 181 features. The calls that the trainer
+tried behaved as expected. Most features are only analysed, not yet run.
+
+> This is a research and education project that uses reverse engineering. It shares no
+> proprietary files. See [Purpose and rules](../README.md#purpose-and-rules).
 
 ## 1. Parts
 
@@ -15,29 +18,29 @@ and the calls that were tried behaved as expected. Most features have still only
 | `tests/trainer_tests.cpp` | 17 tests against a fake host (ctest `trainer_logic`) |
 | `tests/trainer_summary.cpp` | Prints the feature counts below |
 
-Drawing goes through `ui::Backend`. The plugin uses `vi::EngineBackend`, which calls `UI_DRAW_RECT` /
-`UI_DRAW_TEXT` by name; on the Xbox build the host binds those to its overlay draw list. Another renderer
+Drawing goes through `ui::Backend`. The plugin uses `vi::EngineBackend`. The backend calls `UI_DRAW_RECT` /
+`UI_DRAW_TEXT` by name. On the Xbox build the host binds those to its overlay draw list. Another renderer
 only has to implement `ui::Backend::Draw`.
 
 ## 2. How a feature is gated
 
-Each feature lists the natives it calls. Nothing is called on trust:
+Each feature lists the natives it calls. The trainer calls nothing on trust:
 
 1. **Bound?** `Trainer::Refresh()` asks the host for every needed name (`native_exists`, ABI 1.5). A
-   feature with a missing native is shown dimmed with an `N/A` badge and does nothing; the footer
-   names what it needs. With the default native table
-   (43 behaviour-checked names) only a handful are available; with
-   `nativedb/db/<build>/native_table_full.json` installed, all 181 are bound (seen in game).
+   feature with a missing native shows dimmed with an `N/A` badge and does nothing. The footer
+   names what it needs. The default native table has 43 behaviour-checked names, so only a handful are
+   available. Install `nativedb/db/<build>/native_table_full.json` to bind all 181 (seen in game).
 2. **Trusted?** The weakest name confidence among its natives decides. A feature is *experimental* when
-   that is `guide`, `inferred-medium` or `guide-order-conflict`, or when the code marks an argument as a
-   guess (`guess = true`). Experimental features carry a `LOCKED` badge until "Allow experimental
-   features" is switched on in Settings, then an `EXP` badge. A feature blocked for a known fault
-   shows `BLOCKED`.
-3. **Held.** A toggle is re-applied every frame (`Hold::Frame`) or every `reapplyMs` (`Hold::Interval`,
-   default 750 ms), because game scripts set the same state. Switching it off applies the off value once.
+   that confidence is `guide`, `inferred-medium` or `guide-order-conflict`, or when the code marks an
+   argument as a guess (`guess = true`). An experimental feature carries a `LOCKED` badge until you switch
+   on "Allow experimental features" in Settings. It then carries an `EXP` badge. A feature blocked for a
+   known fault shows `BLOCKED`.
+3. **Held.** The trainer re-applies a toggle every frame (`Hold::Frame`) or every `reapplyMs`
+   (`Hold::Interval`, default 750 ms), because game scripts set the same state. When you switch it off, the
+   trainer applies the off value once.
 
 The host's own rules still apply underneath: story mode only (the online guard), handler id check at bind
-time, SEH around every call.
+time, and SEH around every call.
 
 ## 3. Features
 
@@ -56,10 +59,10 @@ time, SEH around every call.
 | Misc | 10 | 0 |
 | **Total** | **181** | **46** |
 
-Nine are blocked outright (§5): every spawn and give feature. They either create nothing or fault in the engine.
+Nine features are blocked outright (§5): every spawn and give feature. They either create nothing or fault in the engine.
 
 By weakest native: 40 features rest on behaviour-checked names only, 92 on layout-corroborated names,
-2 on strictly inferred names, 32 on guide-only or loosely inferred names and 1 on a name that
+2 on strictly inferred names, 32 on guide-only or loosely inferred names, and 1 on a name that
 contradicts the layout.
 
 - **Player:** invincible, heal, keep health full, restore / keep all vitals, set one vital, max health,
@@ -76,6 +79,9 @@ contradicts the layout.
   doors, handbrake, burnout, engine power, top speed limit, steering bias, never fall off, no gravity,
   invisible, burst / fix tyres, mark as owned, launch upwards, put out fire, enter nearest vehicle,
   explode, delete.
+  As Jason, enter any car and choose **Vehicle → Personal vehicle → Replace Jason's personal vehicle**.
+  The trainer uses the car you are in, regardless of model. Wait for confirmation before saving.
+  Replacing the car can remove the previous one from Jason's garage.
 - **Spawn:** vehicle / ped / object from a model list or as a copy of the nearest one (or of the player),
   delete nearby peds / vehicles.
 - **Teleport** (moves the vehicle when driving): map waypoint (go to / remove), step forward / up / down, nine save
@@ -119,16 +125,16 @@ Nearby entities come from the host's pool walk (`world_get_all`), not from a nat
 | Set wanted level (`VI_RAISE_PLAYER_WANTED_LEVEL`) | Called with 2 and 3: the level still read 0 up to 30 s later, during the intro. Not confirmed; the feature is experimental |
 | Restore vitals | The six vitals read -1 (none) for the intro ped, so nothing to restore there. Not confirmed |
 
-`shvi\trainer_autorun.txt` drives such a run without a keyboard: one step per line,
-`<seconds> <feature id> [on|off|number]`, counted from the first frame with a player ped; `misc.probe`
+`shvi\trainer_autorun.txt` drives such a run without a keyboard. It holds one step per line,
+`<seconds> <feature id> [on|off|number]`, counted from the first frame with a player ped. `misc.probe`
 logs what the getters return.
 
 ## 4. Against the GTA V NativeTrainer
 
 `../ScriptHookV/SDK/samples/NativeTrainer` (and `ImguiTrainer`) is the reference feature list.
-`analysis/nativedb/ref_trainer_gap.py` compares the 194 natives those two call with the VI database: 46
-are used by this trainer under the same name, 32 more are named in the database, 43 exist only as
-unconfirmed candidates, 73 have no counterpart (many of those are GTA V's text drawing and DLC queries).
+`analysis/nativedb/ref_trainer_gap.py` compares the 194 natives those two call with the VI database. This
+trainer uses 46 of them under the same name. The database names 32 more. 43 exist only as unconfirmed
+candidates. 73 have no counterpart; many of those are GTA V's text drawing and DLC queries.
 
 | NativeTrainer entry | Here | How |
 |---|---|---|
@@ -164,19 +170,19 @@ light controls, tyres, save slots, no-clip, game speed, screen-effect reset.
 GTA VI creates entities and gives items through natives that return a task (`NATIVEDB.md` §7). They
 build the task first, from their last argument: a token for `Task<T>` in the calling script program's
 type space. A plugin is not a script program, so the trainer tried the engine's built-in types instead.
-Both were run in the game on 2026-11-25 and both failed:
+The trainer ran both in the game on 2026-11-25. Both failed:
 
 | Token | Type | What happened |
 |---|---|---|
 | `0x8000002F` | `System.Threading.Tasks.Task`1` (run 8) | The item-give native returned a task object. Seconds later the garbage collector crashed on it: an object of the open generic type has no runtime type behind its header |
 | `0x8000002E` | `System.Threading.Tasks.Task` (run 9) | The native faulted inside task setup (caught), returned nothing, and the game exited shortly after |
 
-What the runs did confirm: a current script thread is present when the trainer ticks (no thread context
-setting was needed), and the item-give native accepts the block the trainer builds.
+The runs did confirm two things: a current script thread is present when the trainer ticks (the trainer
+needed no thread context setting), and the item-give native accepts the block the trainer builds.
 
-**The script-wrapper route** (runs 10–15). The hook gained `script_function_call` (ABI 1.6), and the
+**The script-wrapper route** (runs 10–15). The hook gained `script_function_call` (ABI 1.6). The
 trainer calls the game's own wrappers in module `native` (`func_018247` creates a ped, `func_01BE38` an
-object), which pass a valid `Task<T>` themselves. What the runs showed:
+object). These wrappers pass a valid `Task<T>` themselves. The runs showed this:
 
 | Run | Arguments | Result |
 |---|---|---|
@@ -191,77 +197,97 @@ object), which pass a valid `Task<T>` themselves. What the runs showed:
 | 18–21 | same, under script heap 2 | The call succeeds and the game keeps running. No ped appears within 90 s. The task is a live object at return and is zeroed by the next tick, about 30 ms later |
 | 22 | same, with the 16-bit count at task `+0x10` raised by one | No difference: zeroed by the next tick |
 
-**What the fault was.** The engine has three script heaps. Each pooled script type (the `Task<T>` the
-async natives build is one) has a region in the pool table of heaps 1 and 2 and none in heap 0. A game
-script call arrives under heap 0, 1 or 2 depending on the script; the worker thread our tick lands on was
-under heap 0 every time, so allocating the task indexed past heap 0's table. The hook now reads the heaps
-and, with `shvi\script_heap.txt` (`auto`, `0`, `1` or `2`), enters a heap around `script_function_call`
-with the engine's own enter and leave functions. This is fixed-address code for this build only.
+**What the fault was.** The engine has three script heaps. Each pooled script type has a region in the
+pool table of heaps 1 and 2, and none in heap 0. (The `Task<T>` the async natives build is one such type.)
+A game script call arrives under heap 0, 1 or 2, depending on the script. The worker thread our tick lands
+on was under heap 0 every time, so the task allocation indexed past heap 0's table. The hook now reads the
+heaps. With `shvi\script_heap.txt` (`auto`, `0`, `1` or `2`), it enters a heap around
+`script_function_call` with the engine's own enter and leave functions. This is fixed-address code for
+this build only.
 
 **What is still wrong.** A pooled object records the id of the script instance that created it (header
-`+0x08`), and the task we get back is freed almost at once. Nothing in the owning script refers to it, so
-the script runtime reclaims it; the engine's request keeps only a handle to it. In a shipped script the
-task is stored in the calling function's state object, which the script's own stack keeps alive. A plugin
-has no such place. So the remaining problem is no longer the call but the lifetime of its result: either
-a script context of our own (a script program the game runs for us), or the engine function that builds
-the ped once the request is ready, called directly.
+`+0x08`). The task we get back is freed almost at once. Nothing in the owning script refers to it, so
+the script runtime reclaims it. The engine's request keeps only a handle to it. In a shipped script the
+calling function's state object stores the task, and the script's own stack keeps that object alive. A
+plugin has no such place. So the remaining problem is no longer the call but the lifetime of its result.
+There are two routes: a script context of our own (a script program the game runs for us), or a direct
+call to the engine function that builds the ped once the request is ready.
 
-**Solved for peds and objects (2026-11-26).** Two separate faults, both found in the code and confirmed in game:
+**Solved for peds and objects (2026-11-26).** There were two separate faults. We found both in the code and confirmed both in game:
 
 1. *The task was weakly held.* Each script heap has GC handle tables 64 bytes apart from `+5512`
-   (`+5520` slots as `object | count << 56`, `+5536` in-use bitmap, `+5552` cleared on allocation); a handle id
+   (`+5520` slots as `object | count << 56`, `+5536` in-use bitmap, `+5552` cleared on allocation). A handle id
    is `0x80000000 | heap << 28 | slot << 4 | table`. The async natives register their task in **table 0,
-   which is weak** (`0x14192D3C0`), so the runtime reclaims it once no script refers to it and the request dies
+   which is weak** (`0x14192D3C0`). So the runtime reclaims it once no script refers to it, and the request dies
    with it. **Table 2 is strong**: the engine uses it to hold script objects from C++. Its own helper
-   `0x14381A110(holder[4], object)` enters heap 2, allocates a table-2 handle and registers it with the current
-   script instance; `0x14205D410(holder)` releases it. The hook exposes the pair as **ABI 1.7
-   `script_object_pin` / `script_object_unpin`**, and the trainer pins each creation task until its result is
-   read. (Run 58 had rewritten the top byte of a table-0 slot: that byte is a count, not a type, so it changed
+   `0x14381A110(holder[4], object)` enters heap 2, allocates a table-2 handle, and registers it with the current
+   script instance. `0x14205D410(holder)` releases it. The hook exposes the pair as **ABI 1.7
+   `script_object_pin` / `script_object_unpin`**. The trainer pins each creation task until it reads the result.
+   (Run 58 had rewritten the top byte of a table-0 slot. That byte is a count, not a type, so it changed
    nothing.)
-2. *The model was truncated.* GTA VI model keys are **64 bits** (the player's is `0x6B13B6B43F959856`; the low
-   half is the name's joaat). The generated wrappers type models as a 32-bit `Hash`, so every model the
+2. *The model was truncated.* GTA VI model keys are **64 bits** (the player's is `0x6B13B6B43F959856`; neither
+   half is the name's joaat, which the model info keeps at `+0x68`). The generated wrappers type models as a 32-bit `Hash`, so every model the
    trainer passed had lost its high half. With the 32-bit key the creation fails its model check
-   (`0x1400BF810`, type at `+153 & 7` must be 6) and `0x14115B2F0` returns an already-completed task (status 5)
+   (`0x1400BF810`, type at `+153 & 7` must be 6), and `0x14115B2F0` returns an already-completed task (status 5)
    with no entity: exactly the "task never changes" of runs 18-22. The trainer now reads models with the full
-   cell (`ModelOf`) and model lists accept `0x` + 16 hex digits.
+   cell (`ModelOf`), and model lists accept `0x` + 16 hex digits.
 
-With both fixed, ped creation through `native.func_018247` and object creation through `native.func_01BE38`
-complete in about 200 ms (task status 3, then 5 with the entity reference at `+0x28`), and the entity is
-1 m from the requested point. Five spawn features are unblocked. A creation can also be refused when the
-script thread the tick borrowed has no instance that may own entities (`0x144F61E80` returns 0); the trainer
-sees the task complete at once with no entity and retries on later ticks. The core logs the gates of the first
+With both faults fixed, ped creation through `native.func_018247` and object creation through `native.func_01BE38`
+complete in about 200 ms (task status 3, then 5 with the entity reference at `+0x28`). The entity is
+1 m from the requested point. Five spawn features are unblocked. The engine can also refuse a creation when the
+script thread the tick borrowed has no instance that may own entities (`0x144F61E80` returns 0). The trainer
+then sees the task complete at once with no entity, and retries on later ticks. The core logs the gates of the first
 calls ("ped creation gates", "owner check"). The hook now runs `script_function_call` under heap 2 by default
 on this build (`shvi\script_heap.txt` = `auto`, `0`-`2` or `off` overrides).
 
-Still blocked: **vehicle spawning** and **single-weapon give**. Both call their async native directly with a
-built-in task type, which crashed in runs 8 and 9; they need the game's own script wrappers in module `native`
-(as peds and objects use), not yet located. `settings.runblocked on` in an autorun or command file re-enables
-them for a test run.
+Still blocked: **single-weapon give**. It calls its async native directly with a built-in task type, which
+crashed in runs 8 and 9. It needs the game's own script wrapper in module `native` (as peds and objects use).
+We have not located that wrapper yet. `settings.runblocked on` in an autorun or command file re-enables it for a test run.
 
-What is known and reusable: the call path works; the ped native's cells are model, position (2), heading,
-three flags, one unused cell, a 12-byte block (2 cells), a flag, a pointer, an int; a finished task holds
+**Vehicle spawning (opt-in, `SHVI_EXPERIMENTAL_VEHICLE=1`).** We found no script wrapper for
+`VI_CREATE_VEHICLE_ASYNC` (`0x4A80260`, 14 cells), so the core builds one. It copies the ped wrapper of
+program `0x48391B87` (`kPedOffset 0x18247`, 35 bytes, checked byte for byte), re-encodes two operands (the
+closed task type `0xAFA` and the vehicle native), and calls it through `script_function_call` with the
+sentinel offset `0xFFFFFF01`. The core does not change the game's code. The wrapper goes in a page allocated
+within 4 GiB after the code. Under VIctory the guest window is fully reserved (no `MEM_FREE` page), so the
+core falls back to the zero tail of the committed read-write view that ends the program (after its import
+table, at least 4 KiB from its last byte), checked again on every call. The core accepts only build
+`1794606036`, program `0x48391B87`, 13 arguments and 1 return. Anything else returns `SHVI_E_UNSUPPORTED`
+without calling a native. Confirmed in game (2026-11-27): "Spawn vehicle" and "Spawn a copy of the nearest
+vehicle" create the vehicle at the requested point.
+
+**Vehicle model list.** "Add nearby vehicle models to the list" (Spawn page) adds the key of every vehicle
+within 150 m that is not listed yet, and appends it to `shvi\trainer_models.txt`. A model list line may be
+`name`, `0x` + 16 hex digits, or a display name followed by the key (`sultan  0x…`). The trainer uses only
+the key, because names do not resolve to 64-bit keys. We recovered names for 197 of the 327 vehicle keys of
+the game's vehicle model table. We matched the `u32` at model info `+0x68` against the joaat of strings from
+game memory and from the decompressed `data.rpf` / `common.rpf` streams. The list is
+`samples/trainer/trainer_models_vehicles.txt`. Copy it to `shvi\trainer_models.txt` to use it.
+
+What is known and reusable: the call path works. The ped native's cells are model, position (2), heading,
+three flags, one unused cell, a 12-byte block (2 cells), a flag, a pointer, and an int. A finished task holds
 the 16-byte entity reference at `+0x28`.
 
 **A ped without spawning.** The second story character's ped always exists, parked off-world
 (`VI_GET_SECONDARY_PLAYER_PED`, run 23). "Bring the second character here" (Player) moves it in front of the
-player with `SET_ENTITY_COORDS`; run 24 read it back 6 m ahead and still there 22 s later. "Teleport to the
-second character" (Teleport) refuses while it is parked.
+player with `SET_ENTITY_COORDS`. Run 24 read it back 6 m ahead and still there 22 s later. "Teleport to the
+second character" (Teleport) refuses while the ped is parked.
 
-**Special ability.** Four natives were read from the code (`NATIVEDB.md`, `reviews.json`): an amount
-getter, a charge, a reset and a per-part fill. The trainer has "Charge special ability", "Keep special
-ability charged" and "Reset special ability", all experimental. Run 27 could not judge them: both abilities
-were not enabled at that point of the game.
+**Special ability.** We read four natives from the code (`NATIVEDB.md`, `reviews.json`): an amount
+getter, a charge, a reset, and a per-part fill. The trainer has "Charge special ability", "Keep special
+ability charged" and "Reset special ability", all experimental. Run 27 could not judge them, because the
+game had both abilities disabled at that point.
 
 **Story characters.** Spawn page: "Story character" (22 character hashes from the scripts; `player_jason`,
 `player_lucia` and `chester` are named), "Spawn that story character here", "Log which story characters are
 available", "Log / Bring / Despawn the spawned character". They use the synchronous persistent-character
 natives (`_CREATE_PERSISTENT_CHARACTER`, `_FORCE_SPAWN_PERSCHAR`, `_GET_PERSCHAR_PED_INDEX`, guide names).
 Run 39 confirmed the path for `player_jason`. A character is available only while the game has its
-definition loaded; the others return no handle.
+definition loaded. The others return no handle.
 
 **Weapons without the async native.** "Give weapon collection" and "Give the largest weapon collection"
 (Weapons page) use the synchronous `_GIVE_WEAPON_COLLECTION_TO_PED`. Confirmed in game (runs 47 and 50).
-A collection replaces what the ped carries, so weapons cannot be added one by one this way; single-weapon
+A collection replaces what the ped carries, so this route cannot add weapons one by one. Single-weapon
 give stays blocked (§5).
 
 ## 6. What is still missing, and why
@@ -270,19 +296,19 @@ give stays blocked (§5).
 |---|---|
 | Vehicle colours, mods, plates, extras | Looked for: the natives sorted where `SetVehicleColour…` would be all take `(Vehicle, BOOL)`. No colour or mod setter found by signature anywhere in the vehicle code regions |
 | Armour as its own value | Not a separate native. Either one of the six vitals or not present in this build |
-| Spawning and single-weapon give | Blocked (§5). The script-function call path works; creation needs a thread context in which the engine's pooled allocation works |
+| Single-weapon give | Blocked (§5). The script-function call path works; it needs the game's own script wrapper. Vehicle spawning works behind `SHVI_EXPERIMENTAL_VEHICLE=1` (§5) |
 | Explosive / fire ammo, super jump, abilities, cash, HUD toggles | No native identified |
-| Display names for weapons and models | Only hashes that scripts pass as literals are known |
+| Display names for weapons and models | Only hashes that scripts pass as literals are known. Vehicle model names (internal, not localized): 197 of 327 recovered (§5) |
 
 ## 7. Assumptions to check on first run
 
 - Argument meanings where VI added parameters: `SET_ENTITY_COORDS` flags (`false ×4, -1.0f` as most
   scripts pass), `SET_WEATHER_TYPE` flags, `SET_VEHICLE_ON_GROUND_PROPERLY`, `SET_ENTITY_COLLISION`.
-- `DELETE_VEHICLE` / `DELETE_PED` take a script reference: the trainer passes the address of a 16-byte
+- `DELETE_VEHICLE` / `DELETE_PED` take a script reference. The trainer passes the address of a 16-byte
   reference.
 - `SET_MAX_WANTED_LEVEL(5)` when "never wanted" is switched off.
 - No-clip uses GTA V's camera rotation order (2) and Euler convention.
-- Headings are radians in VI (seen in game). The spawner passes the raw heading on; the heading setter converts from degrees.
+- Headings are radians in VI (seen in game). The spawner passes the raw heading on. The heading setter converts from degrees.
 
 ## 8. Build and install
 
@@ -291,9 +317,9 @@ cmake --build build --config Release --target trainer shvi_trainer_tests
 build\Release\shvi_trainer_tests.exe
 ```
 
-`cmake --install` puts `trainer.asi` in `game\shvi\plugins`. For the full feature set copy
+`cmake --install` puts `trainer.asi` in `game\shvi\plugins`. For the full feature set, copy
 `nativedb\db\1794606036\native_table_full.json` to `<game>\shvi\natives\1794606036.json`. That replaces
 the behaviour-checked table with one whose names are mostly unchecked: see `NATIVEDB.md` §5.
 
-Adding a feature: one `Action` / `Toggle` / `Int` / `Float` / `Choice` call in `Trainer::Register()`
+To add a feature, make one `Action` / `Toggle` / `Int` / `Float` / `Choice` call in `Trainer::Register()`
 with the list of natives it calls. The tests fail if a listed native is not in the database.

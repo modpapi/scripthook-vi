@@ -1,7 +1,10 @@
 # ScriptHook VI: architecture
 
-Scope: **story mode / offline only, non-commercial.** No anti-cheat or DRM evasion, no online features. When
-protection or an online session is present, the hook stays off.
+Scope: **story mode / offline only, non-commercial.** The hook does not evade anti-cheat or DRM. It has no
+online features. When protection or an online session is present, the hook stays off.
+
+> This is a research and education project that uses reverse engineering. It shares no
+> proprietary files. See [Purpose and rules](../README.md#purpose-and-rules).
 
 ## Layers
 
@@ -36,8 +39,8 @@ protection or an online session is present, the hook stays off.
 ```
 
 **Generic vs game-specific.** Everything above the `GameProfile` seam (`src/core/game_profile.h`) knows no byte
-pattern, offset, hash or script name. A new game or build family means writing one profile. The core, the
-SDK, the managed hosts and the plugins don't change.
+pattern, offset, hash or script name. A new game or build family needs one new profile. The core, the
+SDK, the managed hosts and the plugins do not change.
 
 | Code | Generic | Game-specific |
 |---|---|---|
@@ -62,8 +65,8 @@ ranks candidates. A candidate must:
    searched for in the app folder;
 4. not be an API set (`api-ms-*`) or a side-by-side assembly (comctl32, gdiplus).
 
-Ranking prefers small, boring DLLs: dinput8 > version > winmm > winhttp > xinput. Render DLLs (dxgi, d3d12)
-come last, because Steam, RTSS, ReShade and the like hook them too. `--emit <dll> <dir>` then generates the
+Ranking prefers small, simple DLLs: dinput8 > version > winmm > winhttp > xinput. Render DLLs (dxgi, d3d12)
+come last, because Steam, RTSS, ReShade and other tools hook them too. `--emit <dll> <dir>` then generates the
 `.def` and the names list from the real DLL's export table.
 
 **What the proxy does.** All 64 export stubs are one MASM `jmp [table+N*8]` each, so a proxy is just data (the
@@ -76,8 +79,9 @@ The core, not the loader, decides whether to act. It checks the exe name and ver
 stays inert in a launcher or any other process.
 
 **Corrections to the brief.** ScriptHookV's `dinput8.dll` is an ASI loader: it loads `*.asi` files.
-`ScriptHookV.dll` is pulled in because each `.asi` links its import library and imports `scriptRegister`,
-`nativeCall` and the rest by **mangled C++ name**. ScriptHook VI doesn't use import libraries. Plugins export
+Each `.asi` links its import library and imports `scriptRegister`,
+`nativeCall` and the rest by **mangled C++ name**, so the loader pulls in `ScriptHookV.dll`. ScriptHook VI
+does not use import libraries. Plugins export
 `shvi_plugin_load` and receive a function table, so the core can be renamed or relocated without
 breaking plugins. Plugins live in `shvi\plugins\`, so they never collide with ScriptHookV `.asi` files in the
 game root.
@@ -87,11 +91,11 @@ game root.
 ### Patch-tolerant signature scanner (`src/core/pattern.h`)
 
 - **Targets with several candidates.** Each candidate is an IDA pattern plus ops: `Add`, `Rip(trailing)`,
-  `Deref`, and `ReadI32` for struct offsets read from code, as NativeMemory does. Candidates are tried in
-  order.
+  `Deref`, and `ReadI32` for struct offsets read from code, as NativeMemory does. The scanner tries the
+  candidates in order.
 - **Uniqueness and validation.** A candidate wins only if every raw match that survives the ops and the
-  validator resolves to the same value. If a candidate is ambiguous or yields nothing, the next one is tried.
-  Validators check that a table points into the image and that a function points into code.
+  validator resolves to the same value. If a candidate is ambiguous or yields nothing, the scanner tries the
+  next one. Validators check that a table points into the image and that a function points into code.
 - **Required vs optional.** Missing optional targets degrade a feature (for example the generic vector
   fix-up replaces the game's routine). Missing required targets keep the core inert. The log names the
   candidate that won, which shows which anchors survived a patch.
@@ -111,14 +115,14 @@ The profile exposes `FindTarget(hash)`, which returns a `NativeTarget`: a thunk 
 (`shvi\crossmap\<build>.txt`) rewrites hashes before lookup.
 
 The GTA VI Xbox binary has a script VM with a new ABI (research plan Q4, outcome (b)), but no native
-registry: the VM calls handlers by obfuscated code offset stored in each compiled program, so nothing in
+registry. The VM calls handlers by obfuscated code offset stored in each compiled program. Nothing in
 the exe maps names or hashes to handlers (`docs/SCRIPT_MODDING.md` §5). There are two kinds of binding:
 
-- **A VI script native,** once its address is known, is bound with `EngineTable::BindViNative`. Its thunk
+- **A VI script native,** once its address is known, binds with `EngineTable::BindViNative`. Its thunk
   rebuilds the VM's 24-byte `ViNativeContext {args*, ret*, argc, retc}` from ours.
-- **A plain engine function** found by signature is bound with `EngineTable::Bind<R(A...)>`. A generated
-  thunk unpacks the 8-byte argument slots, calls the function, and writes the result in script layout. An
-  engine `Vector3` return is widened to the 24-byte `scrVector`.
+- **A plain engine function** found by signature binds with `EngineTable::Bind<R(A...)>`. A generated
+  thunk unpacks the 8-byte argument slots, calls the function, and writes the result in script layout. The
+  thunk widens an engine `Vector3` return to the 24-byte `scrVector`.
 
 The SDK stays hash-based. Names live in their own space, `EngineHash(name) = 0x5649 << 48 | atStringHash(name)`
 (`shvi_engine_hash` in the SDK).
@@ -127,7 +131,7 @@ The SDK stays hash-based. Names live in their own space, `EngineHash(name) = 0x5
 
 - Fills a `NativeCallContext` (32 argument slots, 4 return slots), calls the handler inside `__try`, then runs
   the vector fix-up.
-- A bad argument that faults inside a native returns zeros and gets logged; it doesn't crash the game.
+- A bad argument that faults inside a native returns zeros, and the core logs it. The game does not crash.
 - Two paths:
   - **Gated** (`Invoke`, `Begin/Push/Call`), used by plugins. When the online guard is closed it calls
     nothing.
@@ -142,14 +146,14 @@ The SDK stays hash-based. Names live in their own space, `EngineHash(name) = 0x5
   on one thread, because two update groups call the same function. The core then runs the fibers on that
   thread. Whether VI natives need the current-script TLS slot (`+0x1478`) set during plugin calls is Q8.
 - **Owned thread (planned, opt-in per plugin).** Some plugins need their own script thread: entity
-  ownership, or persistence. That means creating a VI script thread object (the classes whose vtables hold
-  `script_call`, research plan Q4) and is not designed yet.
+  ownership, or persistence. That needs a VI script thread object (the classes whose vtables hold
+  `script_call`, research plan Q4). This is not designed yet.
 - **Scheduler (`src/core/fiber_scheduler.h`).**
   - One fiber per registered script. `Tick()` runs every ready fiber until it calls `Wait()`.
-  - The caller fiber is captured on every tick (the game thread may already be a fiber, and that can change
-    between ticks; SHVDN detects reloads this way).
-  - A script that throws or faults (C++ or SEH) is marked crashed and never resumed. The game and the other
-    scripts keep running.
+  - The scheduler captures the caller fiber on every tick (the game thread may already be a fiber, and that
+    can change between ticks; SHVDN detects reloads this way).
+  - The scheduler marks a script that throws or faults (C++ or SEH) as crashed and never resumes it. The game
+    and the other scripts keep running.
   - Adding and removing scripts is thread-safe; the changes apply at the next tick boundary.
 
 ## C. Own NativeDB, crossmap and dumping across versions
@@ -179,7 +183,7 @@ The SDK stays hash-based. Names live in their own space, `EngineHash(name) = 0x5
    headers (`natives.h`, C# bindings, Lua stubs) from the DB.
 5. **CI check**: every native used by the sample plugins resolves on the new build.
 
-GTA VI has no native hashes at all: handler offsets and the opcode permutation are bound to one build
+GTA VI has no native hashes at all. Handler offsets and the opcode permutation belong to one build
 (research plan Q6). The pipeline therefore keys the DB by handler identity (diffing) and emits a per-build
 `{name → handler RVA}` table that the profile binds with `BindViNative`.
 
@@ -203,11 +207,11 @@ GTA VI has no native hashes at all: handler offsets and the opcode permutation a
   (`vi_script.h` `StaticAddress`). Script callbacks only. The wrapper is `shvi::static_ptr<T>`.
 - Threading contract:
   - `native_*` work inside script fibers and inside `tick_register` callbacks, on the game thread.
-  - `script_wait` works only in fibers. In a tick callback a `WAIT` is ignored: return instead.
+  - `script_wait` works only in fibers. In a tick callback the host ignores a `WAIT`; return instead.
   - `keyboard_register` callbacks run on the game window's thread, from a `WndProc` subclass that keeps an
     ANSI window ANSI. They must not call natives.
   - The host refuses (and logs once) natives called from anywhere else. SHV crashes in that case.
-  - Tick and keyboard callbacks are SEH-guarded. One that faults is dropped instead of crashing the game.
+  - An SEH guard protects tick and keyboard callbacks. The host drops one that faults instead of crashing the game.
   - `module_unregister` removes a module's fibers, ticks and keyboard callbacks. The owner of a keyboard
     callback is the module containing `fn`.
 - `shvi.hpp` is header-only C++ sugar (`shvi::invoke<R>(hash, args...)`). It never crosses the boundary, so it
@@ -226,8 +230,8 @@ GTA VI has no native hashes at all: handler offsets and the opcode permutation a
   (timeout, then warn about a leak). That replaces SHVDN's AppDomain plus shadow copy. Load from a
   `MemoryStream` so the DLL files stay unlocked.
 
-**Execution model (the key decision).** CoreCLR isn't fiber-safe either; SHVDN learned that the hard way. Don't
-run managed code on fibers, and don't use lockstep threads by default. Instead:
+**Execution model (the key decision).** CoreCLR is not fiber-safe either; SHVDN proved that. Do not
+run managed code on fibers, and do not use lockstep threads by default. Instead:
 
 - Every managed tick runs **directly on the game thread, on its own stack, not in a fiber**. ABI 1.1 adds
   `tick_register(fn)`: plain callbacks that `OnTick` calls before the fiber scheduler runs, with natives
@@ -252,7 +256,7 @@ asks for it.
 ## F. Overlay and UI
 
 - **D3D12.**
-  - Hook `IDXGISwapChain3::Present` and `ResizeBuffers` from a dummy swapchain's vtable, using inline detours
+  - Hook `IDXGISwapChain3::Present` and `ResizeBuffers` from a dummy swapchain's vtable. Use inline detours
     so other overlays chain.
   - Capture the game's **direct** `ID3D12CommandQueue` from `ExecuteCommandLists`; D3D12 needs the queue to
     submit ImGui.
@@ -273,7 +277,7 @@ asks for it.
   `docs/SCRIPT_MODDING.md` §4.
 - **Input.** Subclass the game window's `WndProc` (`SetWindowLongPtrW`), the basis for `keyboard_register`.
   Block game input while ImGui wants focus through the game's own disable-control function
-  (`UI_DISABLE_MENU_CONTROLS`), not by eating raw input.
+  (`UI_DISABLE_MENU_CONTROLS`), not by consuming raw input.
 
 ## G. Mandatory anti-online guard (`src/core/online_guard.h`)
 
@@ -290,7 +294,7 @@ It is **fail-closed and one-way**:
 4. **Latch.** Online or Transition kills every script, and plugin native calls and `global_ptr` return zero
    or NULL for the rest of the process. There is no un-latch; restart the game. An anti-cheat module that
    appears later also latches the guard (checked every 300 ticks).
-5. **Transparency.** The hook doesn't hide from the game: clear module names, a plain log, no obfuscation. If
+5. **Transparency.** The hook does not hide from the game: clear module names, a plain log, no obfuscation. If
    Rockstar wants to detect it, it can.
 6. **Denylist (done).** `shvi\denylist.txt` holds one hash per line, generated from a NativeDB by
    namespace (NETWORK_*, the money and stat natives) and never hand-guessed. The gated invoker refuses
@@ -301,7 +305,7 @@ It is **fail-closed and one-way**:
    - For GTA VI the equivalent is likely the active content id. The Xbox exe is the `sub_story` product
      and launches modes as `americas://<content>/startContent?MODE=<mode>` (research plan Q10).
 
-The guard sits in the core, below the SDK. A plugin can't reach the unchecked path.
+The guard sits in the core, below the SDK. A plugin cannot reach the unchecked path.
 
 ---
 

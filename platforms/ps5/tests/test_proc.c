@@ -1,10 +1,10 @@
 /* Host-side unit tests for the injector's process-selection policy.
- * Compiled and run with the host cc (not prospero-clang): the policy is pure
+ * The host cc compiles and runs them, not prospero-clang. The policy is pure
  * and has no PS5 dependencies. See payload/proc_select.c.
  *
- * Review Focus #3: among several game-like processes, pick GTA VI (here, the
- * one whose comm/tdname matches), and refuse rather than guess when the match
- * is ambiguous.
+ * Review Focus #3: among several game-like processes, pick GTA VI. Here, that is
+ * the one whose comm/tdname matches. Refuse rather than guess when the match is
+ * ambiguous.
  */
 #include "../payload/proc.h"
 
@@ -21,13 +21,19 @@ static int g_failures = 0;
         }                                                                   \
     } while (0)
 
-static shvi_proc_ent ent(pid_t pid, const char *comm, const char *tdname) {
+static shvi_proc_ent ent_full(pid_t pid, const char *comm, const char *tdname,
+                              const char *title) {
     shvi_proc_ent e;
     memset(&e, 0, sizeof(e));
     e.pid = pid;
     snprintf(e.comm, sizeof(e.comm), "%s", comm);
     snprintf(e.tdname, sizeof(e.tdname), "%s", tdname);
+    snprintf(e.title, sizeof(e.title), "%s", title);
     return e;
+}
+
+static shvi_proc_ent ent(pid_t pid, const char *comm, const char *tdname) {
+    return ent_full(pid, comm, tdname, "");
 }
 
 static void test_single_match_by_comm(void) {
@@ -55,7 +61,7 @@ static void test_match_by_tdname(void) {
 }
 
 static void test_skips_self(void) {
-    /* The injector itself runs as eboot.bin-style homebrew; never pick self. */
+    /* The injector itself runs as eboot.bin-style homebrew. Never pick self. */
     shvi_proc_ent list[] = {
         ent(50, "eboot.bin", "payload"),  /* this is us (self_pid 50) */
         ent(101, "eboot.bin", "MainThread"),
@@ -102,6 +108,48 @@ static void test_self_excluded_leaves_single_match(void) {
     CHECK(amb == 0);
 }
 
+static void test_hardware_media_core_shares_tdname(void) {
+    /* The real GTA VI lineup (from the on-console probe). The game is pid 149
+     * (comm AND tdname "eboot.bin"). But SceMediaCoreServer (pid 64) borrows
+     * "eboot.bin" as its main-thread name. Equal weighting of comm and tdname
+     * made this ambiguous, and the loader reported "game process not found".
+     * The game must win, because comm is the stronger signal. */
+    shvi_proc_ent list[] = {
+        ent_full(64, "SceMediaCoreServer", "eboot.bin", "NPXS40039"),
+        ent_full(149, "eboot.bin", "eboot.bin", "PPSA38500"),
+    };
+    int amb = 123;
+    pid_t pid = shvi_select_game_pid(list, 2, "eboot.bin", 1, &amb);
+    CHECK(pid == 149);
+    CHECK(amb == 0);
+}
+
+static void test_title_id_selects_game(void) {
+    /* Targeting by the app title id is unambiguous even when several processes
+     * share a comm/tdname. It is the strongest signal, so it is tried first. */
+    shvi_proc_ent list[] = {
+        ent_full(64, "SceMediaCoreServer", "eboot.bin", "NPXS40039"),
+        ent_full(149, "eboot.bin", "eboot.bin", "PPSA38500"),
+    };
+    int amb = 123;
+    pid_t pid = shvi_select_game_pid(list, 2, "PPSA38500", 1, &amb);
+    CHECK(pid == 149);
+    CHECK(amb == 0);
+}
+
+static void test_tdname_still_matches_when_no_comm_match(void) {
+    /* The fallback must survive: if nothing matches by title or comm, a unique
+     * tdname match is still accepted. */
+    shvi_proc_ent list[] = {
+        ent_full(200, "eboot.bin", "GTA6", "PPSA38500"),
+        ent_full(201, "SceSysCore", "SceSysCore", "NPXS40001"),
+    };
+    int amb = 123;
+    pid_t pid = shvi_select_game_pid(list, 2, "GTA6", 1, &amb);
+    CHECK(pid == 200);
+    CHECK(amb == 0);
+}
+
 int main(void) {
     test_single_match_by_comm();
     test_match_by_tdname();
@@ -109,6 +157,9 @@ int main(void) {
     test_no_match_returns_minus1();
     test_ambiguous_refuses();
     test_self_excluded_leaves_single_match();
+    test_hardware_media_core_shares_tdname();
+    test_title_id_selects_game();
+    test_tdname_still_matches_when_no_comm_match();
 
     if (g_failures) {
         printf("%d check(s) failed\n", g_failures);

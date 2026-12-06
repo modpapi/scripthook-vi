@@ -44,9 +44,11 @@
 #include "games/gta6/gta6_mode.h"
 #include "games/gta6/vi_ecs.h"
 #include "games/gta6/vi_script.h"
+#include "games/gta6/vi_vehicle_experiment.h"
 #include "games/gta6/vi_thread_context.h"
 #include "games/gta6/vi_ui_adapters.h"
 #include "core/native_table.h"
+#include "engine/draw.h"
 
 #include <unordered_map>
 #include "shvi/shvi.h"
@@ -468,6 +470,121 @@ void CensusProgram(void* program) {
     std::fflush(g_census.out);
 }
 
+// Only allocated diagnostic bytecode is written. Existing code, sizes and frame PCs stay intact.
+bool ExperimentalVehicleEnabled() {
+    const char* value = std::getenv("SHVI_EXPERIMENTAL_VEHICLE");
+    return value && std::strcmp(value, "1") == 0;
+}
+bool SehVehicleDonor(std::uintptr_t program, std::uint8_t* donor, std::uintptr_t* code) {
+    __try {
+        namespace ve = gta6::vehicle_experiment;
+        const auto count = *reinterpret_cast<const std::uint32_t*>(program + 0x2C);
+        const auto types = *reinterpret_cast<const std::uintptr_t*>(program + 0x30);
+        if (!types || count <= ve::kTaskType ||
+            *reinterpret_cast<const std::uint32_t*>(program + 0xF8) != ve::kCodeSize) return false;
+        const auto record = types + ve::kTaskType * gta6::script::type::kStride;
+        const auto base = *reinterpret_cast<const std::uintptr_t*>(record + 0x20);
+        if (!base || !ve::ValidTaskType(*reinterpret_cast<const std::uint32_t*>(record + 0x1C),
+                                      *reinterpret_cast<const std::uint32_t*>(record + 0x34),
+                                      *reinterpret_cast<const std::uint32_t*>(base + 0x1C))) return false;
+        *code = *reinterpret_cast<const std::uintptr_t*>(program + 0xE8);
+        if (!*code) return false;
+        std::memcpy(donor, reinterpret_cast<const void*>(*code + ve::kPedOffset), ve::kPedWrapper.size());
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// Last 256 bytes of the committed read-write view holding the program's end; they and at least 4 KiB
+// before them must be zero. The program ends at the larger of its code end and its import table end.
+bool SehVehicleTail(std::uintptr_t program, std::uintptr_t code, const std::uint8_t* bytes, std::size_t n,
+                    std::uintptr_t* out) {
+    __try {
+        namespace ve = gta6::vehicle_experiment;
+        const auto imports = *reinterpret_cast<const std::uintptr_t*>(program + gta6::script::program::kImports);
+        const auto importCount = *reinterpret_cast<const std::uint32_t*>(program + gta6::script::program::kImportCount);
+        std::uintptr_t last = code + ve::kCodeSize;
+        if (imports > last && importCount < 4096) last = std::max(last, imports + importCount * 24u);
+        MEMORY_BASIC_INFORMATION memory{};
+        if (!VirtualQuery(reinterpret_cast<void*>(last), &memory, sizeof(memory)) || memory.State != MEM_COMMIT ||
+            memory.Protect != PAGE_READWRITE) return false;
+        const auto regionEnd = reinterpret_cast<std::uintptr_t>(memory.BaseAddress) + memory.RegionSize;
+        const auto stub = regionEnd - 0x100;
+        if (stub < last + 0x1000 || stub - code > UINT32_MAX) return false;
+        const auto* p = reinterpret_cast<const std::uint8_t*>(stub - 0x1000);
+        bool zero = true, ours = std::equal(bytes, bytes + n, reinterpret_cast<const std::uint8_t*>(stub));
+        for (std::size_t i = 0; i < 0x1100 && !ours; ++i) zero = zero && p[i] == 0;
+        if (!zero && !ours) return false;
+        if (!ours) std::memcpy(reinterpret_cast<void*>(stub), bytes, n);
+        *out = stub;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool VehicleStubOffset(std::uintptr_t program, std::uint32_t* offset) {
+    namespace ve = gta6::vehicle_experiment;
+    std::array<std::uint8_t, ve::kPedWrapper.size()> donor{};
+    std::uintptr_t code = 0;
+    if (!SehVehicleDonor(program, donor.data(), &code)) {
+        SHVI_LOG("vehicle experiment: program or task metadata validation failed");
+        return false;
+    }
+    auto bytes = ve::Build(donor.data(), donor.size());
+    if (!bytes) {
+        SHVI_LOG("vehicle experiment: donor bytecode differs from expected wrapper");
+        return false;
+    }
+    struct Stub { std::uintptr_t code; std::uint32_t offset; };
+    static std::mutex mutex;
+    static std::unordered_map<std::uintptr_t, Stub> stubs;
+    std::lock_guard lock(mutex);
+    if (auto i = stubs.find(program); i != stubs.end() && i->second.code == code) {
+        *offset = i->second.offset;
+        return true;
+    }
+    SYSTEM_INFO info{};
+    GetSystemInfo(&info);
+    const auto granularity = static_cast<std::uintptr_t>(info.dwAllocationGranularity);
+    const auto end = code + UINT32_MAX;
+    auto candidate = (code + ve::kCodeSize + granularity - 1) & ~(granularity - 1);
+    while (candidate < end && end - candidate >= info.dwPageSize) {
+        MEMORY_BASIC_INFORMATION memory{};
+        if (!VirtualQuery(reinterpret_cast<void*>(candidate), &memory, sizeof(memory))) break;
+        if (memory.State == MEM_FREE) {
+            void* stub = VirtualAlloc(reinterpret_cast<void*>(candidate), info.dwPageSize,
+                                      MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            if (stub) {
+                const auto address = reinterpret_cast<std::uintptr_t>(stub);
+                if (address < code || address - code > UINT32_MAX) {
+                    VirtualFree(stub, 0, MEM_RELEASE);
+                    return false;
+                }
+                std::memcpy(stub, bytes->data(), bytes->size());
+                DWORD old = 0;
+                if (!VirtualProtect(stub, info.dwPageSize, PAGE_READONLY, &old)) {
+                    VirtualFree(stub, 0, MEM_RELEASE);
+                    return false;
+                }
+                *offset = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(stub) - code);
+                stubs[program] = {code, *offset}; // The VM may retain the bytecode, so keep it for the process.
+                SHVI_LOG("vehicle experiment: standalone wrapper offset 0x%X, original code unchanged", *offset);
+                return true;
+            }
+        }
+        const auto next = reinterpret_cast<std::uintptr_t>(memory.BaseAddress) + memory.RegionSize;
+        if (next <= candidate || next > end) break;
+        candidate = (next + granularity - 1) & ~(granularity - 1);
+    }
+    // Emulated guest memory reserves the whole window, so nothing is MEM_FREE. Fall back to the zero
+    // tail of the committed view that ends the program (after its import table), far from its last byte.
+    std::uintptr_t tail = 0;
+    if (!SehVehicleTail(program, code, bytes->data(), bytes->size(), &tail)) {
+        SHVI_LOG("vehicle experiment: no free page near the code and no usable zero tail");
+        return false;
+    }
+    *offset = static_cast<std::uint32_t>(tail - code);  // not cached: re-checked on every call
+    SHVI_LOG("vehicle experiment: wrapper in program tail at %p, offset 0x%X, original code unchanged",
+             reinterpret_cast<void*>(tail), *offset);
+    return true;
+}
+
 // Linked programs by name hash, for ABI 1.6 script_function_call. Programs stay loaded for the session
 // in this build; a relinked name replaces its entry.
 std::mutex g_programsMu;
@@ -844,7 +961,9 @@ std::int64_t ScriptCallDetour(void* thread, void* fn, std::uint32_t argc, const 
     // creation still faults in the pooled allocator, so the proven placement stays.
     ++depth;
     std::int64_t r = g_call.original(thread, fn, argc, args, ret, retc);
-    if (--depth == 0) {
+    // A plugin's VM call can invoke another script while this thread is servicing
+    // the outer tick. Keep its borrowed thread available for subsequent calls.
+    if (--depth == 0 && !t_tickThread) {
         t_tickThread = thread;  // idle between the game's own calls: ABI 1.6 may run script functions on it
         TickAfterScriptCall();
         t_tickThread = nullptr;
@@ -899,13 +1018,67 @@ std::uintptr_t EngineTlsBlock() {
 
 // T2.8: UI_DISABLE_MENU_CONTROLS, once DISABLE_CONTROL_ACTION is bound from the native table.
 rage::ViNativeHandler g_disableControlAction = nullptr;
-void UiDisableMenuControls() { gta6::DisableControls(g_disableControlAction); }
+class Gta6Controls final : public draw::Platform {
+public:
+    void DisableMenuControls() override { gta6::DisableControls(g_disableControlAction); }
+};
+Gta6Controls g_controls;
 
 std::uint64_t NowUs() {
     static LARGE_INTEGER freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f; }();
     LARGE_INTEGER c;
     QueryPerformanceCounter(&c);
     return static_cast<std::uint64_t>(c.QuadPart) * 1000000ull / static_cast<std::uint64_t>(freq.QuadPart);
+}
+
+// The registration service belongs to the main story VM. Request one tick on its
+// thread if the menu was opened on another worker. Keep regular menu ticks alive.
+constexpr std::uint32_t kMainStory = 0x5B5EEFFEu;
+std::atomic<bool> g_wantStoryTick{false};
+
+bool IsMainStoryTick() {
+    __try {
+        const auto t = reinterpret_cast<std::uintptr_t>(t_tickThread);
+        const auto root = t ? gta6::script::ThreadView(t).RootProgram() : 0;
+        return root && gta6::script::ProgramView(root).NameHash() == kMainStory;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+bool IsStoryObject(std::uintptr_t object, std::uint32_t program, std::uint32_t typeIndex) {
+    if (!object) return false;
+    const auto type = *reinterpret_cast<const std::uintptr_t*>(object);
+    if (!type) return false;
+    const auto owner = *reinterpret_cast<const std::uintptr_t*>(type + 0x50);
+    if (!owner || gta6::script::ProgramView(owner).NameHash() != program ||
+        gta6::script::ProgramView(owner).TypeCount() <= typeIndex) return false;
+    const auto types = *reinterpret_cast<const std::uintptr_t*>(owner + 0x30);
+    return type == types + typeIndex * 136ull;
+}
+
+std::uint32_t JasonVehicleItemSerial(std::uintptr_t item) {
+    __try {
+        // The vehicle inventory detail returned by the engine has type 0x7bee
+        // in 08D17348 (48391B87 local type 0x972). Payload follows its type pointer.
+        if (!IsStoryObject(item, 0x48391B87u, 0x972)) return 0;
+        const auto* data = reinterpret_cast<const std::uint32_t*>(item + sizeof(std::uintptr_t));
+        return data[2] == 0x072B3FF4u && (data[7] & (1u << 11)) ? data[3] : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+std::uint64_t JasonVehicleService() {
+    if (!IsMainStoryTick()) {
+        g_wantStoryTick.store(true, std::memory_order_relaxed);
+        return 1;  // Wait for the owning thread. Nothing retained across callbacks.
+    }
+    __try {
+        const auto cell = gta6::script::StaticAddress(reinterpret_cast<std::uintptr_t>(t_tickThread),
+                                                       0x08D17348u, 0x4868);
+        const auto services = cell ? *reinterpret_cast<const std::uintptr_t*>(cell) : 0;
+        if (!IsStoryObject(services, 0xC3607FD5u, 0x41A)) return 0;
+        const auto manager = *reinterpret_cast<const std::uintptr_t*>(services + 0x58);
+        if (!IsStoryObject(manager, 0x0E8E47D1u, 0x4D1)) return 0;
+        return *reinterpret_cast<const std::uint32_t*>(manager + 0x124) == 0x072B3FF4u ? manager : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
 // Runs after each outermost script_call. The gate pins the first thread and spaces ticks
@@ -917,7 +1090,9 @@ void TickAfterScriptCall() {
     static std::atomic_flag busy = ATOMIC_FLAG_INIT;
     if (busy.test_and_set(std::memory_order_acquire)) return;
     struct Release { ~Release() { busy.clear(std::memory_order_release); } } release;
-    if (!g_vi.gate.Allow(GetCurrentThreadId(), NowUs())) return;
+    const bool storyTick = g_wantStoryTick.load(std::memory_order_relaxed) && IsMainStoryTick() &&
+                           g_wantStoryTick.exchange(false, std::memory_order_relaxed);
+    if (!g_vi.gate.Allow(GetCurrentThreadId(), NowUs()) && !storyTick) return;
     std::uint64_t n = ticks.fetch_add(1, std::memory_order_relaxed);
     if (n == 0) SHVI_LOG("gta6: first tick (after script_call, thread %lu)", GetCurrentThreadId());
     // T1.4 runtime check: script_call rate per tick (async continuations resume through it).
@@ -1150,6 +1325,17 @@ public:
         if (!prog) return SHVI_E_NOT_READY;
         ProgramInfo pi{};
         if (!ReadProgram(prog, &pi) || !pi.valid || pi.name != program) return SHVI_E_NOT_READY;
+        if (offset == gta6::vehicle_experiment::kSentinel) {
+            SHVI_LOG("vehicle experiment: gate enabled=%d build=%u program=%08X argc=%u retc=%u",
+                     ExperimentalVehicleEnabled(), build_, program, argc, retc);
+            if (!ExperimentalVehicleEnabled() || build_ != 1794606036u ||
+                program != gta6::vehicle_experiment::kProgram || argc != 13 || retc != 1 ||
+                !VehicleStubOffset(prog, &offset)) {
+                SHVI_LOG("vehicle experiment: validation or allocation refused; no native was called");
+                return SHVI_E_UNSUPPORTED;
+            }
+            SHVI_LOG("vehicle experiment: calling standalone VM wrapper, 13 arguments; engine acceptance unverified");
+        }
         ScriptFnRef ref{offset, 0, prog};
         static std::atomic<int> logged{0};
         if (logged.fetch_add(1) < 16)
@@ -1279,12 +1465,12 @@ private:
     // T2.3: <game>\shvi\natives\<PE timestamp>.json, e.g. the repo's
     // crossmap/gta6_xbox_1.0.2.1.json installed as natives\1794606036.json.
     void LoadNativeTable(const HostInfo& host, const pe::Module& exe) {
-        // T7.1: the draw names go to the core's overlay draw list whether or not a native table loads.
-        engine_.Bind<void(float, float, float, float, std::uint32_t)>(EngineHash("UI_DRAW_RECT"), &gta6::UiDrawRect);
+        // T7.1: the draw names go to the shared draw list (engine/draw.h) whether or not a native table loads.
+        engine_.Bind<void(float, float, float, float, std::uint32_t)>(EngineHash("UI_DRAW_RECT"), &draw::Rect);
         engine_.Bind<void(const char*, float, float, float, std::int32_t, std::uint32_t, std::int32_t)>(
-            EngineHash("UI_DRAW_TEXT"), &gta6::UiDrawText);
+            EngineHash("UI_DRAW_TEXT"), &draw::Text);
         auto logUi = [] {
-            SHVI_LOG("gta6: UI_DISABLE_MENU_CONTROLS %s; UI_DRAW_RECT/UI_DRAW_TEXT bound to the overlay draw list",
+            SHVI_LOG("gta6: UI_DISABLE_MENU_CONTROLS %s; UI_DRAW_RECT/UI_DRAW_TEXT bound to the shared draw list",
                      g_disableControlAction ? "bound to DISABLE_CONTROL_ACTION" : "unbound");
         };
         std::wstring path = host.exeDir + L"\\shvi\\natives\\" + std::to_wstring(build_) + L".json";
@@ -1301,11 +1487,16 @@ private:
             return id;
         };
         NativeBindReport rep = BindNativeTable(t, build_, exe.image.begin, exe.image.size, readId, engine_);
+        if (build_ == 1794606036u && g_call.original) {
+            engine_.Bind<std::uint64_t()>(EngineHash("VI_GET_JASON_VEHICLE_SERVICE"), &JasonVehicleService);
+            engine_.Bind<std::uint32_t(std::uintptr_t)>(EngineHash("VI_GET_JASON_VEHICLE_ITEM_SERIAL"), &JasonVehicleItemSerial);
+        }
         SHVI_LOG("gta6: %s", rep.log.c_str());
         NativeTarget dca = engine_.Find(EngineHash("DISABLE_CONTROL_ACTION"));
         if (dca.thunk == &detail::ViNativeThunk && dca.fn) {
             g_disableControlAction = reinterpret_cast<rage::ViNativeHandler>(dca.fn);
-            engine_.Bind<void()>(EngineHash("UI_DISABLE_MENU_CONTROLS"), &UiDisableMenuControls);
+            draw::SetPlatform(&g_controls);
+            engine_.Bind<void()>(EngineHash("UI_DISABLE_MENU_CONTROLS"), &draw::DisableMenuControls);
         }
         logUi();
     }

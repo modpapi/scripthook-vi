@@ -10,8 +10,8 @@
  *   Square              -> Numpad5   (alternate select)
  *   Triangle            -> Numpad0   (alternate back)
  *
- * While the menu combo's L1 is held, the d-pad and face buttons are still reported, so a mod can
- * also read raw combos. Bits follow the ScePadData button mask used by PS4/PS5 homebrew.
+ * The d-pad and face buttons are still reported while the menu combo's L1 is held. So a mod can also
+ * read raw combos. The bits follow the ScePadData button mask used by PS4/PS5 homebrew.
  */
 #ifndef SHVI_PS5_PAD_MAP_H
 #define SHVI_PS5_PAD_MAP_H
@@ -37,6 +37,11 @@ extern "C" {
 #define SHVI_PAD_CIRCLE   0x00002000u
 #define SHVI_PAD_CROSS    0x00004000u
 #define SHVI_PAD_SQUARE   0x00008000u
+
+/* What the menu takes from the game while a script calls UI_DISABLE_MENU_CONTROLS (shvi/vi_ui.hpp):
+ * the d-pad and face buttons. This is like a PS4 menu that disables INPUT_FRONTEND_*. */
+#define SHVI_PAD_MENU_MASK (SHVI_PAD_UP | SHVI_PAD_DOWN | SHVI_PAD_LEFT | SHVI_PAD_RIGHT | SHVI_PAD_CROSS | \
+                            SHVI_PAD_CIRCLE | SHVI_PAD_SQUARE | SHVI_PAD_TRIANGLE)
 
 typedef void (*shvi_pad_emit_fn)(uint32_t vk, int is_down, void* user);
 

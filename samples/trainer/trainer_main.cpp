@@ -17,7 +17,6 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <fstream>
 #include <string>
 #include <vector>
 
@@ -37,6 +36,30 @@ void OnKey(std::uint32_t vk, int isDown, void* user) {
     shvi::ui::InputQueue::OnKey(vk, isDown, user);
 }
 
+// The lines of a text file without their '\n' (like std::getline), or false if it cannot be opened. stdio, not
+// <fstream>: iostreams pull libc++'s whole locale machinery into the PS5 image, which must fit in the few MiB
+// GTA VI leaves free.
+bool ReadLines(const std::string& path, std::vector<std::string>& out) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::string line;
+    char buf[512];
+    bool any = false;
+    while (std::fgets(buf, sizeof(buf), f)) {
+        line += buf;
+        any = true;
+        if (!line.empty() && line.back() == '\n') {
+            line.pop_back();
+            out.push_back(std::move(line));
+            line.clear();
+            any = false;
+        }
+    }
+    if (any) out.push_back(std::move(line));
+    std::fclose(f);
+    return true;
+}
+
 // Unattended test: shvi\trainer_autorun.txt, one step per line: "<seconds> <feature id> [on|off|number]".
 // Seconds count from the first frame in which the player ped exists. Each step and a status line every
 // ten seconds go to shvi.log, so a run can be judged from the log alone.
@@ -47,8 +70,9 @@ struct AutoStep {
 };
 std::vector<AutoStep> LoadAutorun(const std::string& shviDir) {
     std::vector<AutoStep> steps;
-    std::ifstream in(shviDir + "trainer_autorun.txt");
-    for (std::string line; std::getline(in, line);) {
+    std::vector<std::string> lines;
+    ReadLines(shviDir + "trainer_autorun.txt", lines);
+    for (const std::string& line : lines) {
         if (line.empty() || line[0] == '#') continue;
         AutoStep st;
         char id[96] = {}, arg[64] = {};
@@ -138,16 +162,15 @@ struct CommandFile {
     void Step(trainer::Trainer& t, std::uint32_t now) {
         if (queue.empty() && now - lastPoll > 500) {
             lastPoll = now;
-            std::ifstream in(path);
-            if (!in) return;
-            for (std::string line; std::getline(in, line);) {
+            std::vector<std::string> lines;
+            if (!ReadLines(path, lines)) return;
+            for (std::string& line : lines) {
                 while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
                 if (line.empty() || line[0] == '#') continue;
                 char id[96] = {}, arg[64] = {};
                 if (line.rfind("call ", 0) == 0) queue.emplace_back("call", line);
                 else if (std::sscanf(line.c_str(), "%95s %63s", id, arg) >= 1) queue.emplace_back(id, arg);
             }
-            in.close();
             std::remove(path.c_str());
         }
         while (!queue.empty() && now >= resumeAt) {
@@ -177,13 +200,14 @@ void ScriptMain(void*) {
     }
     // Optional model list for the spawner: shvi\trainer_models.txt, one model name or 0xHASH per line.
     {
-        std::ifstream in(shviDir + "trainer_models.txt");
-        std::vector<std::string> models;
-        for (std::string line; std::getline(in, line);) {
+        std::vector<std::string> lines, models;
+        ReadLines(shviDir + "trainer_models.txt", lines);
+        for (std::string& line : lines) {
             while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
             if (!line.empty()) models.push_back(line);
         }
         t.SetModelList(models);
+        t.SetModelFile(shviDir + "trainer_models.txt");
     }
 
     std::vector<AutoStep> autorun = LoadAutorun(shviDir);
@@ -264,7 +288,7 @@ void ScriptMain(void*) {
         }
         if (menu->IsOpen()) vi::DisableMenuControls();
 
-        if (t.settings.showStatus && !t.Status().empty()) {  // a small dark pill at the top left
+        if ((t.settings.showStatus || t.HasNotice()) && !t.Status().empty()) {  // a small dark pill at the top left
             ui::DrawCmd bg, d;
             d.kind = ui::DrawCmd::Text;
             d.text = t.Status();

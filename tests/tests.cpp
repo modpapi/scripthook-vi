@@ -16,6 +16,7 @@
 #include "core/pe.h"
 #include "shvi/shvi.hpp"
 #include "games/gta6/vi_script.h"
+#include "games/gta6/vi_vehicle_experiment.h"
 #include "core/game_ready.h"
 #include "games/gta6/vi_ecs.h"
 #include "games/gta6/vi_thread_context.h"
@@ -23,7 +24,7 @@
 #include "core/json.h"
 #include "core/native_table.h"
 #include "core/trampoline.h"
-#include "core/overlay_drawlist.h"
+#include "engine/draw.h"
 #include "core/host_info.h"
 #include "shvi/natives_vi.hpp"
 #include "shvi/vi_ui.hpp"
@@ -993,6 +994,47 @@ TEST(vi_handler_id_reads_the_self_identification_prologue) {
     CHECK(!vs::HandlerId(f.data(), f.size() - 10));
 }
 
+TEST(vi_handler_id_handles_long_register_saves) {
+    // Two pushes, a 4-byte stack allocation and three 6-byte spills put the guard at +0x18.
+    std::vector<std::uint8_t> shortSpills{0x56, 0x57, 0x48, 0x83, 0xEC, 0x60};
+    for (int disp : {0x20, 0x30, 0x40}) {
+        shortSpills.insert(shortSpills.end(), {0xC5, 0xF8, 0x29, 0x74, 0x24,
+                                              static_cast<std::uint8_t>(disp)});
+    }
+
+    // Three pushes, a 7-byte stack allocation and six 9-byte spills put it at +0x40.
+    std::vector<std::uint8_t> longSpills{0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0, 2, 0, 0};
+    for (int disp : {0x80, 0x90, 0xA0, 0xB0, 0xC0, 0xD0}) {
+        longSpills.insert(longSpills.end(), {0xC5, 0x78, 0x29, 0x84, 0x24,
+                                            static_cast<std::uint8_t>(disp), 0, 0, 0});
+    }
+    const std::uint64_t id = 0x123456789ABCDEF0ull;
+    auto appendGuard = [id](std::vector<std::uint8_t>& f) {
+        f.insert(f.end(), {0x83, 0x79, 0x10, 0x00, 0x78, 0x01, 0xC3, 0x48, 0x8B, 0x01, 0x48, 0xB9});
+        for (int i = 0; i < 8; ++i) f.push_back(static_cast<std::uint8_t>(id >> (8 * i)));
+    };
+    appendGuard(shortSpills);
+    appendGuard(longSpills);
+    CHECK(vs::HandlerId(shortSpills.data(), shortSpills.size()) == id);
+    CHECK(vs::HandlerId(longSpills.data(), longSpills.size()) == id);
+    CHECK(!vs::HandlerId(longSpills.data(), 0x3F));  // truncated spill
+    CHECK(!vs::HandlerId(longSpills.data(), longSpills.size() - 1));  // truncated ID
+
+    auto decoy = longSpills;
+    const std::uint8_t compare[] = {0x83, 0x79, 0x10, 0x00};
+    std::memcpy(decoy.data() + 0x3C, compare, sizeof compare);  // inside the last spill's displacement
+    std::memset(decoy.data() + 0x40, 0x90, sizeof compare);
+    CHECK(!vs::HandlerId(decoy.data(), decoy.size()));
+
+    auto outside = longSpills;
+    outside.insert(outside.begin(), 0x55);  // a real guard at +0x41, past the supported prologue
+    CHECK(!vs::HandlerId(outside.data(), outside.size()));
+
+    auto badBranch = longSpills;
+    badBranch[0x45] = 0x7F;
+    CHECK(!vs::HandlerId(badBranch.data(), badBranch.size()));
+}
+
 TEST(vi_type_handles_and_builtin_names) {
     CHECK(vs::Classify(0x80000000u) == vs::TypeKind::Builtin);
     CHECK(vs::Classify(0xC0000007u) == vs::TypeKind::Dynamic);
@@ -1676,51 +1718,9 @@ TEST(generated_natives_pack_entities_and_vectors_into_cells) {
     CHECK(n::PAD::IS_CONTROL_JUST_PRESSED(0, Joaat("INPUT_FRONTEND_ACCEPT")) && pushed[1] == Joaat("INPUT_FRONTEND_ACCEPT"));
 }
 
-// ------------------------------------------------------------------ overlay draw list (T7.1)
-TEST(drawlist_publish_moves_back_to_front) {
-    overlay::DrawList d;
-    d.AddRect(0.1f, 0.2f, 0.3f, 0.4f, 0xFF0000FFu);
-    d.AddText("hi", 0.5f, 0.5f, 0.35f, 0xFFFFFFFFu, 1);
-    CHECK(d.Front() && d.Front()->empty());
-    d.Publish();
-    auto f = d.Front();
-    CHECK(f->size() == 2);
-    if (f->size() == 2) {
-        CHECK((*f)[0].kind == overlay::DrawItem::Kind::Rect && (*f)[0].x == 0.1f && (*f)[0].rgba == 0xFF0000FFu);
-        CHECK((*f)[1].kind == overlay::DrawItem::Kind::Text && (*f)[1].text == "hi" && (*f)[1].align == 1);
-    }
-    d.Publish();
-    CHECK(d.Front()->empty());
-}
-
-TEST(drawlist_front_survives_publish) {
-    overlay::DrawList d;
-    d.AddRect(0.5f, 0, 0, 0, 1);
-    d.Publish();
-    auto f = d.Front();
-    std::uint64_t gen = d.Generation();
-    d.AddRect(0.7f, 0, 0, 0, 2);
-    d.AddRect(0.8f, 0, 0, 0, 3);
-    d.Publish();
-    CHECK(d.Generation() == gen + 1);
-    CHECK(f->size() == 1 && (*f)[0].x == 0.5f);
-    CHECK(d.Front()->size() == 2);
-}
-
-TEST(drawlist_clear_drops_pending) {
-    overlay::DrawList d;
-    d.AddRect(0.1f, 0.1f, 0.1f, 0.1f, 1);
-    d.Publish();
-    d.AddRect(0.2f, 0.2f, 0.2f, 0.2f, 1);
-    std::uint64_t gen = d.Generation();
-    d.Clear();
-    CHECK(d.Front()->empty() && d.Generation() == gen + 1);
-    d.Publish();
-    CHECK(d.Front()->empty());
-}
-
+// ------------------------------------------------------------------ shared draw list (engine/draw.h; the rest in tests/engine)
 TEST(drawlist_concurrent_no_torn_frames) {
-    overlay::DrawList d;
+    draw::DrawList d;
     std::atomic<bool> done{false};
     std::atomic<int> mismatches{0}, reads{0};
     std::thread consumer([&] {
@@ -1742,7 +1742,7 @@ TEST(drawlist_concurrent_no_torn_frames) {
     CHECK(d.Front()->size() == 9999 % 7 + 1);
 }
 
-// ------------------------------------------------------------------ UI_DRAW_* -> overlay draw list (T7.1)
+// ------------------------------------------------------------------ UI_DRAW_* -> shared draw list (T7.1)
 static void CallEngine(const EngineTable& t, const char* name, std::vector<std::uint64_t> args) {
     NativeTarget nt = t.Find(EngineHash(name));
     std::uint64_t ret[4] = {};
@@ -1754,14 +1754,14 @@ static void CallEngine(const EngineTable& t, const char* name, std::vector<std::
 }
 static EngineTable MakeUiDrawTable() {
     EngineTable t;
-    t.Bind<void(float, float, float, float, std::uint32_t)>(EngineHash("UI_DRAW_RECT"), &gta6::UiDrawRect);
+    t.Bind<void(float, float, float, float, std::uint32_t)>(EngineHash("UI_DRAW_RECT"), &draw::Rect);
     t.Bind<void(const char*, float, float, float, std::int32_t, std::uint32_t, std::int32_t)>(
-        EngineHash("UI_DRAW_TEXT"), &gta6::UiDrawText);
+        EngineHash("UI_DRAW_TEXT"), &draw::Text);
     return t;
 }
 
 TEST(ui_draw_adapters_fill_drawlist) {
-    auto& d = overlay::GlobalDrawList();
+    auto& d = draw::List();
     d.Clear();
     EngineTable t = MakeUiDrawTable();
     CallEngine(t, "UI_DRAW_RECT", {shvi_f2u(0.25f), shvi_f2u(0.5f), shvi_f2u(0.1f), shvi_f2u(0.2f), 0x11223344u});
@@ -1772,9 +1772,9 @@ TEST(ui_draw_adapters_fill_drawlist) {
     auto f = d.Front();
     CHECK(f->size() == 2);
     if (f->size() == 2) {
-        CHECK((*f)[0].kind == overlay::DrawItem::Kind::Rect && (*f)[0].x == 0.25f && (*f)[0].h == 0.2f &&
+        CHECK((*f)[0].kind == draw::Item::Kind::Rect && (*f)[0].x == 0.25f && (*f)[0].h == 0.2f &&
               (*f)[0].rgba == 0x11223344u);
-        CHECK((*f)[1].kind == overlay::DrawItem::Kind::Text && (*f)[1].text == "MENU" && (*f)[1].scale == 0.4f &&
+        CHECK((*f)[1].kind == draw::Item::Kind::Text && (*f)[1].text == "MENU" && (*f)[1].scale == 0.4f &&
               (*f)[1].align == 2 && (*f)[1].x == 0.9f);
     }
     // align is clamped to 0..2
@@ -1788,27 +1788,27 @@ TEST(ui_draw_adapters_fill_drawlist) {
 }
 
 TEST(ui_draw_text_null_and_long) {
-    auto& d = overlay::GlobalDrawList();
+    auto& d = draw::List();
     d.Clear();
-    gta6::UiDrawText(nullptr, 0.1f, 0.1f, 0.35f, 0, 0xFFFFFFFFu, 0);
+    draw::Text(nullptr, 0.1f, 0.1f, 0.35f, 0, 0xFFFFFFFFu, 0);
     d.Publish();
     CHECK(d.Front()->empty());
     std::string longText(5000, 'x');
-    gta6::UiDrawText(longText.c_str(), 0.1f, 0.1f, 0.35f, 0, 0xFFFFFFFFu, 0);
+    draw::Text(longText.c_str(), 0.1f, 0.1f, 0.35f, 0, 0xFFFFFFFFu, 0);
     d.Publish();
     CHECK(d.Front()->size() == 1 && d.Front()->at(0).text.size() == 5000);
     d.Clear();
 }
 
 TEST(ui_draw_cleared_when_gate_closes) {
-    auto& d = overlay::GlobalDrawList();
+    auto& d = draw::List();
     d.AddRect(0.1f, 0.1f, 0.1f, 0.1f, 1);
-    overlay::FinishTickDrawList(true);
+    draw::FinishTick(true);
     CHECK(d.Front()->size() == 1);
     d.AddRect(0.2f, 0.2f, 0.2f, 0.2f, 1);
-    overlay::FinishTickDrawList(false);
+    draw::FinishTick(false);
     CHECK(d.Front()->empty());
-    overlay::FinishTickDrawList(true);
+    draw::FinishTick(true);
     CHECK(d.Front()->empty());
 }
 
@@ -1903,6 +1903,36 @@ TEST(victory_title_info_rejects_bad) {
     VictoryTitleInfo bigger = ok;
     bigger.struct_size = 48;  // a newer VIctory with more fields is fine
     CHECK(ValidateTitleInfo(&bigger) == SHVI_OK);
+}
+
+TEST(experimental_vehicle_wrapper_uses_closed_type_and_preserves_call_abi) {
+    namespace ve = shvi::gta6::vehicle_experiment;
+    auto built = ve::Build(ve::kPedWrapper.data(), ve::kPedWrapper.size());
+    CHECK(built.has_value());
+    if (!built) return;
+    auto token = shvi::gta6::script::DecodeAt(built->data(), built->size(), 19, true,
+                                            shvi::gta6::script::kXboxKeys, 0x3315);
+    auto call = shvi::gta6::script::DecodeAt(built->data(), built->size(), 25, true,
+                                           shvi::gta6::script::kXboxKeys, 0x3315);
+    CHECK(token && token->caseId == 47 && token->a == 0xAFA);
+    CHECK(call && call->caseId == 139 && (call->a & 0xFFFFFFFFu) == 0x4A80260u);
+    CHECK(call && ((call->a >> 32) & 0xFF) == 14 && ((call->a >> 40) & 0xFF) == 1);
+    CHECK(std::equal(built->begin(), built->begin() + 19, ve::kPedWrapper.begin()));
+    CHECK((*built)[33] == ve::kPedWrapper[33] && (*built)[34] == ve::kPedWrapper[34]);
+}
+TEST(experimental_vehicle_wrapper_rejects_other_donors) {
+    namespace ve = shvi::gta6::vehicle_experiment;
+    CHECK(!ve::Build(nullptr, ve::kPedWrapper.size()));
+    CHECK(!ve::Build(ve::kPedWrapper.data(), ve::kPedWrapper.size() - 1));
+    auto changed = ve::kPedWrapper;
+    changed[7] ^= 1;
+    CHECK(!ve::Build(changed.data(), changed.size()));
+}
+TEST(experimental_vehicle_task_keeps_generic_token_distinct_from_base_class) {
+    namespace ve = shvi::gta6::vehicle_experiment;
+    CHECK(ve::ValidTaskType(0xAFAu, 0x8000002Fu, 0x8000002Eu));
+    CHECK(!ve::ValidTaskType(0xAFAu, 0x8000002Eu, 0x8000002Fu));
+    CHECK(!ve::ValidTaskType(0xAFBu, 0x8000002Fu, 0x8000002Eu));
 }
 
 int main() {

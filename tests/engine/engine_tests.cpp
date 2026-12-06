@@ -1,4 +1,5 @@
 // Unit tests of the portable engine (src/engine) and the PS5 pad mapping. No game, no console.
+#include "engine/draw.h"
 #include "engine/host.h"
 #include "pad_map.h"
 
@@ -185,10 +186,73 @@ static void TestPad() {
     CHECK(shvi_ps5_pad_edges(0, SHVI_PAD_CROSS, nullptr, nullptr) == 0);
 }
 
+// ---- shared draw layer (src/engine/draw.h)
+static void TestDrawListPublishClear() {
+    shvi::draw::DrawList d;
+    d.AddRect(0.1f, 0.2f, 0.3f, 0.4f, 0xFF0000FFu);
+    d.AddText("hi", 0.5f, 0.5f, 0.4f, 0xFFFFFFFFu, 1);
+    CHECK(d.Pending() == 2 && d.Front()->empty());
+    auto g = d.Generation();
+    d.Publish();
+    auto f = d.Front();
+    CHECK(f->size() == 2 && d.Pending() == 0 && d.Generation() == g + 1);
+    CHECK((*f)[0].kind == shvi::draw::Item::Kind::Rect && (*f)[0].h == 0.4f && (*f)[0].rgba == 0xFF0000FFu);
+    CHECK((*f)[1].kind == shvi::draw::Item::Kind::Text && (*f)[1].text == "hi" && (*f)[1].align == 1);
+    d.AddRect(0, 0, 1, 1, 0);
+    d.Clear();
+    CHECK(d.Front()->empty() && d.Pending() == 0);
+    CHECK(f->size() == 2);  // a frame a consumer still holds stays intact
+}
+
+static void TestDrawTextClamps() {
+    shvi::draw::DrawList d;
+    d.AddText("a", 0, 0, 0.3f, 0, -1, -5);
+    d.AddText("b", 0, 0, 0.3f, 0, 7, 99);
+    d.AddText("c", 0, 0, 0.3f, 0, 2, shvi::draw::kFontDisplay);
+    d.Publish();
+    auto f = d.Front();
+    CHECK((*f)[0].align == 0 && (*f)[0].font == shvi::draw::kFontRegular);
+    CHECK((*f)[1].align == 2 && (*f)[1].font == shvi::draw::kFontRegular);
+    CHECK((*f)[2].align == 2 && (*f)[2].font == shvi::draw::kFontDisplay);
+}
+
+static void TestDrawUiEntryPoints() {
+    auto& d = shvi::draw::List();
+    d.Clear();
+    shvi::draw::Rect(0.25f, 0.1f, 0.5f, 0.2f, 0x112233FFu);
+    shvi::draw::Text(nullptr, 0.1f, 0.1f, 0.35f, 0, 0xFFFFFFFFu, 0);  // ignored
+    char s[] = "MENU";
+    shvi::draw::Text(s, 0.5f, 0.12f, 0.4f, shvi::draw::kFontBold, 0xFFFFFFFFu, 1);
+    s[0] = 'X';  // the text was copied
+    shvi::draw::FinishTick(true);
+    auto f = d.Front();
+    CHECK(f->size() == 2 && (*f)[1].text == "MENU" && (*f)[1].font == shvi::draw::kFontBold && (*f)[1].scale == 0.4f);
+    shvi::draw::FinishTick(false);
+    CHECK(d.Front()->empty());
+}
+
+static void TestDrawPlatform() {
+    struct Counter final : shvi::draw::Platform {
+        int n = 0;
+        void DisableMenuControls() override { ++n; }
+    } c;
+    shvi::draw::SetPlatform(nullptr);
+    shvi::draw::DisableMenuControls();  // no platform: no-op
+    shvi::draw::SetPlatform(&c);
+    shvi::draw::DisableMenuControls();
+    shvi::draw::DisableMenuControls();
+    CHECK(c.n == 2);
+    shvi::draw::SetPlatform(nullptr);
+}
+
 int main() {
     TestScheduler();
     TestHost();
     TestPad();
+    TestDrawListPublishClear();
+    TestDrawTextClamps();
+    TestDrawUiEntryPoints();
+    TestDrawPlatform();
     if (g_failures) {
         std::printf("%d check(s) failed\n", g_failures);
         return 1;

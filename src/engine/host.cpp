@@ -106,17 +106,29 @@ struct HostAbi {
     static void* StaticPtr(std::uint32_t, std::uint32_t, std::uint32_t) { return nullptr; }
     static int PresentRegister(shvi_present_fn, void*) { return SHVI_E_UNSUPPORTED; }
     static int PresentUnregister(shvi_present_fn, void*) { return SHVI_E_INVALID_ARG; }
-    static int ScriptFunctionCall(std::uint32_t, std::uint32_t, const std::uint64_t*, std::uint32_t, std::uint64_t*,
-                                  std::uint32_t) {
-        return SHVI_E_UNSUPPORTED;
+    static int ScriptFunctionCall(std::uint32_t program, std::uint32_t offset, const std::uint64_t* args,
+                                  std::uint32_t argc, std::uint64_t* ret, std::uint32_t retc) {
+        if (!g_host) return SHVI_E_NOT_READY;
+        if (H().Blocked()) return SHVI_E_BLOCKED;
+        return H().scripts_->CallFunction(program, offset, args, argc, ret, retc);
     }
-    static int ScriptObjectPin(std::uint64_t, std::uint64_t*) { return SHVI_E_UNSUPPORTED; }
-    static int ScriptObjectUnpin(std::uint64_t) { return SHVI_E_UNSUPPORTED; }
+    static int ScriptObjectPin(std::uint64_t object, std::uint64_t* pin) {
+        if (!g_host) return SHVI_E_NOT_READY;
+        if (H().Blocked()) return SHVI_E_BLOCKED;
+        if (!object || !pin) return SHVI_E_INVALID_ARG;
+        return H().scripts_->PinObject(object, pin);
+    }
+    static int ScriptObjectUnpin(std::uint64_t pin) {
+        if (!g_host) return SHVI_E_NOT_READY;
+        if (!pin) return SHVI_E_INVALID_ARG;
+        return H().scripts_->UnpinObject(pin);
+    }
 };
 
 Host::Host(HostConfig cfg)
     : cfg_(std::move(cfg)),
       natives_(cfg_.natives ? cfg_.natives : &nullNatives_),
+      scripts_(cfg_.scripts ? cfg_.scripts : &nullScripts_),
       scheduler_(cfg_.clock) {
     g_host = this;
     api_.size = sizeof(shvi_api);

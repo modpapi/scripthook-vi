@@ -4,7 +4,7 @@
 // and the four IDXGIFactory2 swap-chain creation methods (MinHook inline
 // detours, so every instance in the process is covered and other overlays
 // chain). The first D3D12 swap chain that presents with a known queue gets the
-// overlay: the published DrawList frame is drawn through Dear ImGui's DX12
+// overlay: the published draw::List() frame is drawn through Dear ImGui's DX12
 // backend, then each RegisterPresent callback, then the original Present runs.
 //
 // It names no host and no game: the queue comes from the creation hooks (the
@@ -24,7 +24,7 @@
 // Text size: pixel height = scale x back buffer height x kTextScale. 0.06 puts
 // GTA's usual menu scale 0.35 at ~15 px on 720p, ~23 px on 1080p.
 #pragma once
-#include "overlay_drawlist.h"
+#include "engine/draw.h"
 
 #include <cstdint>
 
@@ -50,7 +50,7 @@ struct Status {
 // Once per process; false + log on failure. Creates and releases its own
 // throwaway factory/device/swap chain first (WARP, hidden 1x1 window); these
 // are never tracked.
-bool Install(DrawList* list);
+bool Install(draw::DrawList* list);
 Status GetStatus();
 
 struct PresentContext {
