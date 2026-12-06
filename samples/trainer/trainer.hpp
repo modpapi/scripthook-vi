@@ -1794,9 +1794,13 @@ private:
         Toggle(C::Vehicle, "veh.alarm", "Alarm", {"SET_VEHICLE_ALARM"}, Hold::None, [](Ctx& c, Feature& f) {
             if (c.inVehicle) A::SET_VEHICLE_ALARM(c.veh, f.on);
         });
-        Toggle(C::Vehicle, "veh.burnout", "Burnout", {"SET_VEHICLE_BURNOUT"}, Hold::Interval, [](Ctx& c, Feature& f) {
-            if (c.inVehicle) A::SET_VEHICLE_BURNOUT(c.veh, f.on);
-        });
+        // SET_VEHICLE_BURNOUT only sets bit 26 of the vehicle's script flags (no burnout seen). So the car is
+        // held where it stands every frame: with the throttle down the driven wheels spin on the spot.
+        Toggle(C::Vehicle, "veh.burnout", "Burnout (holds the car in place: accelerate to spin the wheels)", {"SET_ENTITY_VELOCITY"}, Hold::Frame,
+               [](Ctx& c, Feature& f) {
+                   if (f.on && c.inVehicle) A::SET_ENTITY_VELOCITY(c.veh, V(0, 0, 0));
+               })
+            .checked = "2026-12-07: 9 s of full throttle moved the car 1.3 m with the driven tyres smoking; off, it drove away";
         Action(C::Vehicle, "veh.fixtyres", "Fix tyres", {"SET_VEHICLE_TYRE_FIXED"}, [](Ctx& c, Feature&) {
             if (!c.inVehicle) return;
             for (int t = 0; t < 8; ++t) A::SET_VEHICLE_TYRE_FIXED(c.veh, t);
@@ -2477,7 +2481,6 @@ private:
         static constexpr struct { const char* id; const char* why; } kTestedNoEffect[] = {
             {"veh.alarm", "no alarm: the native found under this name only sets a generic flag of the vehicle, and IS_VEHICLE_ALARM_ACTIVATED stayed 0"},
             {"player.abilityoff", "no effect: IS_SPECIAL_ABILITY_ENABLED stayed 1"},
-            {"veh.burnout", "the native under this name only sets bit 26 of the vehicle's script flags: the car drove off as usual and IS_VEHICLE_IN_BURNOUT stayed 0, also with throttle and brake held"},
         };
         for (const auto& t : kTestedNoEffect)
             if (Feature* f = Find(t.id); f && !f->blocked) f->blocked = t.why;

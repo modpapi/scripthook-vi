@@ -61,9 +61,9 @@ time, and SEH around every call.
 | Misc | 16 | 3 |
 | **Total** | **194** | **39** |
 
-Three features are blocked outright: they stay in the menu, are never run, and the label says why. They were
+Two features are blocked outright: they stay in the menu, are never run, and the label says why. They were
 tried in the running game on 2026-12-06 and cannot work (see "Checked in the running game (2026-12-06)"
-below): disable special ability, vehicle alarm, burnout.
+below): disable special ability, vehicle alarm.
 
 By weakest native: 45 features rest on behaviour-checked names only, 106 on layout-corroborated names,
 2 on strictly inferred names, 39 on guide-only or loosely inferred names, and 1 on a name that
@@ -161,6 +161,7 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 | Teleports, launch upwards, no-clip | `SET_ENTITY_COORDS` with its first flag false ends the ped's tasks on each call. Repeated quickly, that faulted inside the game's task teardown (`0x143652E11`) and the game ended in its own update of the same tasks: at the third launch, seconds into a second no-clip session, and at the tenth teleport of two a second | Every move passes the first flag true (keep tasks). 90 teleports at two a second, 18 launches and 15 no-clip sessions without a fault |
 | Give weapon, give every listed weapon | Blocked: the native needs a task type of a script program, and the block's count mode held the count | The host's native task call (ABI 1.9) runs it from a script wrapper with the game's own Task type (§5), and the block is filled as scripts fill it: 3 to 12 listed weapons |
 | Switch to the other story character (new) | No feature; story characters by hash have no handle in free roam | The game's own wrapper `native.func_029143` (character hash, cancellation token, flags 0, 1, 0) started through a script call: Lucia to Jason and back on 2026-12-07, the character hash changed each time |
+| Burnout | Blocked: `SET_VEHICLE_BURNOUT` only sets a script flag | The toggle now holds the car where it stands every frame (`SET_ENTITY_VELOCITY` 0): with the throttle down the driven tyres spin and smoke. 9 s of full throttle moved the car 1.3 m; switched off, it drove away (2026-12-07) |
 | Max health | Blocked: stays at 200 | The engine only raises the maximum and stops at 200. Jason starts at 180: the feature is now "Raise max health to 200 and heal" (180 to 200 seen) |
 | Jump | The game has no free jump: the pad buttons, `TASK_JUMP` and a forced jump input all left `IS_PED_JUMPING` at 0 with no height change | A small launch: the player is raised frame by frame and falls back. Three hops from 3.14 m to about 4.5 m and back within a second, health unchanged |
 | Gravity | `SET_GRAVITY_LEVEL` writes one global that nothing in the code reads: a car dropped from 24 m fell the same at level 0 and 3 | Now "Gravity for vehicles nearby" (normal / none), through `SET_VEHICLE_GRAVITY` on every vehicle within 150 m and the player's own. A launched car came back down in 1.6 s at normal; at none it rose to 5.99 m and stayed. Back at normal, a vehicle at rest in the air comes down when it next moves |
