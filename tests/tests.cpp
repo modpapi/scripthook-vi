@@ -330,7 +330,16 @@ TEST(invoker_has_mapped_and_abi_1_5) {
     CHECK(offsetof(shvi_api, script_function_call) == offsetof(shvi_api, native_exists) + sizeof(void*));  // 1.6 follows
     CHECK(offsetof(shvi_api, script_object_pin) == offsetof(shvi_api, script_function_call) + sizeof(void*));  // 1.7 follows
     CHECK(offsetof(shvi_api, hud_subtitle_show) == offsetof(shvi_api, script_object_unpin) + sizeof(void*));  // 1.8 follows
-    CHECK(SHVI_ABI_MINOR >= 8 && sizeof(shvi_api) == offsetof(shvi_api, hud_help_clear) + sizeof(void*));
+    CHECK(offsetof(shvi_api, script_context_enter) == offsetof(shvi_api, hud_help_clear) + sizeof(void*));  // 1.9 follows
+    CHECK(SHVI_ABI_MINOR >= 9 && sizeof(shvi_api) == offsetof(shvi_api, script_context_leave) + sizeof(void*));
+    {
+        shvi_api old{};
+        old.size = offsetof(shvi_api, script_context_enter);  // a 1.8 host
+        shvi::api() = &old;
+        CHECK(!SHVI_API_HAS(&old, script_context_leave));
+        shvi::ScriptContext ctx(0x17CA1D94u);
+        CHECK(!ctx.Ok());
+    }
     {
         shvi_api old{};
         old.size = offsetof(shvi_api, hud_subtitle_show);  // a 1.7 host
@@ -1126,6 +1135,18 @@ TEST(vi_thread_view_follows_the_engine_constructor_and_frame_push) {
     CHECK(v.LooksValid() && v.FrameCount() == 2);
     CHECK(v.CurrentProgram() == reinterpret_cast<std::uintptr_t>(progA));  // skips the engine frame
     CHECK(v.CurrentPcOffset() == 0x24u);
+    // script context: a pushed frame makes progB the current program; putting +0x48 back undoes it
+    const std::uintptr_t before = get(T + th::kFrame);
+    CHECK(vs::PushProgramFrame(T, reinterpret_cast<std::uintptr_t>(progB)) == before);
+    CHECK(v.LooksValid() && v.FrameCount() == 3 && v.CurrentProgram() == reinterpret_cast<std::uintptr_t>(progB));
+    CHECK(v.CurrentPcOffset() == 0u);
+    put(T + th::kFrame, before);
+    CHECK(v.CurrentProgram() == reinterpret_cast<std::uintptr_t>(progA));
+    CHECK(vs::PushProgramFrame(T, 0) == 0 && get(T + th::kFrame) == before);
+    // a full frame area is refused
+    put(T + th::kFrame, frames + th::kFrameSize * (th::kStoryFrames - 1));
+    CHECK(vs::PushProgramFrame(T, reinterpret_cast<std::uintptr_t>(progB)) == 0);
+    put(T + th::kFrame, before);
     // layout validator catches a broken thread
     put(T + th::kStackTop, stack + 8 * th::kStoryStackSlots + 8);
     CHECK(!v.LooksValid());

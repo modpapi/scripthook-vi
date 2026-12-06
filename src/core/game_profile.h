@@ -93,6 +93,9 @@ public:
     virtual int ClearSubtitle() { return -4; }
     virtual int ShowHelp(const char* /*text*/, std::int32_t /*durationMs*/, std::uint64_t* /*id*/) { return -4; }
     virtual int ClearHelp(std::uint64_t /*id*/) { return -4; }
+    // ABI 1.9: run native calls as a running script (see shvi.h script_context_enter).
+    virtual int EnterScriptContext(std::uint32_t /*program*/) { return -4; }
+    virtual int LeaveScriptContext() { return -4; }
 
     // The game's WAIT function, if one is bound. Plugin calls to it are turned
     // into a fiber yield: calling the real one would put the borrowed game

@@ -340,6 +340,19 @@ int ApiHudHelpClear(std::uint64_t id) {
     return g->profile->ClearHelp(id);
 }
 
+int ApiScriptContextEnter(std::uint32_t program) {
+    if (!g || !g->profile) return SHVI_E_NOT_READY;
+    if (g->guard.Latched()) return SHVI_E_BLOCKED;
+    if (!program) return SHVI_E_INVALID_ARG;
+    if (!InGameCallback("script_context_enter")) return SHVI_E_NOT_READY;
+    return g->profile->EnterScriptContext(program);
+}
+int ApiScriptContextLeave() {
+    if (!g || !g->profile) return SHVI_E_NOT_READY;
+    if (!InGameCallback("script_context_leave")) return SHVI_E_NOT_READY;
+    return g->profile->LeaveScriptContext();
+}
+
 // ABI 1.4: each plugin registration is its own overlay callback (a trampoline with
 // {fn, user} as its user pointer), so a faulting plugin is dropped alone. Entries
 // are never freed: a present in flight on this thread may still hold one.
@@ -430,6 +443,7 @@ const shvi_api g_api = {
     ApiScriptFunctionCall,                     // 1.6
     ApiScriptObjectPin, ApiScriptObjectUnpin,  // 1.7
     ApiHudSubtitleShow, ApiHudSubtitleClear, ApiHudHelpShow, ApiHudHelpClear,  // 1.8
+    ApiScriptContextEnter, ApiScriptContextLeave,                              // 1.9
 };
 
 // ------------------------------------------------------------------ startup

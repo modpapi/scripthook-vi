@@ -59,7 +59,7 @@ extern "C" {
 #endif
 
 #define SHVI_ABI_MAJOR 1
-#define SHVI_ABI_MINOR 8
+#define SHVI_ABI_MINOR 9
 
 #define SHVI_OK               0
 #define SHVI_E_INVALID_ARG   -1
@@ -211,6 +211,19 @@ typedef struct shvi_api {
     int       (*hud_subtitle_clear)(void);
     int       (*hud_help_show)(const char* text, int32_t duration_ms, uint64_t* id);
     int       (*hud_help_clear)(uint64_t id);
+
+    /* --- ABI 1.9 ------------------------------------------------------- */
+    /* Native calls between script_context_enter and script_context_leave run
+       as if the running script `program` (name hash) made them: the game's
+       current script thread is that script's thread. Natives that return a
+       script array or another script-typed value look the type up in the
+       calling script, so they need a script that calls them itself.
+       Contexts nest. A wait ends every open context of the tick: enter again
+       after it. SHVI_E_NOT_READY when no running script has that name or
+       outside a script callback; SHVI_E_UNSUPPORTED on other game builds.
+       Script callbacks only. Check SHVI_API_HAS(api, script_context_leave). */
+    int       (*script_context_enter)(uint32_t program);
+    int       (*script_context_leave)(void);
 } shvi_api;
 
 /* Plugin entry points (exported by the plugin with these exact C names). */

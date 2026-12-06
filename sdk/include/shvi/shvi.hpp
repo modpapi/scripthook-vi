@@ -137,6 +137,25 @@ inline int script_object_unpin(std::uint64_t pin) {
     return a && SHVI_API_HAS(a, script_object_unpin) && a->script_object_unpin ? a->script_object_unpin(pin) : SHVI_E_UNSUPPORTED;
 }
 
+// ABI 1.9: natives called while this object lives run as the running script `program`
+// (see shvi.h script_context_enter). Ok() is false when no such script runs.
+class ScriptContext {
+public:
+    explicit ScriptContext(std::uint32_t program) {
+        const shvi_api* a = api();
+        ok_ = SHVI_API_HAS(a, script_context_leave) && a->script_context_enter(program) == SHVI_OK;
+    }
+    ~ScriptContext() {
+        if (ok_) api()->script_context_leave();
+    }
+    ScriptContext(const ScriptContext&) = delete;
+    ScriptContext& operator=(const ScriptContext&) = delete;
+    bool Ok() const { return ok_; }
+
+private:
+    bool ok_ = false;
+};
+
 // ABI 1.8: the game's own HUD text (subtitle line, help box). SHVI_E_UNSUPPORTED on older hosts.
 inline int hud_subtitle_show(const char* text, std::int32_t duration_ms = -1) {
     const shvi_api* a = api();
