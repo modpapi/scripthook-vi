@@ -1384,16 +1384,18 @@ private:
                [this](Ctx& c, Feature&) {
                    Ref o = A::VI_GET_SECONDARY_PLAYER_PED();
                    if (!Valid(o) || (o.lo == c.ped.lo && o.hi == c.ped.hi)) { Log("trainer: no second character ped"); return; }
-                   A::SET_ENTITY_COORDS(o, Ahead(c), false, false, false, false, -1.0f);
-               });
+                   A::SET_ENTITY_COORDS(o, Ahead(c), true, false, false, false, -1.0f);
+               })
+            .checked = "2026-12-06: brought ahead of the player; teleport to the second character then put the player 1 m from that point";
         Action(C::Teleport, "teleport.tosecond", "Teleport to the second character", {"VI_GET_SECONDARY_PLAYER_PED", "GET_ENTITY_COORDS", "SET_ENTITY_COORDS"},
                [this](Ctx& c, Feature&) {
                    Ref o = A::VI_GET_SECONDARY_PLAYER_PED();
                    if (!Valid(o) || (o.lo == c.ped.lo && o.hi == c.ped.hi)) { Log("trainer: no second character ped"); return; }
                    Vec3 q = A::GET_ENTITY_COORDS(o, false);
                    if (q.z > 2000.0f) { Log("trainer: the second character is parked off-world; bring it here instead"); return; }
-                   A::SET_ENTITY_COORDS(c.Target(), Vec3{q.x + 1.0f, q.y, q.z}, false, false, false, false, -1.0f);
-               });
+                   A::SET_ENTITY_COORDS(c.Target(), Vec3{q.x + 1.0f, q.y, q.z}, true, false, false, false, -1.0f);
+               })
+            .checked = "2026-12-06: after bringing the second character 6 m ahead, the player landed 1 m from that point";
         Action(C::Player, "player.heal", "Heal", {"SET_ENTITY_HEALTH", "GET_ENTITY_MAX_HEALTH"}, [none](Ctx& c, Feature&) {
             A::SET_ENTITY_HEALTH(c.ped, A::GET_ENTITY_MAX_HEALTH(c.ped, false), none, false, false);
         });
