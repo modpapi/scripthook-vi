@@ -1109,6 +1109,9 @@ struct PendingMove {
 };
 PendingMove g_pendingMoves[4];
 std::uint32_t g_movesLater = 0, g_movesDropped = 0;
+// Test switch (shvi/move_putoff_test.txt = N): the next N moves on plugin ticks are put off as if a job were
+// pending, so the replay below can be checked in a running game.
+std::atomic<int> g_forcePutOff{0};
 
 bool SehCopyMove(const rage::NativeCallContext* ctx, PendingMove* out) {
     __try {
@@ -1136,7 +1139,9 @@ bool MoveGuardLeaveOut(rage::NativeCallContext* ctx) {
     if (!t_tickThread) return false;
     std::uint64_t lo = 0, hi = 0;
     const bool haveRef = SehReadRef(ctx, &lo, &hi);
-    if (!SehMoveGuardBusy(ctx)) {
+    bool forced = false;
+    if (g_forcePutOff.load(std::memory_order_relaxed) > 0) forced = g_forcePutOff.fetch_sub(1, std::memory_order_relaxed) > 0;
+    if (!forced && !SehMoveGuardBusy(ctx)) {
         if (haveRef) ForgetPendingMove(lo, hi);  // this newer move goes through now
         return false;
     }
@@ -1188,7 +1193,10 @@ void MakePendingMoves() {
         if (SehMoveGuardBusy(&ctx)) continue;
         p.used = false;
         const std::uint32_t mark = MarkNativeLock();
-        if (SehCallRealMove(&ctx)) ++g_movesLater;
+        if (SehCallRealMove(&ctx)) {
+            if (++g_movesLater <= 3 || g_movesLater % 50 == 0)
+                SHVI_LOG("gta6: a SET_ENTITY_COORDS that was put off has been made (%u so far)", g_movesLater);
+        }
         else RestoreNativeLock(mark);
     }
 }
@@ -2108,6 +2116,10 @@ private:
                      InstallJobWaitHook(exe.image.begin + 0x542C600) ? "yes" : "NO (hook failed)");
             // Default heap 2: the pooled types the async creators allocate have regions in heaps 1 and 2, and
             // heap 1 crashed the game in run 17; ped and object creation completed under heap 2 (2026-11-26).
+            if (int n = std::atoi(ReadSmallFile(host.exeDir + L"\\shvi\\move_putoff_test.txt").c_str()); n > 0) {
+                g_forcePutOff.store(n, std::memory_order_relaxed);
+                SHVI_LOG("gta6: test switch: the next %d moves on plugin ticks are put off first", n);
+            }
             std::string m = ReadSmallFile(host.exeDir + L"\\shvi\\script_heap.txt");
             g_heaps.mode = 2;
             if (m.rfind("auto", 0) == 0) g_heaps.mode = -1;

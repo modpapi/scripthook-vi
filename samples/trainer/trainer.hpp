@@ -1506,7 +1506,14 @@ private:
                    A::SET_PED_MAX_TIME_UNDERWATER(c.ped, f.on ? 100000.0f : 30.0f);
                    A::SET_PED_MAX_TIME_IN_WATER(c.ped, f.on ? 100000.0f : 30.0f);
                }).guess = true;  // the stock limits are not known, so "off" is an assumed 30 s
-        Action(C::Player, "player.jump", "Jump", {"TASK_JUMP"}, [](Ctx& c, Feature&) { A::TASK_JUMP(c.ped, true); });
+        // The game has no free jump here: TASK_JUMP, a simulated jump press and every pad button left the player
+        // on the ground (2026-12-06). So this is a small launch: the player is raised frame by frame and falls back.
+        Action(C::Player, "player.jump", "Jump (a hop of about 1.3 m)", {"SET_ENTITY_COORDS", "GET_ENTITY_COORDS"}, [this](Ctx& c, Feature&) {
+            if (c.inVehicle || launchSpeed_ > 0.0f) return;
+            launchSpeed_ = 5.0f;
+            launchLastMs_ = c.nowMs;
+            launchZ_ = A::GET_ENTITY_COORDS(c.ped, true).z - 1.0f;
+        }).checked = "2026-12-06: three hops, each from 3.14 m to about 4.5 m and back in a second; health stayed 200";
         Action(C::Player, "player.ability", "Activate special ability", {"_SPECIAL_ABILITY_SET_ACTIVATE"},
                [](Ctx& c, Feature&) { A::_SPECIAL_ABILITY_SET_ACTIVATE(c.ped, 0); });
         // The ability meter (types 0 and 1 are the only ones scripts use). Names read from the code, not yet
@@ -1613,7 +1620,7 @@ private:
         Action(C::Weapons, "weapon.removeammo", "Remove all ammo", {"_REMOVE_ALL_PED_AMMO"},
                [](Ctx& c, Feature&) { A::_REMOVE_ALL_PED_AMMO(c.ped); })
             .guess = true;  // depends on the inventory: 2026-11-26 it emptied pistol 100 and a second type 12; 2026-12-06, as Lucia in free
-                            // roam, every type kept its count (the handler acts only on an inventory that holds item 0xE4DF4F15)
+                            // roam, every type kept its count (the handler acts only on an inventory that holds item 0xE4DF4F15, and the engine refuses a give of that item)
         Toggle(C::Weapons, "weapon.hide", "Hide carried weapons", {"_HIDE_PED_WEAPONS"}, Hold::None,
                [](Ctx& c, Feature& f) {
                    if (f.on) A::_HIDE_PED_WEAPONS(c.ped, 2, true);
@@ -2402,7 +2409,6 @@ private:
         static constexpr struct { const char* id; const char* why; } kTestedNoEffect[] = {
             {"world.gravity", "the game stores the level and nothing reads it (one write, no reader in the code): falls were the same at every level"},
             {"veh.alarm", "no alarm: the native found under this name only sets a generic flag of the vehicle, and IS_VEHICLE_ALARM_ACTIVATED stayed 0"},
-            {"player.jump", "the game has no free jump here: no pad button lifted the player off the ground either, and a jump task or a simulated jump press did nothing"},
             {"player.maxhealth", "the player's maximum stays at 200 whatever is asked (150 and 300 tried). It did raise an intro ped from 130 to 200 on 2026-11-25, so 200 looks like the engine's cap"},
             {"player.abilityoff", "no effect: IS_SPECIAL_ABILITY_ENABLED stayed 1"},
             {"veh.burnout", "the native under this name only sets bit 26 of the vehicle's script flags: the car drove off as usual and IS_VEHICLE_IN_BURNOUT stayed 0, also with throttle and brake held"},
