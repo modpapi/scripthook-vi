@@ -333,7 +333,8 @@ TEST(invoker_has_mapped_and_abi_1_5) {
     CHECK(offsetof(shvi_api, hud_subtitle_show) == offsetof(shvi_api, script_object_unpin) + sizeof(void*));  // 1.8 follows
     CHECK(offsetof(shvi_api, script_context_enter) == offsetof(shvi_api, hud_help_clear) + sizeof(void*));  // 1.9 follows
     CHECK(offsetof(shvi_api, script_native_task) == offsetof(shvi_api, script_context_leave) + sizeof(void*));  // also 1.9
-    CHECK(SHVI_ABI_MINOR >= 9 && sizeof(shvi_api) == offsetof(shvi_api, script_native_task) + sizeof(void*));
+    CHECK(offsetof(shvi_api, script_task_is_completed) == offsetof(shvi_api, script_native_task) + sizeof(void*));
+    CHECK(SHVI_ABI_MINOR >= 9 && sizeof(shvi_api) == offsetof(shvi_api, script_task_is_completed) + sizeof(void*));
     {
         shvi_api old{};
         old.size = offsetof(shvi_api, script_native_task);  // a host without native tasks
@@ -341,25 +342,29 @@ TEST(invoker_has_mapped_and_abi_1_5) {
         std::uint64_t task = 1, arg = 0;
         CHECK(shvi::script_native_task(1, 2, &arg, 1, &task) == SHVI_E_UNSUPPORTED);
         shvi::NativeTask t(1, 2, &arg, 1);
-        CHECK(!t.Started() && t.Result() == SHVI_E_UNSUPPORTED && t.Status() == 0 && !t.Wait(100));
+        CHECK(!t.Started() && t.Result() == SHVI_E_UNSUPPORTED && !t.Done() && !t.Wait(100));
+        bool done = true;
+        CHECK(shvi::script_task_is_completed(1, &done) == SHVI_E_UNSUPPORTED && !done);
     }
     {
-        static std::uint8_t fakeTask[0x20];
         static int pins, unpins, waits;
-        std::memset(fakeTask, 0, sizeof(fakeTask));
+        static bool finished;
         pins = unpins = waits = 0;
+        finished = false;
         shvi_api fake{};
         fake.size = sizeof(shvi_api);
         fake.script_native_task = [](std::uint64_t, std::uint64_t, const std::uint64_t*, std::uint32_t,
                                      std::uint64_t* task) {
-            *task = reinterpret_cast<std::uint64_t>(fakeTask);
+            *task = 0x1234;
             return SHVI_OK;
         };
         fake.script_object_pin = [](std::uint64_t, std::uint64_t* pin) { *pin = 7; ++pins; return SHVI_OK; };
         fake.script_object_unpin = [](std::uint64_t pin) { unpins += pin == 7; return SHVI_OK; };
-        fake.script_wait = [](std::uint32_t) {
-            if (++waits == 3) fakeTask[shvi::NativeTask::kStatus] = shvi::NativeTask::kDone;
+        fake.script_task_is_completed = [](std::uint64_t task, std::int32_t* done) {
+            *done = task == 0x1234 && finished;
+            return SHVI_OK;
         };
+        fake.script_wait = [](std::uint32_t) { finished = ++waits == 3; };
         shvi::api() = &fake;
         std::uint64_t arg = 0;
         {
@@ -368,11 +373,11 @@ TEST(invoker_has_mapped_and_abi_1_5) {
             CHECK(!t.Done() && t.Wait(1000) && t.Done() && waits == 3);
         }
         CHECK(unpins == 1);
-        fakeTask[shvi::NativeTask::kStatus] = 0;
+        finished = false;
         waits = -100;
         {
             shvi::NativeTask t(1, 2, &arg, 1);
-            CHECK(!t.Wait(100, 50) && waits == -98);  // waits after 0 and 50 ms, gives up at 100
+            CHECK(!t.Wait(0, 50) && waits == -100);  // a zero timeout checks once and does not wait
         }
         CHECK(unpins == 2);
     }
@@ -2063,6 +2068,13 @@ TEST(native_task_wrapper_matches_the_games_own_wrapper) {
     auto give4 = nt::Build(4, 0x8C4, 0x4A87F20, true);
     auto load4 = give4 ? shvi::gta6::script::DecodeAt(give4->data(), give4->size(), 3, true, shvi::gta6::script::kXboxKeys, 0x3315) : std::nullopt;
     CHECK(load4 && load4->caseId == 8 && load4->a == 0x0400);
+    // gamemodes at 0x2A129B awaits a task with the same instruction: case 138, method 0, built-in Task
+    const auto done = nt::BuildIsCompleted(true);
+    const std::uint8_t gamemodesCall[] = {0xE2, 0x48, 0x85, 0xB2};
+    CHECK(done.size() == 3 + 4 + 4 + 2);
+    CHECK(done.size() >= 11 && std::equal(gamemodesCall, gamemodesCall + 4, done.begin() + 7));
+    auto method = shvi::gta6::script::DecodeAt(done.data(), done.size(), 7, true, shvi::gta6::script::kXboxKeys, 0x3315);
+    CHECK(method && method->caseId == 138 && method->a == 0x2E00);
 }
 
 int main() {

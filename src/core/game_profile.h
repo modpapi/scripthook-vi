@@ -99,6 +99,8 @@ public:
     // ABI 1.9: an async native called from a script wrapper with a closed Task type.
     virtual int CallNativeTask(std::uint64_t /*native*/, std::uint64_t /*taskType*/, const std::uint64_t* /*args*/,
                                std::uint32_t /*argc*/, std::uint64_t* /*task*/) { return -4; }
+    // ABI 1.9: Task.IsCompleted, as the game's scripts check it.
+    virtual int TaskIsCompleted(std::uint64_t /*task*/, std::int32_t* /*done*/) { return -4; }
 
     // The game's WAIT function, if one is bound. Plugin calls to it are turned
     // into a fiber yield: calling the real one would put the borrowed game

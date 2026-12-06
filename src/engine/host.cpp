@@ -132,6 +132,7 @@ struct HostAbi {
     static int ScriptNativeTask(std::uint64_t, std::uint64_t, const std::uint64_t*, std::uint32_t, std::uint64_t*) {
         return SHVI_E_UNSUPPORTED;
     }
+    static int ScriptTaskIsCompleted(std::uint64_t, std::int32_t*) { return SHVI_E_UNSUPPORTED; }
 };
 
 Host::Host(HostConfig cfg)
@@ -172,6 +173,7 @@ Host::Host(HostConfig cfg)
     api_.script_context_enter = &HostAbi::ScriptContextEnter;
     api_.script_context_leave = &HostAbi::ScriptContextLeave;
     api_.script_native_task = &HostAbi::ScriptNativeTask;
+    api_.script_task_is_completed = &HostAbi::ScriptTaskIsCompleted;
 }
 
 Host::~Host() {

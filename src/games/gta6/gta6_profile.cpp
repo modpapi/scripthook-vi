@@ -1740,18 +1740,8 @@ public:
         }
         const auto rva = static_cast<std::uint32_t>(fn - g_heaps.imageBase);
         std::uintptr_t prog = 0;
-        {
-            std::lock_guard lock(g_programsMu);
-            if (auto it = g_programs.find(nt::kProgram); it != g_programs.end()) prog = it->second;
-        }
-        if (!prog) return SHVI_E_NOT_READY;
         TaskProgram tp{};
-        if (!SehReadTaskProgram(prog, &tp)) return SHVI_E_NOT_READY;
-        auto donor = nt::Build(2, nt::kDonorType, nt::kDonorNative, tp.obfuscated);
-        if (!donor || !SehBytesEqual(tp.code + nt::kDonorOffset, donor->data(), donor->size())) {
-            SHVI_LOG("native task: program native differs from the expected wrapper; refusing");
-            return SHVI_E_UNSUPPORTED;
-        }
+        if (int rc = OpenNativeProgram(&prog, &tp); rc != SHVI_OK) return rc;
         const std::int64_t type = SehFindTaskType(tp, taskType);
         if (type < 0) {
             SHVI_LOG("native task: no closed Task type 0x%016llX in program native", static_cast<unsigned long long>(taskType));
@@ -1765,6 +1755,37 @@ public:
             SHVI_LOG("native task: 0x%016llX rva 0x%X, %u cells, task type 0x%X, wrapper offset 0x%X",
                      static_cast<unsigned long long>(native), rva, argc, static_cast<unsigned>(type), offset);
         return CallScriptFunction(nt::kProgram, offset, args, argc, task, 1);
+    }
+
+    // ABI 1.9: the game's own Task.IsCompleted, run from a wrapper in program native.
+    int TaskIsCompleted(std::uint64_t task, std::int32_t* done) override {
+        namespace nt = gta6::native_task;
+        if (build_ != 1794606036u) return SHVI_E_UNSUPPORTED;
+        std::uintptr_t prog = 0;
+        TaskProgram tp{};
+        if (int rc = OpenNativeProgram(&prog, &tp); rc != SHVI_OK) return rc;
+        std::uint32_t offset = 0;
+        if (!NativeTaskStub(prog, tp.code, nt::BuildIsCompleted(tp.obfuscated), &offset)) return SHVI_E_UNSUPPORTED;
+        std::uint64_t ret = 0;
+        const int rc = CallScriptFunction(nt::kProgram, offset, &task, 1, &ret, 1);
+        if (rc == SHVI_OK) *done = (ret & 0xFF) != 0;
+        return rc;
+    }
+
+    // Program native, checked against the game's own wrapper that every wrapper here copies.
+    int OpenNativeProgram(std::uintptr_t* prog, TaskProgram* tp) {
+        namespace nt = gta6::native_task;
+        {
+            std::lock_guard lock(g_programsMu);
+            if (auto it = g_programs.find(nt::kProgram); it != g_programs.end()) *prog = it->second;
+        }
+        if (!*prog || !SehReadTaskProgram(*prog, tp)) return SHVI_E_NOT_READY;
+        auto donor = nt::Build(2, nt::kDonorType, nt::kDonorNative, tp->obfuscated);
+        if (!donor || !SehBytesEqual(tp->code + nt::kDonorOffset, donor->data(), donor->size())) {
+            SHVI_LOG("native task: program native differs from the expected wrapper; refusing");
+            return SHVI_E_UNSUPPORTED;
+        }
+        return SHVI_OK;
     }
 
     // ABI 1.6: a script function, run on the thread whose outermost script_call just returned.

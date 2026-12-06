@@ -356,6 +356,14 @@ int ApiScriptNativeTask(std::uint64_t native, std::uint64_t taskType, const std:
     if (!InGameCallback("script_native_task")) return SHVI_E_NOT_READY;
     return g->profile->CallNativeTask(native, taskType, args, argc, task);
 }
+int ApiScriptTaskIsCompleted(std::uint64_t task, std::int32_t* done) {
+    if (!g || !g->profile) return SHVI_E_NOT_READY;
+    if (g->guard.Latched()) return SHVI_E_BLOCKED;
+    if (!task || !done) return SHVI_E_INVALID_ARG;
+    *done = 0;
+    if (!InGameCallback("script_task_is_completed")) return SHVI_E_NOT_READY;
+    return g->profile->TaskIsCompleted(task, done);
+}
 int ApiScriptContextLeave() {
     if (!g || !g->profile) return SHVI_E_NOT_READY;
     if (!InGameCallback("script_context_leave")) return SHVI_E_NOT_READY;
@@ -453,7 +461,7 @@ const shvi_api g_api = {
     ApiScriptObjectPin, ApiScriptObjectUnpin,  // 1.7
     ApiHudSubtitleShow, ApiHudSubtitleClear, ApiHudHelpShow, ApiHudHelpClear,  // 1.8
     ApiScriptContextEnter, ApiScriptContextLeave,                              // 1.9
-    ApiScriptNativeTask,                                                       // 1.9
+    ApiScriptNativeTask, ApiScriptTaskIsCompleted,                             // 1.9
 };
 
 // ------------------------------------------------------------------ startup

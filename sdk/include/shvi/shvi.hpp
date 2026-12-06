@@ -3,6 +3,7 @@
 #pragma once
 #include "shvi.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -148,6 +149,14 @@ inline int script_native_task(std::string_view native, std::uint64_t taskType, c
                               std::uint32_t argc, std::uint64_t* task) {
     return script_native_task(sdk::EngineHash(native), taskType, args, argc, task);
 }
+// ABI 1.9: true in *done once the task has finished (the game's Task.IsCompleted). SHVI_E_UNSUPPORTED on older hosts.
+inline int script_task_is_completed(std::uint64_t task, bool* done) {
+    const shvi_api* a = api();
+    std::int32_t d = 0;
+    const int rc = a && SHVI_API_HAS(a, script_task_is_completed) ? a->script_task_is_completed(task, &d) : SHVI_E_UNSUPPORTED;
+    if (done) *done = rc == SHVI_OK && d != 0;
+    return rc;
+}
 
 // ABI 1.9: natives called while this object lives run as the running script `program`
 // (see shvi.h script_context_enter). Ok() is false when no such script runs.
@@ -220,9 +229,6 @@ private:
 // An async native started with script_native_task. The task stays pinned while this object lives.
 class NativeTask {
 public:
-    static constexpr std::uint64_t kStatus = 0x12;
-    static constexpr std::uint8_t kDone = 5;
-
     NativeTask(std::uint64_t native, std::uint64_t taskType, const std::uint64_t* args, std::uint32_t argc) {
         rc_ = script_native_task(native, taskType, args, argc, &task_);
         if (rc_ == SHVI_OK && !task_) rc_ = SHVI_E_NOT_READY;
@@ -239,17 +245,16 @@ public:
     int Result() const { return rc_; }
     bool Started() const { return pinned_; }
     std::uint64_t Handle() const { return task_; }
-    // The game's status byte. 0 when the task is not started or not readable.
-    std::uint8_t Status() const {
-        std::uint8_t status = 0;
-        return pinned_ && sdk::ReadMemory(&status, task_ + kStatus, 1) ? status : 0;
+    bool Done() const {
+        bool done = false;
+        return pinned_ && script_task_is_completed(task_, &done) == SHVI_OK && done;
     }
-    bool Done() const { return Status() == kDone; }
-    // Waits until the task is done or about timeoutMs passes. Script callbacks only. A wait ends open ScriptContexts.
+    // Waits until the task is done or timeoutMs of real time passes. Script callbacks only. A wait ends open ScriptContexts.
     bool Wait(std::uint32_t timeoutMs, std::uint32_t pollMs = 50) const {
-        for (std::uint32_t waited = 0; pinned_; waited += pollMs) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        while (pinned_) {
             if (Done()) return true;
-            if (waited >= timeoutMs) return false;
+            if (std::chrono::steady_clock::now() >= until) return false;
             wait(pollMs);
         }
         return false;
