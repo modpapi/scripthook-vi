@@ -54,20 +54,20 @@ time, and SEH around every call.
 | Weapons | 16 | 7 |
 | Vehicle | 35 | 8 |
 | Spawn | 18 | 6 |
-| Teleport | 19 | 2 |
+| Teleport | 19 | 1 |
 | Time | 9 | 0 |
 | Weather | 9 | 3 |
 | World | 23 | 3 |
 | Misc | 16 | 3 |
-| **Total** | **193** | **47** |
+| **Total** | **193** | **46** |
 
-Twelve features are blocked outright: they stay in the menu, are never run, and the label says why. Two are the
-give-weapon features (§5). The other ten were tried in the running game on 2026-12-06 and did nothing or did harm
-(see "Checked in the running game (2026-12-06)" below): max health, jump, launch upwards, the three special-ability
-ones, fill clip, pause game, world gravity, vehicle alarm.
+Seven features are blocked outright: they stay in the menu, are never run, and the label says why. Two are the
+give-weapon features (§5). The other five were tried in the running game on 2026-12-06 and cannot work
+(see "Checked in the running game (2026-12-06)" below): max health, jump, disable special ability, world gravity,
+vehicle alarm.
 
-By weakest native: 44 features rest on behaviour-checked names only, 108 on layout-corroborated names,
-2 on strictly inferred names, 38 on guide-only or loosely inferred names, and 1 on a name that
+By weakest native: 45 features rest on behaviour-checked names only, 105 on layout-corroborated names,
+2 on strictly inferred names, 40 on guide-only or loosely inferred names, and 1 on a name that
 contradicts the layout.
 
 - **Player:** invincible, heal, keep health full, restore / keep all vitals, set one vital, max health,
@@ -153,6 +153,13 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 | Log current character | Printed a hash | Prints the name (`player_lucia`) |
 | Move rate | Range went past what the engine accepts | Range 0.2 to 1.15 |
 | Top speed limit | `SET_VEHICLE_MAX_SPEED` left a car at 19.9 m/s with a limit of 5 | Uses `SET_ENTITY_MAX_SPEED`: 4.98 m/s with a limit of 5 |
+| Pause game | `SET_GAME_PAUSED` stops the scripts the trainer runs on, so nothing could switch it off | Freezes the world with `SET_TIME_SCALE(0)`; scripts keep running. The game timer stood still while on |
+| Launch upwards | Velocity and forces on the player's ped on foot are overridden (0.8 m at most) | Raises the player with `SET_ENTITY_COORDS` every frame at 12 m/s less gravity: 2.95 m to 10.64 m, then the fall (health 200 to 184) |
+| Fill clip | `SET_AMMO_IN_CLIP` takes a pointer to a 16-byte inventory id, not a weapon hash: it faulted | Takes the id from `GET_BEST_PED_SHORTARM_GUID`. Clip 9 to 10 |
+| Special ability charge / keep charged | The amount did not change | `VI_CHARGE_SPECIAL_ABILITY` needs its fourth argument true: 10 to 20 (20 is full) |
+| Steering bias | Set once, it was gone the next frame | Applied every frame while not 0 |
+| Any repeated `SET_ENTITY_COORDS` (teleports, launch, no-clip) | The native waits with no time limit for the entity's update jobs (`0x14542C600`). On a plugin tick a pending job does not finish while the tick waits: the thread stayed in `WaitForSingleObject` and the game's watchdog ended the game 30 s later. About one teleport in fifty, and no-clip within seconds | The core looks at the entity's jobs first and leaves the call out while one is pending (the log counts them). Launch and no-clip repeat the move on the next frame |
+| Launch upwards, no-clip (a move every frame) | `SET_ENTITY_COORDS` with its first flag false ends the ped's tasks on each call. Every frame, that faulted inside the game's task teardown (`0x143652E11`) and the game ended in its own update of the same tasks (`0x143651E13`): at the third launch, or seconds into a second no-clip session | The per-frame moves pass the first flag true (keep tasks). 15 launches and 11 no-clip sessions without a fault |
 | Entity lists (`world_get_all`) | Every call made new script references; the pool of 1,850 ran out and the game stopped (three crashes) | Looks up existing references first and keeps a quarter of the pool free; entries past that are null |
 
 **Confirmed working**
@@ -161,7 +168,8 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 - Time: pause, scale, hold scale, sync, set hour. Weather: type, random, clear.
 - Vehicle: warp into nearest, boost, stop, launch, locks, open / close doors, burst / fix tyres, invisible, repair, auto-repair, invincible, no gravity, explode, delete (the driver was on foot afterwards).
 - Spawn: vehicle by name and by copy, ped by name and by copy, object copy, clone, collect vehicle models, delete spawned.
-- Teleport: forward, up, save / load, go to coordinates, no-clip.
+- Teleport: forward, up, save / load, go to coordinates, map waypoint (go to / remove; the waypoint was set on the map with the pad).
+- Vehicle, later the same day: engine off / on (off delays the start by about 1 s), steering bias.
 - World: kill nearby peds (health 150 to 0), explode and repair nearby vehicles (engine health 1.0, 0, 0.99), launch nearby vehicles (parked ones rise 13 m in 0.6 s; traffic driving on a road ignores it), clear area (144 to 104 peds), density at 0 for 20 s (431 to 344 vehicles, 144 to 95 peds).
 - Misc: colour filter (screenshot), free camera, probe, counts.
 - Weapons: equip, collections, drop.
@@ -170,12 +178,9 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 
 | Feature | What the run showed |
 |---|---|
-| Pause game | `SET_GAME_PAUSED` stops the scripts the trainer runs on: nothing can switch it off again |
-| Jump | `TASK_JUMP` on the player's ped: `IS_PED_JUMPING` 0, no height change |
-| Launch upwards | Velocity and forces on the player's ped on foot are overridden: 0.8 m at most, with 18 or 40 m/s asked |
+| Jump | The game has no free jump: the pad buttons, `TASK_JUMP` and a forced jump input all left `IS_PED_JUMPING` at 0 with no height change |
 | Max health | Stays at 200 with 150 or 300 asked |
-| Special ability charge / keep charged / disable | The amount and `IS_SPECIAL_ABILITY_ENABLED` did not change |
-| Fill clip | `SET_AMMO_IN_CLIP` takes an inventory item id, not a weapon hash: it faulted |
+| Disable special ability | `IS_SPECIAL_ABILITY_ENABLED` stayed 1 |
 | World gravity | `SET_GRAVITY_LEVEL` writes one global that nothing in the code reads. A car dropped from 24 m fell the same at level 0 and 3 |
 | Vehicle alarm | The native under this name sets a generic flag of the vehicle; `IS_VEHICLE_ALARM_ACTIVATED` stayed 0. No alarm native is known |
 
@@ -188,12 +193,13 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 | Burnout | `IS_VEHICLE_IN_BURNOUT` stayed 0 with the car standing still |
 | Restore / keep vitals, set one vital | The six vitals read -1 in free roam: nothing to set |
 | Story characters (bring, teleport to second) | 0 of 22 story characters have a handle in free roam |
+| Power boost | Acceleration over 3.5 s was the same with the boost set once or every frame |
+| No-clip | Holds the entity with gravity and collision off and moves it along the camera with the stick or W/S (120 m in 12 s each way). Eleven sessions with launches between them ran without a fault once the move kept the ped's tasks (above). It stays experimental: it was tested only on this build under the emulator at 17 to 28 frames a second, and it moves only forward and back along the camera |
 
 Ran without fault, effect not read back: vehicle lights, full beam, hazards, interior light, handbrake, seatbelt,
-clean, extinguish, own, break doors, flip, engine on / off (no getter is bound), power boost, steering bias;
+clean, extinguish, own, break doors, flip;
 camera shake; next radio station; flee; no cops / trains / boats; put out fires; explosion ahead (no damage at the
-default distance). Waypoint teleport said "no waypoint set", as it should with none on the map; no native sets one,
-so the move itself was not run. "Replace Jason's personal vehicle" refused as Lucia, as it should (it was checked as
+default distance). "Replace Jason's personal vehicle" refused as Lucia, as it should (it was checked as
 Jason in an earlier pass).
 
 Two things to know when testing:
@@ -206,6 +212,9 @@ Two things to know when testing:
 - "Enter nearest vehicle" faulted once in `SET_PED_INTO_VEHICLE` (the nearest vehicle was a motorbike lying on its
   side); the game went on. A boost on a motorbike throws the rider off.
 - A parked vehicle that is launched stops being the nearest one: read it back by its own handle.
+- `SET_ENTITY_COORDS` puts the entity's base at the point; `GET_ENTITY_COORDS` returns its centre (about 1 m
+  higher for a ped, 0.7 m for a car). Setting what was just read lifts the entity each time.
+- `SET_TIME_SCALE(0)` freezes the world and scripts keep running; `SET_GAME_PAUSED` stops scripts too.
 
 ## 4. Against the GTA V NativeTrainer
 

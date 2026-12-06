@@ -649,6 +649,12 @@ private:
         // the flags false and -1.0f.
         A::SET_ENTITY_COORDS(c.Target(), p, false, false, false, false, -1.0f);
     }
+    // The same move for callers that repeat it every frame. With the first flag false the engine ends the
+    // ped's tasks on each call (0x145C30320 sets bit 0x10 from it, 0x141CAAD90 tears the tasks down without),
+    // and doing that every frame faulted inside the game's task teardown (2026-12-06, launch and no-clip).
+    static void MoveKeepingTasks(const Ctx& c, const Vec3& p) {
+        A::SET_ENTITY_COORDS(c.Target(), p, true, false, false, false, -1.0f);
+    }
 
     static constexpr int kVitals = 6;  // the engine accepts index 0..5
     static void RestoreVitals(const Ref& ped) {
@@ -1953,7 +1959,7 @@ private:
                    float yaw = rot.z * 0.0174532925f, pitch = rot.x * 0.0174532925f;
                    Vec3 dir = V(-std::sin(yaw) * std::cos(pitch), std::cos(yaw) * std::cos(pitch), std::sin(pitch));
                    noclip_.want = Add(noclip_.want, Mul(dir, step));
-                   MoveTo(c, V(noclip_.want.x, noclip_.want.y, noclip_.want.z - noclip_.lift));
+                   MoveKeepingTasks(c, V(noclip_.want.x, noclip_.want.y, noclip_.want.z - noclip_.lift));
                    noclip_.moved = true;
                })
             .guess = true;  // camera rotation order 2 and the Euler convention are GTA V's
@@ -2376,7 +2382,7 @@ private:
             launchLastMs_ = c.nowMs;
             launchZ_ += launchSpeed_ * dt;
             Vec3 p = A::GET_ENTITY_COORDS(c.ped, true);
-            MoveTo(c, V(p.x, p.y, launchZ_));
+            MoveKeepingTasks(c, V(p.x, p.y, launchZ_));
             launchSpeed_ -= 9.8f * dt;
         }
         if (!c.inVehicle) return;
