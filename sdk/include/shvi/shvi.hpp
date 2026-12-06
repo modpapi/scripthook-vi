@@ -168,6 +168,99 @@ private:
     bool ok_ = false;
 };
 
+namespace sdk {
+// Copies game memory. Returns false instead of crashing when the read faults (MSVC builds).
+inline bool ReadMemory(void* out, std::uint64_t at, std::size_t size) {
+    if (!at || !out) return false;
+#if defined(_MSC_VER)
+    __try {
+        std::memcpy(out, reinterpret_cast<const void*>(at), size);
+        return true;
+    } __except (1) {
+        return false;
+    }
+#else
+    std::memcpy(out, reinterpret_cast<const void*>(at), size);
+    return true;
+#endif
+}
+}  // namespace sdk
+
+// A script array returned by a native. Read it inside the ScriptContext the native needed.
+class ScriptArray {
+public:
+    static constexpr std::uint64_t kCount = 0x08, kStride = 0x10, kData = 0x28;
+    static constexpr std::uint32_t kMaxCount = 0x10000;
+
+    explicit ScriptArray(std::uint64_t address) : at_(address) {
+        ok_ = sdk::ReadMemory(&count_, at_ + kCount, 4) && sdk::ReadMemory(&stride_, at_ + kStride, 4) &&
+              count_ <= kMaxCount && (count_ == 0 || stride_ != 0);
+        if (!ok_) count_ = stride_ = 0;
+    }
+    bool Ok() const { return ok_; }
+    std::uint32_t Count() const { return count_; }
+    std::uint32_t Stride() const { return stride_; }
+    // Copies the first `size` bytes of element i. False when i is out of range, size is larger than an element, or the read faults.
+    bool Read(std::uint32_t i, void* out, std::size_t size) const {
+        return ok_ && i < count_ && size <= stride_ &&
+               sdk::ReadMemory(out, at_ + kData + static_cast<std::uint64_t>(i) * stride_, size);
+    }
+    template <class T>
+    bool Read(std::uint32_t i, T* out) const {
+        static_assert(std::is_trivially_copyable_v<T>);
+        return Read(i, out, sizeof(T));
+    }
+
+private:
+    std::uint64_t at_ = 0;
+    std::uint32_t count_ = 0, stride_ = 0;
+    bool ok_ = false;
+};
+
+// An async native started with script_native_task. The task stays pinned while this object lives.
+class NativeTask {
+public:
+    static constexpr std::uint64_t kStatus = 0x12;
+    static constexpr std::uint8_t kDone = 5;
+
+    NativeTask(std::uint64_t native, std::uint64_t taskType, const std::uint64_t* args, std::uint32_t argc) {
+        rc_ = script_native_task(native, taskType, args, argc, &task_);
+        if (rc_ == SHVI_OK && !task_) rc_ = SHVI_E_NOT_READY;
+        if (rc_ == SHVI_OK) rc_ = script_object_pin(task_, &pin_);
+        pinned_ = rc_ == SHVI_OK;
+    }
+    ~NativeTask() {
+        if (pinned_) script_object_unpin(pin_);
+    }
+    NativeTask(const NativeTask&) = delete;
+    NativeTask& operator=(const NativeTask&) = delete;
+
+    // SHVI_OK once the task is started and pinned, else the failing call's code.
+    int Result() const { return rc_; }
+    bool Started() const { return pinned_; }
+    std::uint64_t Handle() const { return task_; }
+    // The game's status byte. 0 when the task is not started or not readable.
+    std::uint8_t Status() const {
+        std::uint8_t status = 0;
+        return pinned_ && sdk::ReadMemory(&status, task_ + kStatus, 1) ? status : 0;
+    }
+    bool Done() const { return Status() == kDone; }
+    // Waits until the task is done or about timeoutMs passes. Script callbacks only. A wait ends open ScriptContexts.
+    bool Wait(std::uint32_t timeoutMs, std::uint32_t pollMs = 50) const {
+        for (std::uint32_t waited = 0; pinned_; waited += pollMs) {
+            if (Done()) return true;
+            if (waited >= timeoutMs) return false;
+            wait(pollMs);
+        }
+        return false;
+    }
+
+private:
+    std::uint64_t task_ = 0, pin_ = 0;
+    int rc_ = SHVI_E_UNSUPPORTED;
+    bool pinned_ = false;
+};
+
 // ABI 1.8: the game's own HUD text (subtitle line, help box). SHVI_E_UNSUPPORTED on older hosts.
 inline int hud_subtitle_show(const char* text, std::int32_t duration_ms = -1) {
     const shvi_api* a = api();

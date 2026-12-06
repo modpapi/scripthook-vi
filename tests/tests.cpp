@@ -340,6 +340,68 @@ TEST(invoker_has_mapped_and_abi_1_5) {
         shvi::api() = &old;
         std::uint64_t task = 1, arg = 0;
         CHECK(shvi::script_native_task(1, 2, &arg, 1, &task) == SHVI_E_UNSUPPORTED);
+        shvi::NativeTask t(1, 2, &arg, 1);
+        CHECK(!t.Started() && t.Result() == SHVI_E_UNSUPPORTED && t.Status() == 0 && !t.Wait(100));
+    }
+    {
+        static std::uint8_t fakeTask[0x20];
+        static int pins, unpins, waits;
+        std::memset(fakeTask, 0, sizeof(fakeTask));
+        pins = unpins = waits = 0;
+        shvi_api fake{};
+        fake.size = sizeof(shvi_api);
+        fake.script_native_task = [](std::uint64_t, std::uint64_t, const std::uint64_t*, std::uint32_t,
+                                     std::uint64_t* task) {
+            *task = reinterpret_cast<std::uint64_t>(fakeTask);
+            return SHVI_OK;
+        };
+        fake.script_object_pin = [](std::uint64_t, std::uint64_t* pin) { *pin = 7; ++pins; return SHVI_OK; };
+        fake.script_object_unpin = [](std::uint64_t pin) { unpins += pin == 7; return SHVI_OK; };
+        fake.script_wait = [](std::uint32_t) {
+            if (++waits == 3) fakeTask[shvi::NativeTask::kStatus] = shvi::NativeTask::kDone;
+        };
+        shvi::api() = &fake;
+        std::uint64_t arg = 0;
+        {
+            shvi::NativeTask t(1, 2, &arg, 1);
+            CHECK(t.Started() && t.Result() == SHVI_OK && pins == 1);
+            CHECK(!t.Done() && t.Wait(1000) && t.Done() && waits == 3);
+        }
+        CHECK(unpins == 1);
+        fakeTask[shvi::NativeTask::kStatus] = 0;
+        waits = -100;
+        {
+            shvi::NativeTask t(1, 2, &arg, 1);
+            CHECK(!t.Wait(100, 50) && waits == -98);  // waits after 0 and 50 ms, gives up at 100
+        }
+        CHECK(unpins == 2);
+    }
+    {
+        struct alignas(8) Fake {
+            std::uint8_t head[0x08];
+            std::uint32_t count;
+            std::uint32_t pad0;
+            std::uint32_t stride;
+            std::uint8_t pad1[0x14];
+            std::uint32_t data[2 * 4];
+        } arr{};
+        static_assert(offsetof(Fake, count) == shvi::ScriptArray::kCount);
+        static_assert(offsetof(Fake, stride) == shvi::ScriptArray::kStride);
+        static_assert(offsetof(Fake, data) == shvi::ScriptArray::kData);
+        arr.count = 2;
+        arr.stride = 16;
+        for (std::uint32_t i = 0; i < 8; ++i) arr.data[i] = 0x100 + i;
+        shvi::ScriptArray kits(reinterpret_cast<std::uint64_t>(&arr));
+        std::uint32_t kit[4] = {};
+        CHECK(kits.Ok() && kits.Count() == 2 && kits.Stride() == 16);
+        CHECK(kits.Read(1, &kit) && kit[0] == 0x104 && kit[3] == 0x107);
+        CHECK(!kits.Read(2, &kit));
+        std::uint32_t big[5] = {};
+        CHECK(!kits.Read(0, &big));
+        arr.count = shvi::ScriptArray::kMaxCount + 1;
+        CHECK(!shvi::ScriptArray(reinterpret_cast<std::uint64_t>(&arr)).Ok());
+        CHECK(!shvi::ScriptArray(0).Ok() && shvi::ScriptArray(0).Count() == 0);
+        CHECK(!shvi::ScriptArray(0x10).Ok());  // faulting read
     }
     {
         shvi_api old{};
