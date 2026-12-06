@@ -193,9 +193,8 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 
 | Feature | What the run showed |
 |---|---|
-| Vitals (restore, keep, set one) | `VI_GET_PED_VITAL` and `VI_GET_PED_VITAL_MAX` answer -1 for all six indices: this ped has no vitals, so there is nothing to set |
 | Remove all ammo, lowering with set ammo | No count went down. The engine takes items away only from an inventory of kind `0xC0000001` or a mission inventory (`0xBFFFFFFA`..`C`); its check (`0x1404DD0A0`) refuses every other kind, whatever the reason key. This player's inventory is kind `0xC0000002` (read in the running game: the check answers 0 for all four keys). Remove all ammo did empty the pistol on 2026-11-26, with another character |
-| Restore / keep vitals, set one vital | The six vitals read -1 in free roam: nothing to set |
+| Restore / keep vitals, set one vital | `VI_GET_PED_VITAL` and `VI_GET_PED_VITAL_MAX` answer -1 for all six indices in free roam (read again after setting each to half): this ped has no vitals, so there is nothing to set |
 | Story characters (bring, teleport to second) | 0 of 22 story characters have a handle in free roam |
 | No-clip | Holds the entity with gravity and collision off and moves it along the camera with the stick or W/S (120 m in 12 s each way). Fifteen sessions with launches between them ran without a fault once the move kept the ped's tasks (above). It stays experimental: it was tested only on this build under the emulator at 17 to 28 frames a second, and it moves only forward and back along the camera |
 
