@@ -11,6 +11,8 @@ namespace shvi::title {
 namespace {
 
 constexpr std::size_t kHeaderBytes = 0x1000;
+constexpr std::uint32_t kMaxDescriptors = 4096;
+constexpr std::uint32_t kMaxSlots = 1u << 16;
 
 bool SafeRead(std::uintptr_t address, void* out, std::size_t size) {
     __try {
@@ -36,6 +38,18 @@ bool Readable(DWORD protect) {
     }
 }
 
+// Reads `size` bytes at `address` only when every page is committed and readable: a runner
+// logs every access fault, even one SafeRead would catch.
+bool ReadMapped(std::uintptr_t address, void* out, std::size_t size) {
+    for (std::uintptr_t p = address, end = address + size; p < end;) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<LPCVOID>(p), &mbi, sizeof(mbi)) != sizeof(mbi)) return false;
+        if (mbi.State != MEM_COMMIT || !Readable(mbi.Protect) || mbi.RegionSize == 0) return false;
+        p = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    }
+    return SafeRead(address, out, size);
+}
+
 bool EndsWithExe(const std::wstring& s) {
     if (s.size() < 4) return false;
     std::wstring tail = s.substr(s.size() - 4);
@@ -43,6 +57,7 @@ bool EndsWithExe(const std::wstring& s) {
     return tail == L".exe";
 }
 
+// The NT headers, when they and the whole section table fit in `size` bytes.
 const IMAGE_NT_HEADERS64* NtHeaders(const std::uint8_t* headers, std::size_t size) {
     if (size < sizeof(IMAGE_DOS_HEADER)) return nullptr;
     auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(headers);
@@ -51,6 +66,11 @@ const IMAGE_NT_HEADERS64* NtHeaders(const std::uint8_t* headers, std::size_t siz
     auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(headers + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) return nullptr;
     if (nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return nullptr;
+    auto sections = reinterpret_cast<const std::uint8_t*>(IMAGE_FIRST_SECTION(nt));
+    if (sections < headers ||
+        static_cast<std::size_t>(sections - headers) +
+                std::size_t{nt->FileHeader.NumberOfSections} * sizeof(IMAGE_SECTION_HEADER) > size)
+        return nullptr;
     return nt;
 }
 
@@ -62,23 +82,37 @@ bool HeadersMatch(std::uintptr_t base, const TitleFile& file) {
            nt->OptionalHeader.SizeOfImage == file.sizeOfImage;
 }
 
+// A plain copy of the exe file has the same headers; only an image has the first import
+// descriptor at its RVA rather than at its file offset. Loaders never change a descriptor's
+// Name or FirstThunk.
+bool LaidOutAsImage(std::uintptr_t base, const TitleFile& file) {
+    if (file.importRva == 0) return true;
+    IMAGE_IMPORT_DESCRIPTOR desc{};
+    return ReadMapped(base + file.importRva, &desc, sizeof(desc)) && desc.Name == file.importName &&
+           desc.FirstThunk == file.importFirstThunk;
+}
+
+// A runner binds descriptors one after another, so check both ends of every one.
 bool ImportsBound(std::uintptr_t base, const TitleFile& file) {
-    if (file.iatRva == 0) return true;
-    std::uint64_t slot = 0;
-    if (!SafeRead(base + file.iatRva, &slot, sizeof(slot))) return false;
-    return slot != 0 && slot != file.iatFileValue;
+    for (const auto& slot : file.slots) {
+        std::uint64_t value = 0;
+        if (!ReadMapped(base + slot.rva, &value, sizeof(value))) return false;
+        if (value == 0 || value == slot.fileValue) return false;
+    }
+    return true;
 }
 
 bool IsRunningTitle(std::uintptr_t base, const TitleFile& file) {
-    return HeadersMatch(base, file) && ImportsBound(base, file);
+    return HeadersMatch(base, file) && LaidOutAsImage(base, file) && ImportsBound(base, file);
 }
 
-std::optional<std::size_t> RvaToFileOffset(const IMAGE_NT_HEADERS64* nt, std::uint32_t rva) {
+// File offset of `size` bytes at `rva`, when they all lie in one section's raw data.
+std::optional<std::size_t> RvaToFileOffset(const IMAGE_NT_HEADERS64* nt, std::uint32_t rva, std::uint32_t size) {
     auto section = IMAGE_FIRST_SECTION(nt);
     for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
-        DWORD span = (std::max)(section->Misc.VirtualSize, section->SizeOfRawData);
-        if (rva >= section->VirtualAddress && rva < section->VirtualAddress + span)
-            return section->PointerToRawData + (rva - section->VirtualAddress);
+        std::uint64_t start = section->VirtualAddress, end = start + section->SizeOfRawData;
+        if (rva >= start && std::uint64_t{rva} + size <= end)
+            return std::size_t{section->PointerToRawData} + (rva - section->VirtualAddress);
     }
     return std::nullopt;
 }
@@ -88,6 +122,50 @@ bool ReadFileAt(HANDLE h, std::uint64_t offset, void* out, DWORD size) {
     pos.QuadPart = static_cast<LONGLONG>(offset);
     DWORD got = 0;
     return SetFilePointerEx(h, pos, nullptr, FILE_BEGIN) && ReadFile(h, out, size, &got, nullptr) && got == size;
+}
+
+bool ReadAtRva(HANDLE h, const IMAGE_NT_HEADERS64* nt, std::uint32_t rva, void* out, DWORD size) {
+    auto off = RvaToFileOffset(nt, rva, size);
+    return off && ReadFileAt(h, *off, out, size);
+}
+
+// The first descriptor, and the first and last slot of every descriptor, as the file has them.
+bool ReadImports(HANDLE h, const IMAGE_NT_HEADERS64* nt, TitleFile& f) {
+    const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress || dir.Size < sizeof(IMAGE_IMPORT_DESCRIPTOR)) return true;
+    const std::uint32_t count =
+        (std::min)(static_cast<std::uint32_t>(dir.Size / sizeof(IMAGE_IMPORT_DESCRIPTOR)), kMaxDescriptors);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        IMAGE_IMPORT_DESCRIPTOR desc{};
+        const std::uint32_t descRva = dir.VirtualAddress + i * static_cast<std::uint32_t>(sizeof(desc));
+        if (!ReadAtRva(h, nt, descRva, &desc, sizeof(desc))) return false;
+        if (desc.Name == 0 && desc.FirstThunk == 0) break;
+        if (i == 0) {
+            f.importRva = descRva;
+            f.importName = desc.Name;
+            f.importFirstThunk = desc.FirstThunk;
+        }
+        if (desc.FirstThunk == 0) continue;
+
+        ImportSlot first{desc.FirstThunk, 0};
+        if (!ReadAtRva(h, nt, first.rva, &first.fileValue, sizeof(first.fileValue))) return false;
+        if (first.fileValue == 0) continue;  // no imports in this descriptor: nothing to bind
+        ImportSlot last = first;
+        for (std::uint32_t n = 1; n < kMaxSlots; ++n) {
+            ImportSlot next{desc.FirstThunk + n * static_cast<std::uint32_t>(sizeof(std::uint64_t)), 0};
+            if (!ReadAtRva(h, nt, next.rva, &next.fileValue, sizeof(next.fileValue))) return false;
+            if (next.fileValue == 0) break;
+            last = next;
+        }
+        f.slots.push_back(first);
+        if (last.rva != first.rva) f.slots.push_back(last);
+    }
+    return true;
+}
+
+bool IsImageStart(const MEMORY_BASIC_INFORMATION& mbi) {
+    return mbi.State == MEM_COMMIT && mbi.BaseAddress == mbi.AllocationBase && mbi.RegionSize >= kHeaderBytes &&
+           Readable(mbi.Protect);
 }
 
 }  // namespace
@@ -118,31 +196,12 @@ std::optional<TitleFile> ReadTitleFile(const std::wstring& path) {
             f.timeDateStamp = nt->FileHeader.TimeDateStamp;
             f.sizeOfImage = nt->OptionalHeader.SizeOfImage;
             f.imageBase = nt->OptionalHeader.ImageBase;
-            const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-            bool ok = true;
-            if (dir.VirtualAddress && dir.Size >= sizeof(IMAGE_IMPORT_DESCRIPTOR)) {
-                IMAGE_IMPORT_DESCRIPTOR desc{};
-                auto descOff = RvaToFileOffset(nt, dir.VirtualAddress);
-                ok = descOff && ReadFileAt(h, *descOff, &desc, sizeof(desc));
-                if (ok && desc.FirstThunk) {
-                    auto slotOff = RvaToFileOffset(nt, desc.FirstThunk);
-                    ok = slotOff && ReadFileAt(h, *slotOff, &f.iatFileValue, sizeof(f.iatFileValue));
-                    f.iatRva = desc.FirstThunk;
-                }
-            }
-            if (ok) result = f;
+            if (ReadImports(h, nt, f)) result = std::move(f);
         }
     }
     CloseHandle(h);
     return result;
 }
-
-namespace {
-bool IsImageStart(const MEMORY_BASIC_INFORMATION& mbi) {
-    return mbi.State == MEM_COMMIT && mbi.BaseAddress == mbi.AllocationBase && mbi.RegionSize >= kHeaderBytes &&
-           Readable(mbi.Protect);
-}
-}  // namespace
 
 std::uintptr_t FindRunningTitle(const TitleFile& file) {
     MEMORY_BASIC_INFORMATION mbi{};

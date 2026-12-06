@@ -655,11 +655,28 @@ std::wstring CoreDir() {
     return slash == std::wstring::npos ? std::wstring() : path.substr(0, slash);
 }
 
+// Set when shvi_core_start or victory_on_title_mapped has taken the one start of this process.
+std::atomic<bool> g_startClaimed{false};
+
+// shvi_core_start and victory_on_title_mapped share one start per process. Nothing may wait
+// for a long time inside it: the other caller would block behind the wait.
+int StartOnce(int (*start)(const void*), const void* arg) {
+    static std::once_flag once;
+    static int rc = SHVI_E_NOT_READY;
+    std::call_once(once, [&] {
+        g_startClaimed.store(true, std::memory_order_release);
+        rc = start(arg);
+    });
+    return rc;
+}
+
 // The process image is a runner such as larp. It names the title on its command line and maps
-// the title itself, so wait until that image is in memory with its imports bound.
-int StartInRunner(const std::wstring& runnerPath) {
+// the title itself, so wait until that image is in memory with its imports bound. Runs outside
+// StartOnce, and stops waiting once a hosted start (victory_on_title_mapped) has taken over.
+int FindTitleInRunner(const std::wstring& runnerPath, HostInfo* out) {
     constexpr DWORD kPollMs = 100;
     constexpr DWORD kTimeoutMs = 10 * 60 * 1000;
+    if (g_startClaimed.load(std::memory_order_acquire)) return SHVI_E_NOT_READY;
     std::wstring shviDir = CoreDir();
     CreateDirectoryW(shviDir.c_str(), nullptr);
     log::Init(shviDir + L"\\shvi.log");
@@ -682,6 +699,10 @@ int StartInRunner(const std::wstring& runnerPath) {
     std::uintptr_t base = 0;
     DWORD waited = 0;
     for (; waited < kTimeoutMs; waited += kPollMs) {
+        if (g_startClaimed.load(std::memory_order_acquire)) {
+            SHVI_LOG("another start took over; no longer waiting for the title");
+            return SHVI_E_NOT_READY;
+        }
         base = title::FindRunningTitle(*file);
         if (base) break;
         Sleep(kPollMs);
@@ -691,25 +712,36 @@ int StartInRunner(const std::wstring& runnerPath) {
         return SHVI_E_UNSUPPORTED;
     }
     SHVI_LOG("title mapped at %p with imports bound, after %lu ms", reinterpret_cast<void*>(base), waited);
-    HostInfo host = HostInfoFromTitle(reinterpret_cast<HMODULE>(base), file->path);
-    host.shviDir = shviDir;
-    return Start(std::move(host), StartKind::Runner);
+    *out = HostInfoFromTitle(reinterpret_cast<HMODULE>(base), file->path);
+    out->shviDir = shviDir;
+    return SHVI_OK;
 }
 
-int Start() {  // proxy path: the process image is the game, or a runner that maps it
+// Proxy path: the process image is the game, or a runner that maps it.
+int ProxyStart() {
     HMODULE exe = GetModuleHandleW(nullptr);
     wchar_t buf[MAX_PATH * 2];
-    GetModuleFileNameW(exe, buf, static_cast<DWORD>(std::size(buf)));
-    if (!AnyProfileMatches(buf)) return StartInRunner(buf);
-    return Start(HostInfoFromTitle(exe, buf), StartKind::Proxy);
-}
-
-// shvi_core_start and victory_on_title_mapped share one start per process.
-int StartOnce(int (*start)(const void*), const void* arg) {
-    static std::once_flag once;
-    static int rc = SHVI_E_NOT_READY;
-    std::call_once(once, [&] { rc = start(arg); });
-    return rc;
+    DWORD n = GetModuleFileNameW(exe, buf, static_cast<DWORD>(std::size(buf)));
+    std::wstring exePath(buf, n);
+    if (AnyProfileMatches(exePath)) {
+        return StartOnce(
+            [](const void* p) {
+                auto* path = static_cast<const std::wstring*>(p);
+                return Start(HostInfoFromTitle(GetModuleHandleW(nullptr), *path), StartKind::Proxy);
+            },
+            &exePath);
+    }
+    HostInfo host;
+    int rc = FindTitleInRunner(exePath, &host);
+    // On a lost race StartOnce hands back the winner's result.
+    if (rc != SHVI_OK && !g_startClaimed.load(std::memory_order_acquire)) return rc;
+    return StartOnce(
+        [](const void* p) {
+            auto* h = static_cast<const HostInfo*>(p);
+            if (h->exePath.empty()) return SHVI_E_NOT_READY;  // only reached if the wait failed
+            return Start(*h, StartKind::Runner);
+        },
+        &host);
 }
 
 }  // namespace
@@ -734,7 +766,7 @@ extern "C" __declspec(dllexport) void shvi_benchmark_set_post_physics(void (*cal
 }
 
 extern "C" __declspec(dllexport) int shvi_core_start() {
-    return shvi::StartOnce([](const void*) { return shvi::Start(); }, nullptr);
+    return shvi::ProxyStart();
 }
 
 // Hosted start (spec §6.1): VIctory calls this once with the title image it mapped, before

@@ -10,7 +10,7 @@ using GetStateFn = DWORD(WINAPI*)(DWORD, void*);
 // XInputGetState answers ERROR_SUCCESS or ERROR_DEVICE_NOT_CONNECTED; a missing target answers 0 with
 // ERROR_PROC_NOT_FOUND set.
 bool Forwards(GetStateFn fn) {
-    unsigned char state[16] = {};
+    unsigned char state[64] = {};  // room for XInputGetStateEx's larger state
     SetLastError(0);
     DWORD rc = fn(3, state);
     return (rc == ERROR_SUCCESS || rc == ERROR_DEVICE_NOT_CONNECTED) && GetLastError() != ERROR_PROC_NOT_FOUND;
