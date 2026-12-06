@@ -17,6 +17,7 @@
 #include "shvi/shvi.hpp"
 #include "games/gta6/vi_script.h"
 #include "games/gta6/vi_vehicle_experiment.h"
+#include "games/gta6/vi_native_task.h"
 #include "core/game_ready.h"
 #include "games/gta6/vi_ecs.h"
 #include "games/gta6/vi_thread_context.h"
@@ -331,7 +332,15 @@ TEST(invoker_has_mapped_and_abi_1_5) {
     CHECK(offsetof(shvi_api, script_object_pin) == offsetof(shvi_api, script_function_call) + sizeof(void*));  // 1.7 follows
     CHECK(offsetof(shvi_api, hud_subtitle_show) == offsetof(shvi_api, script_object_unpin) + sizeof(void*));  // 1.8 follows
     CHECK(offsetof(shvi_api, script_context_enter) == offsetof(shvi_api, hud_help_clear) + sizeof(void*));  // 1.9 follows
-    CHECK(SHVI_ABI_MINOR >= 9 && sizeof(shvi_api) == offsetof(shvi_api, script_context_leave) + sizeof(void*));
+    CHECK(offsetof(shvi_api, script_native_task) == offsetof(shvi_api, script_context_leave) + sizeof(void*));  // also 1.9
+    CHECK(SHVI_ABI_MINOR >= 9 && sizeof(shvi_api) == offsetof(shvi_api, script_native_task) + sizeof(void*));
+    {
+        shvi_api old{};
+        old.size = offsetof(shvi_api, script_native_task);  // a host without native tasks
+        shvi::api() = &old;
+        std::uint64_t task = 1, arg = 0;
+        CHECK(shvi::script_native_task(1, 2, &arg, 1, &task) == SHVI_E_UNSUPPORTED);
+    }
     {
         shvi_api old{};
         old.size = offsetof(shvi_api, script_context_enter);  // a 1.8 host
@@ -1963,6 +1972,35 @@ TEST(experimental_vehicle_task_keeps_generic_token_distinct_from_base_class) {
     CHECK(ve::ValidTaskType(0xAFAu, 0x8000002Fu, 0x8000002Eu));
     CHECK(!ve::ValidTaskType(0xAFAu, 0x8000002Eu, 0x8000002Fu));
     CHECK(!ve::ValidTaskType(0xAFBu, 0x8000002Fu, 0x8000002Eu));
+}
+
+TEST(native_task_wrapper_matches_the_games_own_wrapper) {
+    namespace nt = shvi::gta6::native_task;
+    // native.func_0044C5 as captured from build 1794606036.
+    const std::uint8_t donor[] = {0x37, 0xAB, 0x25, 0xE8, 0x21, 0x85, 0x5E, 0x33, 0x47, 0x05, 0x7F, 0xA7,
+                                  0xB6, 0x1F, 0xCD, 0x25, 0xE7, 0x2F, 0x99, 0xEE, 0xB5, 0x8D, 0xE6};
+    auto built = nt::Build(2, nt::kDonorType, nt::kDonorNative, true);
+    CHECK(built && built->size() == sizeof(donor) && std::equal(built->begin(), built->end(), donor));
+    auto outfit = nt::Build(4, 0xADF, 0x3E829C0, true);
+    CHECK(outfit.has_value());
+    if (!outfit) return;
+    auto call = shvi::gta6::script::DecodeAt(outfit->data(), outfit->size(), 13, true,
+                                           shvi::gta6::script::kXboxKeys, 0x3315);
+    CHECK(call && call->caseId == 139 && (call->a & 0xFFFFFFFFu) == 0x3E829C0u);
+    CHECK(call && ((call->a >> 32) & 0xFF) == 5 && ((call->a >> 40) & 0xFF) == 1);
+    auto type = shvi::gta6::script::DecodeAt(outfit->data(), outfit->size(), 7, true,
+                                           shvi::gta6::script::kXboxKeys, 0x3315);
+    CHECK(type && type->caseId == 47 && type->a == 0xADF);
+    CHECK(!nt::Build(0, 1, 1, true) && !nt::Build(16, 1, 1, true));
+    // more than 4 cells: the block copy (case 8) would leave the rest unset, so the cell loop (case 7) is used
+    auto give = nt::Build(9, 0x8C4, 0x4A87F20, true);
+    CHECK(give.has_value());
+    if (!give) return;
+    auto load = shvi::gta6::script::DecodeAt(give->data(), give->size(), 3, true, shvi::gta6::script::kXboxKeys, 0x3315);
+    CHECK(load && load->caseId == 7 && load->a == 0x0900);
+    auto give4 = nt::Build(4, 0x8C4, 0x4A87F20, true);
+    auto load4 = give4 ? shvi::gta6::script::DecodeAt(give4->data(), give4->size(), 3, true, shvi::gta6::script::kXboxKeys, 0x3315) : std::nullopt;
+    CHECK(load4 && load4->caseId == 8 && load4->a == 0x0400);
 }
 
 int main() {

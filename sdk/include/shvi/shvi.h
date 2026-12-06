@@ -224,6 +224,19 @@ typedef struct shvi_api {
        Script callbacks only. Check SHVI_API_HAS(api, script_context_leave). */
     int       (*script_context_enter)(uint32_t program);
     int       (*script_context_leave)(void);
+
+    /* Starts an async native (engine hash, as native_init takes it) from a
+       script function, with the closed Task type `task_type` (its 64-bit
+       type hash) as the last cell. The game looks that type up in the
+       script function that calls the native, so a plain native call cannot
+       pass it. args holds argc cells (1-15) without the task type.
+       *task receives the Task object. Pin it with script_object_pin before
+       the tick ends, or the runtime reclaims it. SHVI_E_UNSUPPORTED on
+       other game builds, for a native that is not a script native, or when
+       the type is unknown.
+       Script callbacks only. Check SHVI_API_HAS(api, script_native_task). */
+    int       (*script_native_task)(uint64_t native, uint64_t task_type, const uint64_t* args, uint32_t argc,
+                                    uint64_t* task);
 } shvi_api;
 
 /* Plugin entry points (exported by the plugin with these exact C names). */

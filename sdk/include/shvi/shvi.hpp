@@ -137,6 +137,18 @@ inline int script_object_unpin(std::uint64_t pin) {
     return a && SHVI_API_HAS(a, script_object_unpin) && a->script_object_unpin ? a->script_object_unpin(pin) : SHVI_E_UNSUPPORTED;
 }
 
+// ABI 1.9: start an async native with a closed Task type (see shvi.h). SHVI_E_UNSUPPORTED on older hosts.
+inline int script_native_task(std::uint64_t native, std::uint64_t taskType, const std::uint64_t* args, std::uint32_t argc,
+                              std::uint64_t* task) {
+    const shvi_api* a = api();
+    return a && SHVI_API_HAS(a, script_native_task) ? a->script_native_task(native, taskType, args, argc, task)
+                                                    : SHVI_E_UNSUPPORTED;
+}
+inline int script_native_task(std::string_view native, std::uint64_t taskType, const std::uint64_t* args,
+                              std::uint32_t argc, std::uint64_t* task) {
+    return script_native_task(sdk::EngineHash(native), taskType, args, argc, task);
+}
+
 // ABI 1.9: natives called while this object lives run as the running script `program`
 // (see shvi.h script_context_enter). Ok() is false when no such script runs.
 class ScriptContext {

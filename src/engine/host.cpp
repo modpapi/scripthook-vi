@@ -129,6 +129,9 @@ struct HostAbi {
     static int HudHelpClear(std::uint64_t) { return SHVI_E_UNSUPPORTED; }
     static int ScriptContextEnter(std::uint32_t) { return SHVI_E_UNSUPPORTED; }
     static int ScriptContextLeave() { return SHVI_E_UNSUPPORTED; }
+    static int ScriptNativeTask(std::uint64_t, std::uint64_t, const std::uint64_t*, std::uint32_t, std::uint64_t*) {
+        return SHVI_E_UNSUPPORTED;
+    }
 };
 
 Host::Host(HostConfig cfg)
@@ -168,6 +171,7 @@ Host::Host(HostConfig cfg)
     api_.hud_help_clear = &HostAbi::HudHelpClear;
     api_.script_context_enter = &HostAbi::ScriptContextEnter;
     api_.script_context_leave = &HostAbi::ScriptContextLeave;
+    api_.script_native_task = &HostAbi::ScriptNativeTask;
 }
 
 Host::~Host() {

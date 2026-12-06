@@ -46,6 +46,7 @@
 #include "games/gta6/vi_hud.h"
 #include "games/gta6/vi_script.h"
 #include "games/gta6/vi_vehicle_experiment.h"
+#include "games/gta6/vi_native_task.h"
 #include "games/gta6/vi_thread_context.h"
 #include "games/gta6/vi_ui_adapters.h"
 #include "core/native_table.h"
@@ -608,6 +609,148 @@ bool VehicleStubOffset(std::uintptr_t program, std::uint32_t* offset) {
     *offset = static_cast<std::uint32_t>(tail - code);  // not cached: re-checked on every call
     SHVI_LOG("vehicle experiment: wrapper in program tail at %p, offset 0x%X, original code unchanged",
              reinterpret_cast<void*>(tail), *offset);
+    return true;
+}
+
+// --- ABI 1.9 native tasks: wrappers built like native.func_0044C5, kept in an arena near the program code ---
+struct TaskProgram {
+    std::uintptr_t code;
+    std::uint32_t typeCount;
+    std::uintptr_t types;
+    bool obfuscated;
+};
+bool SehReadTaskProgram(std::uintptr_t program, TaskProgram* out) {
+    __try {
+        out->code = *reinterpret_cast<const std::uintptr_t*>(program + gta6::script::program::kCodeBase);
+        out->typeCount = *reinterpret_cast<const std::uint32_t*>(program + gta6::script::program::kTypeCount);
+        out->types = *reinterpret_cast<const std::uintptr_t*>(program + gta6::script::program::kTypes);
+        out->obfuscated = (*reinterpret_cast<const std::uint8_t*>(program + gta6::script::program::kFlags + 1) & 1) != 0;
+        return out->code && out->types && out->typeCount <= 0x100000;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// Index of the closed Task<T> record whose 64-bit hash is `hash`; -1 when none.
+std::int64_t SehFindTaskType(const TaskProgram& tp, std::uint64_t hash) {
+    __try {
+        namespace nt = gta6::native_task;
+        namespace ty = gta6::script::type;
+        for (std::uint32_t i = 0; i < tp.typeCount; ++i) {
+            const auto r = tp.types + static_cast<std::uintptr_t>(i) * ty::kStride;
+            if (*reinterpret_cast<const std::uint64_t*>(r + ty::kShortHash) != hash) continue;
+            const auto base = *reinterpret_cast<const std::uintptr_t*>(r + ty::kBase);
+            if (*reinterpret_cast<const std::uint32_t*>(r + ty::kHandle) != i || !base ||
+                *reinterpret_cast<const std::uint32_t*>(r + 0x34) != nt::kTaskOfT ||
+                *reinterpret_cast<const std::uint32_t*>(base + ty::kHandle) != nt::kTask) return -1;
+            return i;
+        }
+        return -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+bool SehBytesEqual(std::uintptr_t at, const std::uint8_t* bytes, std::size_t n) {
+    __try {
+        return std::memcmp(reinterpret_cast<const void*>(at), bytes, n) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// A zero 2 KiB arena in the committed read-write view that ends the program, below the vehicle stub's 4 KiB.
+bool SehTaskTail(std::uintptr_t program, std::uintptr_t code, std::uintptr_t* arena, std::size_t* size) {
+    __try {
+        const auto imports = *reinterpret_cast<const std::uintptr_t*>(program + gta6::script::program::kImports);
+        const auto importCount = *reinterpret_cast<const std::uint32_t*>(program + gta6::script::program::kImportCount);
+        const auto codeSize = *reinterpret_cast<const std::uint32_t*>(program + 0xF8);
+        std::uintptr_t last = code + codeSize;
+        if (imports > last && importCount < 4096) last = std::max(last, imports + importCount * 24u);
+        MEMORY_BASIC_INFORMATION memory{};
+        if (!VirtualQuery(reinterpret_cast<void*>(last), &memory, sizeof(memory)) || memory.State != MEM_COMMIT ||
+            memory.Protect != PAGE_READWRITE) return false;
+        const auto regionEnd = reinterpret_cast<std::uintptr_t>(memory.BaseAddress) + memory.RegionSize;
+        const auto end = regionEnd - 0x1100;
+        const auto start = end - 0x800;
+        if (start < last + 0x1000 || end - code > UINT32_MAX) return false;
+        const auto* p = reinterpret_cast<const std::uint8_t*>(start - 0x1000);
+        for (std::size_t i = 0; i < 0x1800; ++i)
+            if (p[i]) return false;
+        *arena = start;
+        *size = end - start;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+struct TaskArena {
+    std::uintptr_t code = 0, base = 0;
+    std::size_t size = 0, used = 0;
+    bool page = false;
+    std::unordered_map<std::string, std::uint32_t> stubs;  // wrapper bytes -> code offset
+};
+std::mutex g_taskMu;
+std::unordered_map<std::uintptr_t, TaskArena> g_taskArenas;
+
+bool OpenTaskArena(std::uintptr_t program, std::uintptr_t code, TaskArena* a) {
+    SYSTEM_INFO info{};
+    GetSystemInfo(&info);
+    const auto granularity = static_cast<std::uintptr_t>(info.dwAllocationGranularity);
+    const auto end = code + UINT32_MAX;
+    auto candidate = (code + 0x1000000 + granularity - 1) & ~(granularity - 1);
+    while (candidate < end && end - candidate >= info.dwPageSize) {
+        MEMORY_BASIC_INFORMATION memory{};
+        if (!VirtualQuery(reinterpret_cast<void*>(candidate), &memory, sizeof(memory))) break;
+        if (memory.State == MEM_FREE) {
+            void* stub = VirtualAlloc(reinterpret_cast<void*>(candidate), info.dwPageSize, MEM_COMMIT | MEM_RESERVE,
+                                      PAGE_READONLY);
+            if (stub) {
+                const auto address = reinterpret_cast<std::uintptr_t>(stub);
+                if (address < code || address + info.dwPageSize - code > UINT32_MAX) {
+                    VirtualFree(stub, 0, MEM_RELEASE);
+                    break;
+                }
+                *a = TaskArena{code, address, info.dwPageSize, 0, true, {}};
+                SHVI_LOG("native task: wrapper page %p", stub);
+                return true;
+            }
+        }
+        const auto next = reinterpret_cast<std::uintptr_t>(memory.BaseAddress) + memory.RegionSize;
+        if (next <= candidate || next > end) break;
+        candidate = (next + granularity - 1) & ~(granularity - 1);
+    }
+    std::uintptr_t base = 0;
+    std::size_t size = 0;
+    if (!SehTaskTail(program, code, &base, &size)) return false;
+    *a = TaskArena{code, base, size, 0, false, {}};
+    SHVI_LOG("native task: wrappers in the program tail at %p", reinterpret_cast<void*>(base));
+    return true;
+}
+// Code offset of the wrapper, placed once per program and re-checked on every call.
+bool NativeTaskStub(std::uintptr_t program, std::uintptr_t code, const std::vector<std::uint8_t>& bytes,
+                    std::uint32_t* offset) {
+    std::lock_guard lock(g_taskMu);
+    TaskArena& a = g_taskArenas[program];
+    if (a.code != code) {
+        a = TaskArena{};
+        if (!OpenTaskArena(program, code, &a)) {
+            a = TaskArena{};
+            SHVI_LOG("native task: no free page near the code and no usable zero tail");
+            return false;
+        }
+    }
+    const std::string key(bytes.begin(), bytes.end());
+    if (auto it = a.stubs.find(key); it != a.stubs.end()) {
+        if (!SehBytesEqual(code + it->second, bytes.data(), bytes.size())) {
+            SHVI_LOG("native task: a wrapper was overwritten; refusing");
+            return false;
+        }
+        *offset = it->second;
+        return true;
+    }
+    const std::size_t step = (bytes.size() + 15) & ~std::size_t{15};
+    if (a.used + step > a.size) {
+        SHVI_LOG("native task: wrapper arena full");
+        return false;
+    }
+    const auto at = a.base + a.used;
+    DWORD old = 0;
+    if (a.page && !VirtualProtect(reinterpret_cast<void*>(a.base), a.size, PAGE_READWRITE, &old)) return false;
+    std::memcpy(reinterpret_cast<void*>(at), bytes.data(), bytes.size());
+    if (a.page) VirtualProtect(reinterpret_cast<void*>(a.base), a.size, PAGE_READONLY, &old);
+    a.used += step;
+    *offset = static_cast<std::uint32_t>(at - code);
+    a.stubs.emplace(key, *offset);
     return true;
 }
 
@@ -1582,6 +1725,46 @@ public:
         std::uint32_t cur = 0, req = 0;
         bool have = ReadModeFields(modeGlobal_, &cur, &req);
         return gta6::ClassifyMode(have, cur, req);
+    }
+
+    // ABI 1.9: build 1794606036 only. The wrapper lives outside the program and calls the VI handler by RVA.
+    int CallNativeTask(std::uint64_t native, std::uint64_t taskType, const std::uint64_t* args, std::uint32_t argc,
+                       std::uint64_t* task) override {
+        namespace nt = gta6::native_task;
+        if (build_ != 1794606036u || !g_heaps.imageBase) return SHVI_E_UNSUPPORTED;
+        NativeTarget t = engine_.Find(native);
+        const auto fn = reinterpret_cast<std::uintptr_t>(t.fn);
+        if (t.thunk != &detail::ViNativeThunk || fn <= g_heaps.imageBase || fn - g_heaps.imageBase > UINT32_MAX) {
+            SHVI_LOG("native task: 0x%016llX is not a script native of this build", static_cast<unsigned long long>(native));
+            return SHVI_E_UNSUPPORTED;
+        }
+        const auto rva = static_cast<std::uint32_t>(fn - g_heaps.imageBase);
+        std::uintptr_t prog = 0;
+        {
+            std::lock_guard lock(g_programsMu);
+            if (auto it = g_programs.find(nt::kProgram); it != g_programs.end()) prog = it->second;
+        }
+        if (!prog) return SHVI_E_NOT_READY;
+        TaskProgram tp{};
+        if (!SehReadTaskProgram(prog, &tp)) return SHVI_E_NOT_READY;
+        auto donor = nt::Build(2, nt::kDonorType, nt::kDonorNative, tp.obfuscated);
+        if (!donor || !SehBytesEqual(tp.code + nt::kDonorOffset, donor->data(), donor->size())) {
+            SHVI_LOG("native task: program native differs from the expected wrapper; refusing");
+            return SHVI_E_UNSUPPORTED;
+        }
+        const std::int64_t type = SehFindTaskType(tp, taskType);
+        if (type < 0) {
+            SHVI_LOG("native task: no closed Task type 0x%016llX in program native", static_cast<unsigned long long>(taskType));
+            return SHVI_E_UNSUPPORTED;
+        }
+        auto bytes = nt::Build(argc, static_cast<std::uint32_t>(type), rva, tp.obfuscated);
+        std::uint32_t offset = 0;
+        if (!bytes || !NativeTaskStub(prog, tp.code, *bytes, &offset)) return SHVI_E_UNSUPPORTED;
+        static std::atomic<int> logged{0};
+        if (logged.fetch_add(1) < 16)
+            SHVI_LOG("native task: 0x%016llX rva 0x%X, %u cells, task type 0x%X, wrapper offset 0x%X",
+                     static_cast<unsigned long long>(native), rva, argc, static_cast<unsigned>(type), offset);
+        return CallScriptFunction(nt::kProgram, offset, args, argc, task, 1);
     }
 
     // ABI 1.6: a script function, run on the thread whose outermost script_call just returned.
