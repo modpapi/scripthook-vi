@@ -47,6 +47,7 @@
 #include "games/gta6/vi_native_lock.h"
 #include "games/gta6/vi_script.h"
 #include "games/gta6/vi_vehicle_experiment.h"
+#include "games/gta6/vi_native_task.h"
 #include "games/gta6/vi_thread_context.h"
 #include "games/gta6/vi_ui_adapters.h"
 #include "core/native_table.h"
@@ -616,6 +617,148 @@ bool VehicleStubOffset(std::uintptr_t program, std::uint32_t* offset, bool give 
     *offset = static_cast<std::uint32_t>(tail - code);  // not cached: re-checked on every call
     SHVI_LOG("vehicle wrapper:wrapper in program tail at %p, offset 0x%X, original code unchanged",
              reinterpret_cast<void*>(tail), *offset);
+    return true;
+}
+
+// --- ABI 1.9 native tasks: wrappers built like native.func_0044C5, kept in an arena near the program code ---
+struct TaskProgram {
+    std::uintptr_t code;
+    std::uint32_t typeCount;
+    std::uintptr_t types;
+    bool obfuscated;
+};
+bool SehReadTaskProgram(std::uintptr_t program, TaskProgram* out) {
+    __try {
+        out->code = *reinterpret_cast<const std::uintptr_t*>(program + gta6::script::program::kCodeBase);
+        out->typeCount = *reinterpret_cast<const std::uint32_t*>(program + gta6::script::program::kTypeCount);
+        out->types = *reinterpret_cast<const std::uintptr_t*>(program + gta6::script::program::kTypes);
+        out->obfuscated = (*reinterpret_cast<const std::uint8_t*>(program + gta6::script::program::kFlags + 1) & 1) != 0;
+        return out->code && out->types && out->typeCount <= 0x100000;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// Index of the closed Task<T> record whose 64-bit hash is `hash`; -1 when none.
+std::int64_t SehFindTaskType(const TaskProgram& tp, std::uint64_t hash) {
+    __try {
+        namespace nt = gta6::native_task;
+        namespace ty = gta6::script::type;
+        for (std::uint32_t i = 0; i < tp.typeCount; ++i) {
+            const auto r = tp.types + static_cast<std::uintptr_t>(i) * ty::kStride;
+            if (*reinterpret_cast<const std::uint64_t*>(r + ty::kShortHash) != hash) continue;
+            const auto base = *reinterpret_cast<const std::uintptr_t*>(r + ty::kBase);
+            if (*reinterpret_cast<const std::uint32_t*>(r + ty::kHandle) != i || !base ||
+                *reinterpret_cast<const std::uint32_t*>(r + nt::kGenericBase) != nt::kTaskOfT ||
+                *reinterpret_cast<const std::uint32_t*>(base + ty::kHandle) != nt::kTask) continue;
+            return i;
+        }
+        return -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+bool SehBytesEqual(std::uintptr_t at, const std::uint8_t* bytes, std::size_t n) {
+    __try {
+        return std::memcmp(reinterpret_cast<const void*>(at), bytes, n) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// A zero 2 KiB arena in the committed read-write view that ends the program, below the vehicle stub's 4 KiB.
+bool SehTaskTail(std::uintptr_t program, std::uintptr_t code, std::uintptr_t* arena, std::size_t* size) {
+    __try {
+        const auto imports = *reinterpret_cast<const std::uintptr_t*>(program + gta6::script::program::kImports);
+        const auto importCount = *reinterpret_cast<const std::uint32_t*>(program + gta6::script::program::kImportCount);
+        const auto codeSize = *reinterpret_cast<const std::uint32_t*>(program + 0xF8);
+        std::uintptr_t last = code + codeSize;
+        if (imports > last && importCount < 4096) last = std::max(last, imports + importCount * 24u);
+        MEMORY_BASIC_INFORMATION memory{};
+        if (!VirtualQuery(reinterpret_cast<void*>(last), &memory, sizeof(memory)) || memory.State != MEM_COMMIT ||
+            memory.Protect != PAGE_READWRITE) return false;
+        const auto regionEnd = reinterpret_cast<std::uintptr_t>(memory.BaseAddress) + memory.RegionSize;
+        const auto end = regionEnd - 0x1100;
+        const auto start = end - 0x800;
+        if (start < last + 0x1000 || end - code > UINT32_MAX) return false;
+        const auto* p = reinterpret_cast<const std::uint8_t*>(start - 0x1000);
+        for (std::size_t i = 0; i < 0x1800; ++i)
+            if (p[i]) return false;
+        *arena = start;
+        *size = end - start;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+struct TaskArena {
+    std::uintptr_t code = 0, base = 0;
+    std::size_t size = 0, used = 0;
+    bool page = false;
+    std::unordered_map<std::string, std::uint32_t> stubs;  // wrapper bytes -> code offset
+};
+std::mutex g_taskMu;
+std::unordered_map<std::uintptr_t, TaskArena> g_taskArenas;
+
+bool OpenTaskArena(std::uintptr_t program, std::uintptr_t code, TaskArena* a) {
+    SYSTEM_INFO info{};
+    GetSystemInfo(&info);
+    const auto granularity = static_cast<std::uintptr_t>(info.dwAllocationGranularity);
+    const auto end = code + UINT32_MAX;
+    auto candidate = (code + 0x1000000 + granularity - 1) & ~(granularity - 1);
+    while (candidate < end && end - candidate >= info.dwPageSize) {
+        MEMORY_BASIC_INFORMATION memory{};
+        if (!VirtualQuery(reinterpret_cast<void*>(candidate), &memory, sizeof(memory))) break;
+        if (memory.State == MEM_FREE) {
+            void* stub = VirtualAlloc(reinterpret_cast<void*>(candidate), info.dwPageSize, MEM_COMMIT | MEM_RESERVE,
+                                      PAGE_READONLY);
+            if (stub) {
+                const auto address = reinterpret_cast<std::uintptr_t>(stub);
+                if (address < code || address + info.dwPageSize - code > UINT32_MAX) {
+                    VirtualFree(stub, 0, MEM_RELEASE);
+                    break;
+                }
+                *a = TaskArena{code, address, info.dwPageSize, 0, true, {}};
+                SHVI_LOG("native task: wrapper page %p", stub);
+                return true;
+            }
+        }
+        const auto next = reinterpret_cast<std::uintptr_t>(memory.BaseAddress) + memory.RegionSize;
+        if (next <= candidate || next > end) break;
+        candidate = (next + granularity - 1) & ~(granularity - 1);
+    }
+    std::uintptr_t base = 0;
+    std::size_t size = 0;
+    if (!SehTaskTail(program, code, &base, &size)) return false;
+    *a = TaskArena{code, base, size, 0, false, {}};
+    SHVI_LOG("native task: wrappers in the program tail at %p", reinterpret_cast<void*>(base));
+    return true;
+}
+// Code offset of the wrapper, placed once per program and re-checked on every call.
+bool NativeTaskStub(std::uintptr_t program, std::uintptr_t code, const std::vector<std::uint8_t>& bytes,
+                    std::uint32_t* offset) {
+    std::lock_guard lock(g_taskMu);
+    TaskArena& a = g_taskArenas[program];
+    if (a.code != code) {
+        a = TaskArena{};
+        if (!OpenTaskArena(program, code, &a)) {
+            a = TaskArena{};
+            SHVI_LOG("native task: no free page near the code and no usable zero tail");
+            return false;
+        }
+    }
+    const std::string key(bytes.begin(), bytes.end());
+    if (auto it = a.stubs.find(key); it != a.stubs.end()) {
+        if (!SehBytesEqual(code + it->second, bytes.data(), bytes.size())) {
+            SHVI_LOG("native task: a wrapper was overwritten; refusing");
+            return false;
+        }
+        *offset = it->second;
+        return true;
+    }
+    const std::size_t step = (bytes.size() + 15) & ~std::size_t{15};
+    if (a.used + step > a.size) {
+        SHVI_LOG("native task: wrapper arena full");
+        return false;
+    }
+    const auto at = a.base + a.used;
+    DWORD old = 0;
+    if (a.page && !VirtualProtect(reinterpret_cast<void*>(a.base), a.size, PAGE_READWRITE, &old)) return false;
+    std::memcpy(reinterpret_cast<void*>(at), bytes.data(), bytes.size());
+    if (a.page) VirtualProtect(reinterpret_cast<void*>(a.base), a.size, PAGE_READONLY, &old);
+    a.used += step;
+    *offset = static_cast<std::uint32_t>(at - code);
+    a.stubs.emplace(key, *offset);
     return true;
 }
 
@@ -1402,6 +1545,218 @@ std::uint64_t JasonVehicleService() {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
+// ABI 1.9 script contexts. Build 1794606036 only. A script instance (the instance list) has module +0x270, name
+// hash +0x2B8, state +0x344, id +0x348 and its VM thread at +0x388; the VM thread points back at it from +0x08.
+// TLS +0x1478 holds the VM thread of the calling script. The game finds the calling script from the VM thread's
+// owner id and searches that script's module (+0x270) for script types. Instances all run the worker program
+// B407AF85. Named scripts such as story000 are entries of the thread array (GTA6ScriptFinder), with the same layout
+// but no VM thread. For both, the current VM thread's owner is pointed at the script and a frame running its
+// module is pushed on that VM thread until the context ends. An instance's own VM thread is never touched: it may
+// be running on another thread.
+namespace script_context {
+inline constexpr std::uintptr_t kThreadArrayRva = 0x9DF7858;
+inline constexpr std::uintptr_t kThreadCountRva = 0x9DF7860;
+inline constexpr std::size_t kModule = 0x270;
+inline constexpr std::size_t kNameHash = 0x2B8;
+inline constexpr std::size_t kState = 0x344;
+inline constexpr std::size_t kId = 0x348;
+inline constexpr std::size_t kVmThread = 0x388;
+inline constexpr std::size_t kVmOwner = 0x08;
+inline constexpr std::size_t kModuleNameHash = 0x10;
+inline constexpr std::uint32_t kMaxThreads = 4096;
+inline constexpr std::size_t kMaxDepth = 8;
+
+struct Saved {
+    std::uintptr_t slot, previous;
+};
+// One open context: the current VM thread's owner and frame pointer (+0x48) before it.
+// Only the calling thread's own VM thread is changed: another script's VM thread may be running elsewhere.
+struct Entry {
+    Saved owner;
+    Saved frame;
+};
+thread_local Entry t_stack[kMaxDepth];
+thread_local std::size_t t_depth = 0;
+
+bool Plausible(std::uintptr_t p) { return p > 0x10000 && p < 0x7FFFFFFFFFFFull && (p & 7) == 0; }
+
+// True when script `g` is called `program`, by its own name or by its module's.
+bool NamedAs(std::uintptr_t g, std::uint32_t program) {
+    if (*reinterpret_cast<const std::uint32_t*>(g + kNameHash) == program) return true;
+    const auto module = *reinterpret_cast<const std::uintptr_t*>(g + kModule);
+    return Plausible(module) && *reinterpret_cast<const std::uint32_t*>(module + kModuleNameHash) == program;
+}
+
+// Script instance `g` when it is live and called `program`, else 0.
+std::uintptr_t LiveInstanceOf(std::uintptr_t g, std::uint32_t program) {
+    if (!Plausible(g) || !NamedAs(g, program)) return 0;
+    const std::uint32_t id = *reinterpret_cast<const std::uint32_t*>(g + kId);
+    const auto vm = *reinterpret_cast<const std::uintptr_t*>(g + kVmThread);
+    if (!id || !Plausible(vm) || *reinterpret_cast<const std::uintptr_t*>(vm + kVmOwner) != g) return 0;
+    return g;
+}
+
+// A live script instance called `program`, or 0. Reads only, under SEH.
+std::uintptr_t SehFindInstance(std::uintptr_t instances, std::uint32_t program) {
+    std::uintptr_t found = 0;
+    __try {
+        if (!instances) return 0;
+        gta6::script::ForEachInstance(instances, [&](std::uintptr_t inst, std::uintptr_t) {
+            if (!found) found = LiveInstanceOf(inst, program);
+        });
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        found = 0;
+    }
+    return found;
+}
+
+// A running thread array entry named `program`, or 0. Reads only, under SEH.
+std::uintptr_t SehFindArrayEntry(std::uintptr_t image, std::uint32_t program) {
+    __try {
+        const auto arr = *reinterpret_cast<const std::uintptr_t*>(image + kThreadArrayRva);
+        const auto count = *reinterpret_cast<const std::uint16_t*>(image + kThreadCountRva);
+        if (!Plausible(arr) || count > kMaxThreads) return 0;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const auto g = reinterpret_cast<const std::uintptr_t*>(arr)[i];
+            if (!Plausible(g)) continue;
+            if (!Plausible(*reinterpret_cast<const std::uintptr_t*>(g + kModule)) || !NamedAs(g, program)) continue;
+            const std::uint8_t state = *reinterpret_cast<const std::uint8_t*>(g + kState);
+            const std::uint32_t id = *reinterpret_cast<const std::uint32_t*>(g + kId);
+            if (id && state >= 1 && state <= 3) return g;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return 0;
+}
+
+// Pushes a frame running the module of script `g` on VM thread `vm` (gta6::script::PushProgramFrame).
+// `g` was matched by its own name or its module's (NamedAs), so an instance runs its own module, such as
+// the worker program B407AF85. Fills `out` and returns true, or returns false and changes nothing.
+bool SehPushFrame(std::uintptr_t vm, std::uintptr_t g, Saved* out) {
+    __try {
+        const auto prog = *reinterpret_cast<const std::uintptr_t*>(g + kModule);
+        if (!Plausible(prog)) return false;
+        const std::uintptr_t prev = gta6::script::PushProgramFrame(vm, prog);
+        if (!prev) return false;
+        *out = {vm + gta6::script::thread::kFrame, prev};
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Puts back one entry: the frame first, then the owner.
+void Restore(const Entry& e) {
+    *reinterpret_cast<std::uintptr_t*>(e.frame.slot) = e.frame.previous;
+    *reinterpret_cast<std::uintptr_t*>(e.owner.slot) = e.owner.previous;
+}
+
+// Sets the open contexts aside while it lives, so the calling script is the plugin's own again,
+// then puts them back as they were. The pushed frames stay in place in between.
+class Suspended {
+public:
+    Suspended() : depth_(t_depth) {
+        for (std::size_t i = depth_; i-- > 0;) {
+            now_[i] = {Read(t_stack[i].owner.slot), Read(t_stack[i].frame.slot)};
+            Restore(t_stack[i]);
+        }
+    }
+    ~Suspended() {
+        for (std::size_t i = 0; i < depth_; ++i) {
+            *reinterpret_cast<std::uintptr_t*>(t_stack[i].frame.slot) = now_[i].frame;
+            *reinterpret_cast<std::uintptr_t*>(t_stack[i].owner.slot) = now_[i].owner;
+        }
+    }
+    Suspended(const Suspended&) = delete;
+    Suspended& operator=(const Suspended&) = delete;
+
+private:
+    static std::uintptr_t Read(std::uintptr_t slot) { return *reinterpret_cast<const std::uintptr_t*>(slot); }
+    struct Values {
+        std::uintptr_t owner, frame;
+    };
+    std::size_t depth_;
+    Values now_[kMaxDepth]{};
+};
+
+// The VM thread in TLS when it has a readable owner, or 0.
+std::uintptr_t SehCurrentVmThread(std::uintptr_t slot) {
+    __try {
+        const auto vm = *reinterpret_cast<const std::uintptr_t*>(slot);
+        if (!Plausible(vm) || !Plausible(*reinterpret_cast<const std::uintptr_t*>(vm + kVmOwner))) return 0;
+        return vm;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+// Logs the instance list, for a lookup that found nothing.
+void SehLogInstances(std::uintptr_t instances) {
+    __try {
+        if (!instances) {
+            SHVI_LOG("gta6:   no instance list");
+            return;
+        }
+        std::size_t n = gta6::script::ForEachInstance(instances, [&](std::uintptr_t g, std::uintptr_t) {
+            const auto m = *reinterpret_cast<const std::uintptr_t*>(g + kModule);
+            const auto vm = *reinterpret_cast<const std::uintptr_t*>(g + kVmThread);
+            SHVI_LOG("gta6:   instance %p name %08X module %08X state %u id %u vm %p back %p", reinterpret_cast<void*>(g),
+                     *reinterpret_cast<const std::uint32_t*>(g + kNameHash),
+                     Plausible(m) ? *reinterpret_cast<const std::uint32_t*>(m + kModuleNameHash) : 0,
+                     *reinterpret_cast<const std::uint8_t*>(g + kState), *reinterpret_cast<const std::uint32_t*>(g + kId),
+                     reinterpret_cast<void*>(vm),
+                     reinterpret_cast<void*>(Plausible(vm) ? *reinterpret_cast<const std::uintptr_t*>(vm + kVmOwner) : 0));
+        });
+        SHVI_LOG("gta6:   %zu instances", n);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        SHVI_LOG("gta6: script context: instance list read faulted");
+    }
+}
+
+// Logs the thread array and the calling thread's owner, for a lookup that found nothing.
+void SehLogThreads(std::uintptr_t image, std::uintptr_t tls, std::size_t tlsOffset, std::uint32_t program) {
+    __try {
+        const auto arr = *reinterpret_cast<const std::uintptr_t*>(image + kThreadArrayRva);
+        const auto count = *reinterpret_cast<const std::uint16_t*>(image + kThreadCountRva);
+        const auto cur = tls ? *reinterpret_cast<const std::uintptr_t*>(tls + tlsOffset) : 0;
+        const auto owner = Plausible(cur) ? *reinterpret_cast<const std::uintptr_t*>(cur + kVmOwner) : 0;
+        SHVI_LOG("gta6: script context 0x%08X not found: thread array %p, %u threads; current VM thread %p, owner %p",
+                 program, reinterpret_cast<void*>(arr), count, reinterpret_cast<void*>(cur), reinterpret_cast<void*>(owner));
+        if (Plausible(owner)) {
+            const auto m = *reinterpret_cast<const std::uintptr_t*>(owner + kModule);
+            SHVI_LOG("gta6:   owner: name %08X module %p (%08X) state %u id %u vm %p",
+                     *reinterpret_cast<const std::uint32_t*>(owner + kNameHash), reinterpret_cast<void*>(m),
+                     Plausible(m) ? *reinterpret_cast<const std::uint32_t*>(m + kModuleNameHash) : 0,
+                     *reinterpret_cast<const std::uint8_t*>(owner + kState), *reinterpret_cast<const std::uint32_t*>(owner + kId),
+                     reinterpret_cast<void*>(*reinterpret_cast<const std::uintptr_t*>(owner + kVmThread)));
+        }
+        if (!Plausible(arr) || count > kMaxThreads) return;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const auto g = reinterpret_cast<const std::uintptr_t*>(arr)[i];
+            if (!Plausible(g)) continue;
+            const auto m = *reinterpret_cast<const std::uintptr_t*>(g + kModule);
+            const auto vm = *reinterpret_cast<const std::uintptr_t*>(g + kVmThread);
+            SHVI_LOG("gta6:   [%u] %p name %08X module %08X state %u id %u vm %p back %p%s", i, reinterpret_cast<void*>(g),
+                     *reinterpret_cast<const std::uint32_t*>(g + kNameHash),
+                     Plausible(m) ? *reinterpret_cast<const std::uint32_t*>(m + kModuleNameHash) : 0,
+                     *reinterpret_cast<const std::uint8_t*>(g + kState), *reinterpret_cast<const std::uint32_t*>(g + kId),
+                     reinterpret_cast<void*>(vm),
+                     reinterpret_cast<void*>(Plausible(vm) ? *reinterpret_cast<const std::uintptr_t*>(vm + kVmOwner) : 0),
+                     g == owner ? " <- current" : "");
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        SHVI_LOG("gta6: script context: thread list read faulted");
+    }
+}
+
+// Puts back every context the tick left open, newest first.
+std::size_t Unwind() {
+    const std::size_t open = t_depth;
+    while (t_depth) Restore(t_stack[--t_depth]);
+    return open;
+}
+}  // namespace script_context
+
 // Runs after each outermost script_call. The gate pins the first thread and spaces ticks
 // (scripts call many times a frame), so plugins tick about once a frame on the script thread.
 void TickAfterScriptCall() {
@@ -1431,6 +1786,10 @@ void TickAfterScriptCall() {
     gta6::ScopedScriptThread ctx(g_vi.threadMode, g_vi.threadEngine);
     MakePendingMoves();
     g_vi.tick();
+    if (std::size_t open = script_context::Unwind()) {
+        static std::atomic<int> logged{0};
+        if (logged.fetch_add(1) < 8) SHVI_LOG("gta6: %zu script context(s) left open over a wait, put back", open);
+    }
 }
 
 // No C++ objects in here: __try can't coexist with unwinding in one frame.
@@ -1729,6 +2088,67 @@ public:
         return gta6::ClassifyMode(have, cur, req);
     }
 
+    // ABI 1.9: build 1794606036 only. The wrapper lives outside the program and calls the VI handler by RVA.
+    int CallNativeTask(std::uint64_t native, std::uint64_t taskType, const std::uint64_t* args, std::uint32_t argc,
+                       std::uint64_t* task) override {
+        namespace nt = gta6::native_task;
+        if (build_ != 1794606036u || !g_heaps.imageBase) return SHVI_E_UNSUPPORTED;
+        NativeTarget t = engine_.Find(native);
+        const auto fn = reinterpret_cast<std::uintptr_t>(t.fn);
+        if (t.thunk != &detail::ViNativeThunk || fn <= g_heaps.imageBase || fn - g_heaps.imageBase > UINT32_MAX) {
+            SHVI_LOG("native task: 0x%016llX is not a script native of this build", static_cast<unsigned long long>(native));
+            return SHVI_E_UNSUPPORTED;
+        }
+        const auto rva = static_cast<std::uint32_t>(fn - g_heaps.imageBase);
+        std::uintptr_t prog = 0;
+        TaskProgram tp{};
+        if (int rc = OpenNativeProgram(&prog, &tp); rc != SHVI_OK) return rc;
+        const std::int64_t type = SehFindTaskType(tp, taskType);
+        if (type < 0) {
+            SHVI_LOG("native task: no closed Task type 0x%016llX in program native", static_cast<unsigned long long>(taskType));
+            return SHVI_E_UNSUPPORTED;
+        }
+        auto bytes = nt::Build(argc, static_cast<std::uint32_t>(type), rva, tp.obfuscated);
+        std::uint32_t offset = 0;
+        if (!bytes || !NativeTaskStub(prog, tp.code, *bytes, &offset)) return SHVI_E_UNSUPPORTED;
+        static std::atomic<int> logged{0};
+        if (logged.fetch_add(1) < 16)
+            SHVI_LOG("native task: 0x%016llX rva 0x%X, %u cells, task type 0x%X, wrapper offset 0x%X",
+                     static_cast<unsigned long long>(native), rva, argc, static_cast<unsigned>(type), offset);
+        return CallScriptFunction(nt::kProgram, offset, args, argc, task, 1);
+    }
+
+    // ABI 1.9: the game's own Task.IsCompleted, run from a wrapper in program native.
+    int TaskIsCompleted(std::uint64_t task, std::int32_t* done) override {
+        namespace nt = gta6::native_task;
+        if (build_ != 1794606036u) return SHVI_E_UNSUPPORTED;
+        std::uintptr_t prog = 0;
+        TaskProgram tp{};
+        if (int rc = OpenNativeProgram(&prog, &tp); rc != SHVI_OK) return rc;
+        std::uint32_t offset = 0;
+        if (!NativeTaskStub(prog, tp.code, nt::BuildIsCompleted(tp.obfuscated), &offset)) return SHVI_E_UNSUPPORTED;
+        std::uint64_t ret = 0;
+        const int rc = CallScriptFunction(nt::kProgram, offset, &task, 1, &ret, 1);
+        if (rc == SHVI_OK) *done = (ret & 0xFF) != 0;
+        return rc;
+    }
+
+    // Program native, checked against the game's own wrapper that every wrapper here copies.
+    int OpenNativeProgram(std::uintptr_t* prog, TaskProgram* tp) {
+        namespace nt = gta6::native_task;
+        {
+            std::lock_guard lock(g_programsMu);
+            if (auto it = g_programs.find(nt::kProgram); it != g_programs.end()) *prog = it->second;
+        }
+        if (!*prog || !SehReadTaskProgram(*prog, tp)) return SHVI_E_NOT_READY;
+        auto donor = nt::Build(2, nt::kDonorType, nt::kDonorNative, tp->obfuscated);
+        if (!donor || !SehBytesEqual(tp->code + nt::kDonorOffset, donor->data(), donor->size())) {
+            SHVI_LOG("native task: program native differs from the expected wrapper; refusing");
+            return SHVI_E_UNSUPPORTED;
+        }
+        return SHVI_OK;
+    }
+
     // ABI 1.6: a script function, run on the thread whose outermost script_call just returned.
     int CallScriptFunction(std::uint32_t program, std::uint32_t offset, const std::uint64_t* args, std::uint32_t argc,
                            std::uint64_t* ret, std::uint32_t retc) override {
@@ -1854,6 +2274,8 @@ public:
     int PinScriptObject(std::uint64_t object, std::uint64_t* pin) override {
         if (!g_heaps.imageBase) return SHVI_E_UNSUPPORTED;
         if (!t_tickThread) return SHVI_E_NOT_READY;
+        // The pin belongs to the plugin's own script, not to a script whose context is open: that one may end first.
+        script_context::Suspended asOwnScript;
         std::uintptr_t instance = 0;
         if (!SehCurrentScriptInstance(EngineTlsBlock(), &instance) || !instance) return SHVI_E_NOT_READY;
         std::lock_guard lock(g_pins.mu);
@@ -1945,6 +2367,46 @@ public:
         g_wantOwnerTick.store(true, std::memory_order_relaxed);
         return SHVI_E_NOT_READY;
     }
+    int EnterScriptContext(std::uint32_t program) override {
+        namespace sc = script_context;
+        if (build_ != 1794606036u || !g_heaps.imageBase) return SHVI_E_UNSUPPORTED;
+        if (sc::t_depth >= sc::kMaxDepth) return SHVI_E_INVALID_ARG;
+        const std::uintptr_t tls = EngineTlsBlock();
+        if (!tls) return SHVI_E_NOT_READY;
+        const std::uintptr_t slot = tls + g_vi.threadEngine.tlsThreadOffset;
+        std::uintptr_t script = sc::SehFindInstance(instances_, program);
+        if (!script) script = sc::SehFindArrayEntry(g_heaps.imageBase, program);
+        const std::uintptr_t cur = script ? sc::SehCurrentVmThread(slot) : 0;
+        static std::atomic<int> logged{0};
+        if (logged.fetch_add(1) < 16)
+            SHVI_LOG("gta6: script context 0x%08X: script %p, current VM thread %p", program,
+                     reinterpret_cast<void*>(script), reinterpret_cast<void*>(cur));
+        if (!script) {
+            static std::atomic<int> dumped{0};
+            if (dumped.fetch_add(1) < 2) {
+                sc::SehLogThreads(g_heaps.imageBase, tls, g_vi.threadEngine.tlsThreadOffset, program);
+                sc::SehLogInstances(instances_);
+            }
+            return SHVI_E_NOT_READY;
+        }
+        sc::Saved frame{};
+        if (!cur || !sc::SehPushFrame(cur, script, &frame)) {
+            SHVI_LOG("gta6: script context 0x%08X: no room for a frame on VM thread %p", program, reinterpret_cast<void*>(cur));
+            return SHVI_E_NOT_READY;
+        }
+        const std::uintptr_t ownerSlot = cur + sc::kVmOwner;
+        sc::t_stack[sc::t_depth++] = {{ownerSlot, *reinterpret_cast<const std::uintptr_t*>(ownerSlot)}, frame};
+        *reinterpret_cast<std::uintptr_t*>(ownerSlot) = script;
+        return SHVI_OK;
+    }
+    std::size_t EndScriptContexts() override { return script_context::Unwind(); }
+    int LeaveScriptContext() override {
+        namespace sc = script_context;
+        if (!sc::t_depth) return SHVI_E_INVALID_ARG;
+        sc::Restore(sc::t_stack[--sc::t_depth]);
+        return SHVI_OK;
+    }
+
     int ClearHelp(std::uint64_t id) override {
         if (!hudMessageClear_) return SHVI_E_UNSUPPORTED;
         if (!t_tickThread) return SHVI_E_NOT_READY;

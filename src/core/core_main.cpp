@@ -206,7 +206,13 @@ void ApiModuleUnregister(void* module) {
         benchmarkPostPhysicsOwner.store(nullptr, std::memory_order_release);
     }
 }
-void ApiScriptWait(std::uint32_t ms) { FiberScheduler::Wait(ms); }
+// A plugin script ends its open script contexts before it yields (shvi.h script_context_enter).
+void WaitInScript(std::uint32_t ms) {
+    if (!FiberScheduler::InScript()) return;
+    if (g && g->profile) g->profile->EndScriptContexts();
+    FiberScheduler::Wait(ms);
+}
+void ApiScriptWait(std::uint32_t ms) { WaitInScript(ms); }
 
 void ApiNativeInit(std::uint64_t hash) {
     if (!g || !g->invoker) return;
@@ -231,7 +237,7 @@ std::uint64_t* ApiNativeCall() {
     }
     if (g->pendingWait) {
         g->pendingWait = false;
-        if (FiberScheduler::InScript()) FiberScheduler::Wait(g->pendingWaitMs);
+        WaitInScript(g->pendingWaitMs);
         // in a tick callback WAIT would stall the game thread: ignored (return instead)
         return g_zero;
     }
@@ -346,6 +352,36 @@ int ApiScriptOwnerTick() {
     return g->profile->OwnerTick();
 }
 
+int ApiScriptContextEnter(std::uint32_t program) {
+    if (!g || !g->profile) return SHVI_E_NOT_READY;
+    if (g->guard.Latched()) return SHVI_E_BLOCKED;
+    if (!program) return SHVI_E_INVALID_ARG;
+    if (!InGameCallback("script_context_enter")) return SHVI_E_NOT_READY;
+    return g->profile->EnterScriptContext(program);
+}
+int ApiScriptNativeTask(std::uint64_t native, std::uint64_t taskType, const std::uint64_t* args, std::uint32_t argc,
+                        std::uint64_t* task) {
+    if (!g || !g->profile) return SHVI_E_NOT_READY;
+    if (g->guard.Latched()) return SHVI_E_BLOCKED;
+    if (!args || !task || argc == 0 || argc > 15 || !taskType) return SHVI_E_INVALID_ARG;
+    *task = 0;
+    if (!InGameCallback("script_native_task")) return SHVI_E_NOT_READY;
+    return g->profile->CallNativeTask(native, taskType, args, argc, task);
+}
+int ApiScriptTaskIsCompleted(std::uint64_t task, std::int32_t* done) {
+    if (!g || !g->profile) return SHVI_E_NOT_READY;
+    if (g->guard.Latched()) return SHVI_E_BLOCKED;
+    if (!task || !done) return SHVI_E_INVALID_ARG;
+    *done = 0;
+    if (!InGameCallback("script_task_is_completed")) return SHVI_E_NOT_READY;
+    return g->profile->TaskIsCompleted(task, done);
+}
+int ApiScriptContextLeave() {
+    if (!g || !g->profile) return SHVI_E_NOT_READY;
+    if (!InGameCallback("script_context_leave")) return SHVI_E_NOT_READY;
+    return g->profile->LeaveScriptContext();
+}
+
 // ABI 1.4: each plugin registration is its own overlay callback (a trampoline with
 // {fn, user} as its user pointer), so a faulting plugin is dropped alone. Entries
 // are never freed: a present in flight on this thread may still hold one.
@@ -436,7 +472,9 @@ const shvi_api g_api = {
     ApiScriptFunctionCall,                     // 1.6
     ApiScriptObjectPin, ApiScriptObjectUnpin,  // 1.7
     ApiHudSubtitleShow, ApiHudSubtitleClear, ApiHudHelpShow, ApiHudHelpClear,  // 1.8
-    ApiScriptOwnerTick,                                                        // 1.9
+    ApiScriptContextEnter, ApiScriptContextLeave,                              // 1.9
+    ApiScriptNativeTask, ApiScriptTaskIsCompleted,                             // 1.9
+    ApiScriptOwnerTick,                                                        // 1.10
 };
 
 // ------------------------------------------------------------------ startup

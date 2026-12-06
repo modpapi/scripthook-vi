@@ -59,7 +59,7 @@ extern "C" {
 #endif
 
 #define SHVI_ABI_MAJOR 1
-#define SHVI_ABI_MINOR 9
+#define SHVI_ABI_MINOR 10
 
 #define SHVI_OK               0
 #define SHVI_E_INVALID_ARG   -1
@@ -216,6 +216,43 @@ typedef struct shvi_api {
     int       (*hud_help_clear)(uint64_t id);
 
     /* --- ABI 1.9 ------------------------------------------------------- */
+    /* Native calls between script_context_enter and script_context_leave run
+       as if the running script `program` (name hash: the script's own name or
+       its program's) made them: the game sees that script as the caller.
+       Natives that return a script array or another script-typed value look
+       the type up in the calling script, so they need a script that calls
+       them itself. script_object_pin still pins for the plugin's own script.
+       Contexts nest; leave ends the newest. A wait (script_wait or the game's
+       WAIT) ends every context the script has open, before other plugin
+       scripts run: enter again after it. A leave with none open returns
+       SHVI_E_INVALID_ARG. SHVI_E_NOT_READY when no running script has that
+       name or outside a script callback; SHVI_E_UNSUPPORTED on other game
+       builds. Script callbacks only.
+       Check SHVI_API_HAS(api, script_context_leave). */
+    int       (*script_context_enter)(uint32_t program);
+    int       (*script_context_leave)(void);
+
+    /* Starts an async native (engine hash, as native_init takes it) from a
+       script function, with the closed Task type `task_type` (its 64-bit
+       type hash) as the last cell. The game looks that type up in the
+       script function that calls the native, so a plain native call cannot
+       pass it. args holds argc cells (1-15) without the task type.
+       *task receives the Task object. Pin it with script_object_pin before
+       the tick ends, or the runtime reclaims it. Check whether it finished
+       with script_task_is_completed. SHVI_E_UNSUPPORTED on other game
+       builds, for a native that is not a script native, or when the type
+       is unknown.
+       Script callbacks only. Check SHVI_API_HAS(api, script_native_task). */
+    int       (*script_native_task)(uint64_t native, uint64_t task_type, const uint64_t* args, uint32_t argc,
+                                    uint64_t* task);
+
+    /* Sets *done to 1 when a task from script_native_task has finished, else
+       0. The game's own Task.IsCompleted does the check, the one every
+       script await runs. Pass only a task that is still pinned.
+       SHVI_E_UNSUPPORTED on other game builds. Script callbacks only.
+       Check SHVI_API_HAS(api, script_task_is_completed). */
+    int       (*script_task_is_completed)(uint64_t task, int32_t* done);
+    /* --- ABI 1.10 ------------------------------------------------------ */
     /* Some natives act for "the script that is running": they create or
        delete what it owns, or read its state. On GTA VI: ped creation,
        SET_ENTITY_AS_MISSION_ENTITY, DELETE_PED, DELETE_VEHICLE, PAUSE_CLOCK.

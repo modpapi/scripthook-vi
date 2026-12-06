@@ -1143,7 +1143,7 @@ private:
     };
     Retry retry_;
     // Natives that act for "the script that is running" (delete an entity, PAUSE_CLOCK) only work on a tick
-    // that follows a game script which may own entities (ABI 1.9 script_owner_tick). Work that needs them runs
+    // that follows a game script which may own entities (ABI 1.10 script_owner_tick). Work that needs them runs
     // at once on such a tick; otherwise it waits here for the tick the core then sends.
     std::function<int()> ownerTick_;
     std::vector<std::function<void(Ctx&)>> ownerWork_;

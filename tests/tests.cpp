@@ -17,6 +17,7 @@
 #include "shvi/shvi.hpp"
 #include "games/gta6/vi_script.h"
 #include "games/gta6/vi_vehicle_experiment.h"
+#include "games/gta6/vi_native_task.h"
 #include "core/game_ready.h"
 #include "games/gta6/vi_ecs.h"
 #include "games/gta6/vi_thread_context.h"
@@ -330,8 +331,122 @@ TEST(invoker_has_mapped_and_abi_1_5) {
     CHECK(offsetof(shvi_api, script_function_call) == offsetof(shvi_api, native_exists) + sizeof(void*));  // 1.6 follows
     CHECK(offsetof(shvi_api, script_object_pin) == offsetof(shvi_api, script_function_call) + sizeof(void*));  // 1.7 follows
     CHECK(offsetof(shvi_api, hud_subtitle_show) == offsetof(shvi_api, script_object_unpin) + sizeof(void*));  // 1.8 follows
-    CHECK(offsetof(shvi_api, script_owner_tick) == offsetof(shvi_api, hud_help_clear) + sizeof(void*));  // 1.9 follows
-    CHECK(SHVI_ABI_MINOR >= 9 && sizeof(shvi_api) == offsetof(shvi_api, script_owner_tick) + sizeof(void*));
+    CHECK(offsetof(shvi_api, script_owner_tick) == offsetof(shvi_api, script_task_is_completed) + sizeof(void*));  // 1.10 follows
+    CHECK(SHVI_ABI_MINOR >= 10 && sizeof(shvi_api) == offsetof(shvi_api, script_owner_tick) + sizeof(void*));
+    CHECK(offsetof(shvi_api, script_context_enter) == offsetof(shvi_api, hud_help_clear) + sizeof(void*));  // 1.9 follows
+    CHECK(offsetof(shvi_api, script_native_task) == offsetof(shvi_api, script_context_leave) + sizeof(void*));  // also 1.9
+    CHECK(offsetof(shvi_api, script_task_is_completed) == offsetof(shvi_api, script_native_task) + sizeof(void*));
+    {
+        shvi_api old{};
+        old.size = offsetof(shvi_api, script_native_task);  // a host without native tasks
+        shvi::api() = &old;
+        std::uint64_t task = 1, arg = 0;
+        CHECK(shvi::script_native_task(1, 2, &arg, 1, &task) == SHVI_E_UNSUPPORTED);
+        shvi::NativeTask t(1, 2, &arg, 1);
+        CHECK(!t.Started() && t.Result() == SHVI_E_UNSUPPORTED && !t.Done() && !t.Wait(100));
+        bool done = true;
+        CHECK(shvi::script_task_is_completed(1, &done) == SHVI_E_UNSUPPORTED && !done);
+    }
+    {
+        static int pins, unpins, waits;
+        static bool finished;
+        pins = unpins = waits = 0;
+        finished = false;
+        shvi_api fake{};
+        fake.size = sizeof(shvi_api);
+        fake.script_native_task = [](std::uint64_t, std::uint64_t, const std::uint64_t*, std::uint32_t,
+                                     std::uint64_t* task) {
+            *task = 0x1234;
+            return SHVI_OK;
+        };
+        fake.script_object_pin = [](std::uint64_t, std::uint64_t* pin) { *pin = 7; ++pins; return SHVI_OK; };
+        fake.script_object_unpin = [](std::uint64_t pin) { unpins += pin == 7; return SHVI_OK; };
+        fake.script_task_is_completed = [](std::uint64_t task, std::int32_t* done) {
+            *done = task == 0x1234 && finished;
+            return SHVI_OK;
+        };
+        fake.script_wait = [](std::uint32_t) { finished = ++waits == 3; };
+        shvi::api() = &fake;
+        std::uint64_t arg = 0;
+        {
+            shvi::NativeTask t(1, 2, &arg, 1);
+            CHECK(t.Started() && t.Result() == SHVI_OK && pins == 1);
+            CHECK(!t.Done() && t.Wait(1000) && t.Done() && waits == 3);
+        }
+        CHECK(unpins == 1);
+        finished = false;
+        waits = -100;
+        {
+            shvi::NativeTask t(1, 2, &arg, 1);
+            CHECK(!t.Wait(0, 50) && waits == -100);  // a zero timeout checks once and does not wait
+        }
+        CHECK(unpins == 2);
+    }
+    {
+        struct alignas(8) Fake {
+            std::uint8_t head[0x08];
+            std::uint32_t count;
+            std::uint32_t pad0;
+            std::uint32_t stride;
+            std::uint8_t pad1[0x14];
+            std::uint32_t data[2 * 4];
+        } arr{};
+        static_assert(offsetof(Fake, count) == shvi::ScriptArray::kCount);
+        static_assert(offsetof(Fake, stride) == shvi::ScriptArray::kStride);
+        static_assert(offsetof(Fake, data) == shvi::ScriptArray::kData);
+        arr.count = 2;
+        arr.stride = 16;
+        for (std::uint32_t i = 0; i < 8; ++i) arr.data[i] = 0x100 + i;
+        shvi::ScriptArray kits(reinterpret_cast<std::uint64_t>(&arr));
+        std::uint32_t kit[4] = {};
+        CHECK(kits.Ok() && kits.Count() == 2 && kits.Stride() == 16);
+        CHECK(kits.Read(1, &kit) && kit[0] == 0x104 && kit[3] == 0x107);
+        CHECK(!kits.Read(2, &kit));
+        std::uint32_t big[5] = {};
+        CHECK(!kits.Read(0, &big));
+        arr.count = shvi::ScriptArray::kMaxCount + 1;
+        CHECK(!shvi::ScriptArray(reinterpret_cast<std::uint64_t>(&arr)).Ok());
+        CHECK(!shvi::ScriptArray(0).Ok() && shvi::ScriptArray(0).Count() == 0);
+        CHECK(!shvi::ScriptArray(0x10).Ok());  // faulting read
+    }
+    {
+        shvi_api old{};
+        old.size = offsetof(shvi_api, script_context_enter);  // a 1.8 host
+        shvi::api() = &old;
+        CHECK(!SHVI_API_HAS(&old, script_context_leave));
+        shvi::ScriptContext ctx(0x17CA1D94u);
+        CHECK(!ctx.Ok());
+    }
+    {
+        // No api yet, or a host whose size covers 1.9 but leaves the entries null: no context, no task, no crash.
+        shvi::api() = nullptr;
+        CHECK(!shvi::ScriptContext(0x17CA1D94u).Ok());
+        shvi_api empty{};
+        empty.size = sizeof(shvi_api);
+        shvi::api() = &empty;
+        CHECK(!shvi::ScriptContext(0x17CA1D94u).Ok());
+        std::uint64_t task = 1, arg = 0;
+        bool done = true;
+        CHECK(shvi::script_native_task(1, 2, &arg, 1, &task) == SHVI_E_UNSUPPORTED);
+        CHECK(shvi::script_task_is_completed(1, &done) == SHVI_E_UNSUPPORTED && !done);
+    }
+    {
+        // The context leaves through the api it entered with.
+        static int enters, leaves;
+        enters = leaves = 0;
+        shvi_api fake{};
+        fake.size = sizeof(shvi_api);
+        fake.script_context_enter = [](std::uint32_t program) { return ++enters, program == 7 ? SHVI_OK : SHVI_E_NOT_READY; };
+        fake.script_context_leave = [] { return ++leaves, SHVI_OK; };
+        shvi::api() = &fake;
+        {
+            shvi::ScriptContext ok(7), missing(8);
+            CHECK(ok.Ok() && !missing.Ok() && enters == 2);
+            shvi::api() = nullptr;
+        }
+        CHECK(leaves == 1);
+    }
+    CHECK(!shvi::sdk::ReadMemory(&a, 0x8, 1) && !shvi::sdk::ReadMemory(nullptr, 0x20000, 1));
     {
         shvi_api old{};
         old.size = offsetof(shvi_api, hud_subtitle_show);  // a 1.7 host
@@ -1127,6 +1242,18 @@ TEST(vi_thread_view_follows_the_engine_constructor_and_frame_push) {
     CHECK(v.LooksValid() && v.FrameCount() == 2);
     CHECK(v.CurrentProgram() == reinterpret_cast<std::uintptr_t>(progA));  // skips the engine frame
     CHECK(v.CurrentPcOffset() == 0x24u);
+    // script context: a pushed frame makes progB the current program; putting +0x48 back undoes it
+    const std::uintptr_t before = get(T + th::kFrame);
+    CHECK(vs::PushProgramFrame(T, reinterpret_cast<std::uintptr_t>(progB)) == before);
+    CHECK(v.LooksValid() && v.FrameCount() == 3 && v.CurrentProgram() == reinterpret_cast<std::uintptr_t>(progB));
+    CHECK(v.CurrentPcOffset() == 0u);
+    put(T + th::kFrame, before);
+    CHECK(v.CurrentProgram() == reinterpret_cast<std::uintptr_t>(progA));
+    CHECK(vs::PushProgramFrame(T, 0) == 0 && get(T + th::kFrame) == before);
+    // a full frame area is refused
+    put(T + th::kFrame, frames + th::kFrameSize * (th::kStoryFrames - 1));
+    CHECK(vs::PushProgramFrame(T, reinterpret_cast<std::uintptr_t>(progB)) == 0);
+    put(T + th::kFrame, before);
     // layout validator catches a broken thread
     put(T + th::kStackTop, stack + 8 * th::kStoryStackSlots + 8);
     CHECK(!v.LooksValid());
@@ -1963,6 +2090,42 @@ TEST(experimental_vehicle_task_keeps_generic_token_distinct_from_base_class) {
     CHECK(ve::ValidTaskType(0xAFAu, 0x8000002Fu, 0x8000002Eu));
     CHECK(!ve::ValidTaskType(0xAFAu, 0x8000002Eu, 0x8000002Fu));
     CHECK(!ve::ValidTaskType(0xAFBu, 0x8000002Fu, 0x8000002Eu));
+}
+
+TEST(native_task_wrapper_matches_the_games_own_wrapper) {
+    namespace nt = shvi::gta6::native_task;
+    // native.func_0044C5 as captured from build 1794606036.
+    const std::uint8_t donor[] = {0x37, 0xAB, 0x25, 0xE8, 0x21, 0x85, 0x5E, 0x33, 0x47, 0x05, 0x7F, 0xA7,
+                                  0xB6, 0x1F, 0xCD, 0x25, 0xE7, 0x2F, 0x99, 0xEE, 0xB5, 0x8D, 0xE6};
+    auto built = nt::Build(2, nt::kDonorType, nt::kDonorNative, true);
+    CHECK(built && built->size() == sizeof(donor) && std::equal(built->begin(), built->end(), donor));
+    auto outfit = nt::Build(4, 0xADF, 0x3E829C0, true);
+    CHECK(outfit.has_value());
+    if (!outfit) return;
+    auto call = shvi::gta6::script::DecodeAt(outfit->data(), outfit->size(), 13, true,
+                                           shvi::gta6::script::kXboxKeys, 0x3315);
+    CHECK(call && call->caseId == 139 && (call->a & 0xFFFFFFFFu) == 0x3E829C0u);
+    CHECK(call && ((call->a >> 32) & 0xFF) == 5 && ((call->a >> 40) & 0xFF) == 1);
+    auto type = shvi::gta6::script::DecodeAt(outfit->data(), outfit->size(), 7, true,
+                                           shvi::gta6::script::kXboxKeys, 0x3315);
+    CHECK(type && type->caseId == 47 && type->a == 0xADF);
+    CHECK(!nt::Build(0, 1, 1, true) && !nt::Build(16, 1, 1, true));
+    // more than 4 cells: the block copy (case 8) would leave the rest unset, so the cell loop (case 7) is used
+    auto give = nt::Build(9, 0x8C4, 0x4A87F20, true);
+    CHECK(give.has_value());
+    if (!give) return;
+    auto load = shvi::gta6::script::DecodeAt(give->data(), give->size(), 3, true, shvi::gta6::script::kXboxKeys, 0x3315);
+    CHECK(load && load->caseId == 7 && load->a == 0x0900);
+    auto give4 = nt::Build(4, 0x8C4, 0x4A87F20, true);
+    auto load4 = give4 ? shvi::gta6::script::DecodeAt(give4->data(), give4->size(), 3, true, shvi::gta6::script::kXboxKeys, 0x3315) : std::nullopt;
+    CHECK(load4 && load4->caseId == 8 && load4->a == 0x0400);
+    // gamemodes at 0x2A129B awaits a task with the same instruction: case 138, method 0, built-in Task
+    const auto done = nt::BuildIsCompleted(true);
+    const std::uint8_t gamemodesCall[] = {0xE2, 0x48, 0x85, 0xB2};
+    CHECK(done.size() == 3 + 4 + 4 + 2);
+    CHECK(done.size() >= 11 && std::equal(gamemodesCall, gamemodesCall + 4, done.begin() + 7));
+    auto method = shvi::gta6::script::DecodeAt(done.data(), done.size(), 7, true, shvi::gta6::script::kXboxKeys, 0x3315);
+    CHECK(method && method->caseId == 138 && method->a == 0x2E00);
 }
 
 int main() {

@@ -95,7 +95,18 @@ public:
     virtual int ClearSubtitle() { return -4; }
     virtual int ShowHelp(const char* /*text*/, std::int32_t /*durationMs*/, std::uint64_t* /*id*/) { return -4; }
     virtual int ClearHelp(std::uint64_t /*id*/) { return -4; }
-    // ABI 1.9: 0 when this tick follows a script that may own entities (see shvi.h script_owner_tick); -2 after
+    // ABI 1.9: run native calls as a running script (see shvi.h script_context_enter).
+    virtual int EnterScriptContext(std::uint32_t /*program*/) { return -4; }
+    virtual int LeaveScriptContext() { return -4; }
+    // Ends every open script context on this thread before a plugin script yields: every plugin fiber
+    // runs on the same game thread, so the next one must not inherit them. Returns how many were open.
+    virtual std::size_t EndScriptContexts() { return 0; }
+    // ABI 1.9: an async native called from a script wrapper with a closed Task type.
+    virtual int CallNativeTask(std::uint64_t /*native*/, std::uint64_t /*taskType*/, const std::uint64_t* /*args*/,
+                               std::uint32_t /*argc*/, std::uint64_t* /*task*/) { return -4; }
+    // ABI 1.9: Task.IsCompleted, as the game's scripts check it.
+    virtual int TaskIsCompleted(std::uint64_t /*task*/, std::int32_t* /*done*/) { return -4; }
+    // ABI 1.10: 0 when this tick follows a script that may own entities (see shvi.h script_owner_tick); -2 after
     // asking for a tick that does.
     virtual int OwnerTick() { return 0; }
 

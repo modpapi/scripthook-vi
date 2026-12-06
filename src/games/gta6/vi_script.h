@@ -737,6 +737,30 @@ private:
     std::uintptr_t t_;
 };
 
+// Pushes one script frame running `program` on thread `t`, so the thread's
+// current program (vtable slot 4, 0x1403DD2E0) is `program`. Natives that
+// take a type handle resolve it through that program's imports. The frame
+// takes no locals and no stack. Returns the previous thread +0x48 for the
+// caller to put back, or 0 when the frame area is full or the thread looks
+// wrong. Writes memory; the caller holds SEH.
+inline std::uintptr_t PushProgramFrame(std::uintptr_t t, std::uintptr_t prog) {
+    auto at = [](std::uintptr_t a) { std::uintptr_t v; std::memcpy(&v, reinterpret_cast<const void*>(a), 8); return v; };
+    auto put = [](std::uintptr_t a, std::uintptr_t v) { std::memcpy(reinterpret_cast<void*>(a), &v, 8); };
+    const std::uintptr_t cur = at(t + thread::kFrame), base = at(t + thread::kFramesBase), end = at(t + thread::kFramesEnd);
+    const std::uintptr_t locals = at(t + thread::kLocalsTop), code = prog ? at(prog + program::kCodeBase) : 0;
+    if (!cur || !base || !locals || !code || cur + thread::kFrameSize < base) return 0;
+    const std::uintptr_t f = cur + thread::kFrameSize;
+    if (f + thread::kFrameSize > end) return 0;
+    std::memset(reinterpret_cast<void*>(f), 0, thread::kFrameSize);
+    put(f + frame::kPc, code);
+    put(f + frame::kProgram, prog);
+    put(f + frame::kArgs, at(t + thread::kStackTop));
+    put(f + frame::kLocals, locals);
+    put(f + frame::kSavedLocalsTop, locals);
+    put(t + thread::kFrame, f);
+    return cur;
+}
+
 // Read-only view over a program in memory. The caller makes sure the address
 // is readable (under SEH in the core).
 class ProgramView {
