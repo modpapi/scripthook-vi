@@ -1647,10 +1647,13 @@ private:
             .checked = "2026-11-26: pistol ammo 0 -> 37 -> 60 by read-back; 2026-12-06: 296 -> 300. Never lowers, stops at the type's maximum";
         Action(C::Weapons, "weapon.drop", "Drop current weapon", {"MAKE_PED_DROP_WEAPON"},
                [](Ctx& c, Feature&) { A::MAKE_PED_DROP_WEAPON(c.ped, true, 0, false, false); });
-        Action(C::Weapons, "weapon.removeammo", "Remove all ammo", {"_REMOVE_ALL_PED_AMMO"},
+        // The engine takes items away only from an inventory whose kind is 0xC0000001 or a mission inventory
+        // (0xBFFFFFFA..C): the check at 0x1404DD0A0 refuses every other kind, whatever the reason key. The player
+        // of 2026-12-06 (free roam) has kind 0xC0000002, so no count went down; on 2026-11-26 the same native
+        // emptied pistol 100 and a second type 12. The same check stops SET_PED_AMMO_BY_TYPE from lowering.
+        Action(C::Weapons, "weapon.removeammo", "Remove all ammo (the game allows it for some characters only)", {"_REMOVE_ALL_PED_AMMO"},
                [](Ctx& c, Feature&) { A::_REMOVE_ALL_PED_AMMO(c.ped); })
-            .guess = true;  // depends on the inventory: 2026-11-26 it emptied pistol 100 and a second type 12; 2026-12-06, as Lucia in free
-                            // roam, every type kept its count (the handler acts only on an inventory that holds item 0xE4DF4F15, and the engine refuses a give of that item)
+            .guess = true;
         Toggle(C::Weapons, "weapon.hide", "Hide carried weapons", {"_HIDE_PED_WEAPONS"}, Hold::None,
                [](Ctx& c, Feature& f) {
                    if (f.on) A::_HIDE_PED_WEAPONS(c.ped, 2, true);
