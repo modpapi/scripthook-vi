@@ -44,6 +44,7 @@
 #include "games/gta6/gta6_mode.h"
 #include "games/gta6/vi_ecs.h"
 #include "games/gta6/vi_hud.h"
+#include "games/gta6/vi_native_lock.h"
 #include "games/gta6/vi_script.h"
 #include "games/gta6/vi_vehicle_experiment.h"
 #include "games/gta6/vi_thread_context.h"
@@ -495,11 +496,7 @@ void CensusProgram(void* program) {
     std::fflush(g_census.out);
 }
 
-// Only allocated diagnostic bytecode is written. Existing code, sizes and frame PCs stay intact.
-bool ExperimentalVehicleEnabled() {
-    const char* value = std::getenv("SHVI_EXPERIMENTAL_VEHICLE");
-    return value && std::strcmp(value, "1") == 0;
-}
+// The vehicle wrapper: only bytecode of our own is written. Existing code, sizes and frame PCs stay intact.
 bool SehVehicleDonor(std::uintptr_t program, std::uint8_t* donor, std::uintptr_t* code) {
     __try {
         namespace ve = gta6::vehicle_experiment;
@@ -548,12 +545,12 @@ bool VehicleStubOffset(std::uintptr_t program, std::uint32_t* offset) {
     std::array<std::uint8_t, ve::kPedWrapper.size()> donor{};
     std::uintptr_t code = 0;
     if (!SehVehicleDonor(program, donor.data(), &code)) {
-        SHVI_LOG("vehicle experiment: program or task metadata validation failed");
+        SHVI_LOG("vehicle wrapper:program or task metadata validation failed");
         return false;
     }
     auto bytes = ve::Build(donor.data(), donor.size());
     if (!bytes) {
-        SHVI_LOG("vehicle experiment: donor bytecode differs from expected wrapper");
+        SHVI_LOG("vehicle wrapper:donor bytecode differs from expected wrapper");
         return false;
     }
     struct Stub { std::uintptr_t code; std::uint32_t offset; };
@@ -589,7 +586,7 @@ bool VehicleStubOffset(std::uintptr_t program, std::uint32_t* offset) {
                 }
                 *offset = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(stub) - code);
                 stubs[program] = {code, *offset}; // The VM may retain the bytecode, so keep it for the process.
-                SHVI_LOG("vehicle experiment: standalone wrapper offset 0x%X, original code unchanged", *offset);
+                SHVI_LOG("vehicle wrapper:standalone wrapper offset 0x%X, original code unchanged", *offset);
                 return true;
             }
         }
@@ -601,11 +598,11 @@ bool VehicleStubOffset(std::uintptr_t program, std::uint32_t* offset) {
     // tail of the committed view that ends the program (after its import table), far from its last byte.
     std::uintptr_t tail = 0;
     if (!SehVehicleTail(program, code, bytes->data(), bytes->size(), &tail)) {
-        SHVI_LOG("vehicle experiment: no free page near the code and no usable zero tail");
+        SHVI_LOG("vehicle wrapper:no free page near the code and no usable zero tail");
         return false;
     }
     *offset = static_cast<std::uint32_t>(tail - code);  // not cached: re-checked on every call
-    SHVI_LOG("vehicle experiment: wrapper in program tail at %p, offset 0x%X, original code unchanged",
+    SHVI_LOG("vehicle wrapper:wrapper in program tail at %p, offset 0x%X, original code unchanged",
              reinterpret_cast<void*>(tail), *offset);
     return true;
 }
@@ -1049,6 +1046,50 @@ public:
 };
 Gta6Controls g_controls;
 
+// The lock the native handlers take (vi_native_lock.h), read from their code when the table is bound. After
+// a handler faults the thread still holds it; RestoreNativeLock releases it back to the depth before the call.
+gta6::native_lock::Lock g_nativeLock;
+bool SehCopyCode(std::uintptr_t fn, std::uint8_t* out, std::size_t n) {
+    __try {
+        std::memcpy(out, reinterpret_cast<const void*>(fn), n);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool ParseHandlerLock(std::uintptr_t fn, gta6::native_lock::Site* out) {
+    std::uint8_t code[160];
+    if (!SehCopyCode(fn, code, sizeof code)) return false;
+    auto s = gta6::native_lock::ParseHandler(code, sizeof code, fn);
+    if (!s) return false;
+    *out = std::move(*s);
+    return true;
+}
+std::uint32_t MarkNativeLock() {
+    return g_nativeLock.lock ? gta6::native_lock::Depth(reinterpret_cast<const void*>(g_nativeLock.lock), GetCurrentThreadId()) : 0;
+}
+int SehReleaseNativeLock(std::uint32_t depth) {
+    int released = 0;
+    __try {
+        auto release = reinterpret_cast<void (*)(void*)>(g_nativeLock.release);
+        void* lock = reinterpret_cast<void*>(g_nativeLock.lock);
+        while (released < 64 && gta6::native_lock::Depth(lock, GetCurrentThreadId()) > depth) {
+            release(lock);
+            ++released;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    return released;
+}
+void RestoreNativeLock(std::uint32_t depth) {
+    if (!g_nativeLock.Valid()) return;
+    const std::uint32_t owner = gta6::native_lock::Owner(reinterpret_cast<const void*>(g_nativeLock.lock));
+    const int released = SehReleaseNativeLock(depth);
+    SHVI_LOG("gta6: native lock after the fault: owner %u, this thread %lu, depth before the call %u, released %d", owner,
+             GetCurrentThreadId(), depth, released);
+}
+
 std::uint64_t NowUs() {
     static LARGE_INTEGER freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f; }();
     LARGE_INTEGER c;
@@ -1060,6 +1101,22 @@ std::uint64_t NowUs() {
 // thread if the menu was opened on another worker. Keep regular menu ticks alive.
 constexpr std::uint32_t kMainStory = 0x5B5EEFFEu;
 std::atomic<bool> g_wantStoryTick{false};
+
+// Ped creation needs a script instance that may own entities (0x144F61E80 gives its id, 0 when the instance the
+// engine is running on this thread has none or may not). Which instance that is depends on the script_call the
+// tick follows. When a creation finds none, it asks for one extra tick after a script_call that has one.
+// (Following such calls with every tick was tried on 2026-12-06: they come in bursts with gaps of one to two
+// seconds, so ticks became irregular. Regular ticks stay with the pinned-thread gate.)
+std::atomic<bool> g_wantOwnerTick{false};
+std::uintptr_t g_ownerCheckBase = 0;  // image base on the build whose owner check is known, else 0
+bool SehOwnerMayCreate() {
+    if (!g_ownerCheckBase) return true;
+    __try {
+        std::uint32_t owner = 0;
+        reinterpret_cast<char (*)(std::uint32_t*)>(g_ownerCheckBase + 0x4F61E80)(&owner);
+        return owner != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 
 bool IsMainStoryTick() {
     __try {
@@ -1117,7 +1174,10 @@ void TickAfterScriptCall() {
     struct Release { ~Release() { busy.clear(std::memory_order_release); } } release;
     const bool storyTick = g_wantStoryTick.load(std::memory_order_relaxed) && IsMainStoryTick() &&
                            g_wantStoryTick.exchange(false, std::memory_order_relaxed);
-    if (!g_vi.gate.Allow(GetCurrentThreadId(), NowUs()) && !storyTick) return;
+    // A ped creation that found no owning script on its tick asked for one tick after a call that has one.
+    const bool ownerTick = g_wantOwnerTick.load(std::memory_order_relaxed) && SehOwnerMayCreate() &&
+                           g_wantOwnerTick.exchange(false, std::memory_order_relaxed);
+    if (!g_vi.gate.Allow(GetCurrentThreadId(), NowUs()) && !storyTick && !ownerTick) return;
     std::uint64_t n = ticks.fetch_add(1, std::memory_order_relaxed);
     if (n == 0) SHVI_LOG("gta6: first tick (after script_call, thread %lu)", GetCurrentThreadId());
     // T1.4 runtime check: script_call rate per tick (async continuations resume through it).
@@ -1158,14 +1218,33 @@ std::size_t SehLiveItems(std::uintptr_t poolGlobal, std::uintptr_t* out, std::si
         return 0;
     }
 }
-bool SehMakeRef(EntityMakeRefFn fn, std::uintptr_t obj, std::uint64_t* out) {
+// mode 2 is what every script command passes: it gives the entity's script reference and makes one when the
+// entity has none. Mode 0 only looks: an entity nobody referenced yet gives a null reference.
+bool SehMakeRef(EntityMakeRefFn fn, std::uintptr_t obj, std::uint64_t* out, int mode = 2) {
     __try {
-        fn(reinterpret_cast<void*>(obj), out, 2);  // mode 2: what every script command passes
+        out[0] = out[1] = 0;
+        fn(reinterpret_cast<void*>(obj), out, mode);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         out[0] = out[1] = 0;
         return false;
     }
+}
+// A new script reference takes an entry of a fixed pool (0x1498F84A0 on build 1794606036: base, entry size,
+// capacity at +12, entries in use at +16) that the entity keeps until it dies. The engine traps when the pool
+// is empty, in our call and then in its own (seen 2026-12-06: 961 trapped calls of ours, then the game's own
+// one ended the process). So enumeration makes new references only while the pool keeps a reserve.
+struct RefPoolState { std::uint32_t capacity = 0, used = 0; bool ok = false; };
+RefPoolState SehRefPool(std::uintptr_t global) {
+    RefPoolState r;
+    __try {
+        auto pool = *reinterpret_cast<const std::uintptr_t*>(global);
+        if (!pool) return r;
+        r.capacity = *reinterpret_cast<const std::uint32_t*>(pool + 12);
+        r.used = *reinterpret_cast<const std::uint32_t*>(pool + 16);
+        r.ok = r.capacity != 0 && r.used <= r.capacity;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { r.ok = false; }
+    return r;
 }
 // T1.13: copies the version string once it is non-empty. False while empty or unreadable.
 bool SehReadVersion(std::uintptr_t at, char* out, std::size_t n) {
@@ -1279,6 +1358,9 @@ public:
     }
 
     NativeTarget FindTarget(std::uint64_t hash) override { return engine_.Find(hash); }
+    Invoker::FaultRecovery NativeFaultRecovery() const override {
+        return g_nativeLock.Valid() ? Invoker::FaultRecovery{&MarkNativeLock, &RestoreNativeLock} : Invoker::FaultRecovery{};
+    }
 
     // Tick source: detour the script manager's per-frame update (registered with
     // the game skeleton under 0x0B3A5867). Statically derived; per-frame and
@@ -1310,7 +1392,33 @@ public:
         std::size_t live = SehLiveItems(pool, objs.data(), objs.size(), &ok);
         if (!ok) return -2;  // not ready
         std::size_t n = live < objs.size() ? live : objs.size();
-        for (std::size_t i = 0; i < n; ++i) SehMakeRef(entityMakeRef_, objs[i], refs + 2 * i);
+        // Entities that already have a script reference cost nothing. New references only within the pool's
+        // reserve (above); where the pool is not known, as before.
+        const std::uintptr_t refPool = build_ == 1794606036u && g_heaps.imageBase ? g_heaps.imageBase + 0x98F84A0 : 0;
+        std::size_t made = 0, left = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            std::uint64_t* out = refs + 2 * i;
+            if (!refPool) { SehMakeRef(entityMakeRef_, objs[i], out); continue; }
+            SehMakeRef(entityMakeRef_, objs[i], out, 0);
+            if (out[0]) continue;
+            const RefPoolState st = SehRefPool(refPool);
+            // Objects are many (thousands): they stop at half the pool, so peds and vehicles still get theirs.
+            const std::uint32_t share = kind == 2 ? st.capacity / 2 : st.capacity / 4;
+            const std::uint32_t reserve = share > 256 ? share : 256;
+            if (st.ok && st.capacity - st.used > reserve) { SehMakeRef(entityMakeRef_, objs[i], out); ++made; }
+            else ++left;
+        }
+        if (refPool) {
+            static std::atomic<int> said{0};
+            static std::atomic<bool> saidFull{false};
+            const RefPoolState st = SehRefPool(refPool);
+            if (made && said.fetch_add(1) < 6)
+                SHVI_LOG("gta6: world_get_all kind %u: %zu live, %zu new script references; reference pool %u of %u in use",
+                         kind, live, made, st.used, st.capacity);
+            if (left && !saidFull.exchange(true))
+                SHVI_LOG("gta6: world_get_all kind %u: %zu entities left without a reference (null in the list): the "
+                         "reference pool is at %u of %u and the rest is the game's", kind, left, st.used, st.capacity);
+        }
         return static_cast<int>(live > 0x7FFFFFFF ? 0x7FFFFFFF : live);
     }
     Readiness GameReady() override {
@@ -1352,15 +1460,25 @@ public:
         ProgramInfo pi{};
         if (!ReadProgram(prog, &pi) || !pi.valid || pi.name != program) return SHVI_E_NOT_READY;
         if (offset == gta6::vehicle_experiment::kSentinel) {
-            SHVI_LOG("vehicle experiment: gate enabled=%d build=%u program=%08X argc=%u retc=%u",
-                     ExperimentalVehicleEnabled(), build_, program, argc, retc);
-            if (!ExperimentalVehicleEnabled() || build_ != 1794606036u ||
+            if (build_ != 1794606036u ||
                 program != gta6::vehicle_experiment::kProgram || argc != 13 || retc != 1 ||
                 !VehicleStubOffset(prog, &offset)) {
-                SHVI_LOG("vehicle experiment: validation or allocation refused; no native was called");
+                SHVI_LOG("vehicle wrapper: refused (build %u, program %08X, argc %u, retc %u, or no place for the wrapper); no native was called",
+                         build_, program, argc, retc);
                 return SHVI_E_UNSUPPORTED;
             }
-            SHVI_LOG("vehicle experiment: calling standalone VM wrapper, 13 arguments; engine acceptance unverified");
+        }
+        // The ped wrapper on a thread whose script instance may not own entities: the engine would hand back a
+        // finished task with no ped. Do not call; ask for a tick where it can work, and let the caller repeat.
+        if (g_heaps.imageBase && build_ == 1794606036u && program == 0x48391B87u && offset == 0x18247u) {
+            if (!SehOwnerMayCreate()) {
+                static std::atomic<int> said{0};
+                if (said.fetch_add(1) < 4)
+                    SHVI_LOG("gta6: ped creation put off: the script instance on this thread may not own entities; "
+                             "an extra tick follows the next script_call that has one");
+                g_wantOwnerTick.store(true, std::memory_order_relaxed);
+                return SHVI_E_NOT_READY;
+            }
         }
         ScriptFnRef ref{offset, 0, prog};
         static std::atomic<int> logged{0};
@@ -1531,6 +1649,12 @@ public:
         *id = ret[0];
         return SHVI_OK;
     }
+    int OwnerTick() override {
+        if (!g_ownerCheckBase || !t_tickThread) return SHVI_OK;  // a build whose owner check we do not know: as before
+        if (SehOwnerMayCreate()) return SHVI_OK;
+        g_wantOwnerTick.store(true, std::memory_order_relaxed);
+        return SHVI_E_NOT_READY;
+    }
     int ClearHelp(std::uint64_t id) override {
         if (!hudMessageClear_) return SHVI_E_UNSUPPORTED;
         if (!t_tickThread) return SHVI_E_NOT_READY;
@@ -1620,6 +1744,27 @@ private:
             engine_.Bind<std::uint32_t(std::uintptr_t)>(EngineHash("VI_GET_JASON_VEHICLE_ITEM_SERIAL"), &JasonVehicleItemSerial);
         }
         SHVI_LOG("gta6: %s", rep.log.c_str());
+        {   // the native lock, from the code of a few small handlers (vi_native_lock.h)
+            std::vector<gta6::native_lock::Site> sites;
+            for (const char* n : {"GET_CLOCK_HOURS", "GET_CLOCK_MINUTES", "GET_GAME_TIMER", "GET_FRAME_COUNT", "PLAYER_PED_ID",
+                                  "GET_PLAYER_INDEX", "IS_SCREEN_FADED_IN", "GET_FRAME_TIME", "PAUSE_CLOCK", "GET_MAX_WANTED_LEVEL"}) {
+                NativeTarget nt = engine_.Find(EngineHash(n));
+                gta6::native_lock::Site s;
+                if (nt.thunk == &detail::ViNativeThunk && nt.fn && ParseHandlerLock(reinterpret_cast<std::uintptr_t>(nt.fn), &s))
+                    sites.push_back(std::move(s));
+            }
+            g_nativeLock = gta6::native_lock::Agree(sites);
+            const std::uintptr_t lo = exe.image.begin, hi = exe.image.begin + exe.image.size;
+            auto inside = [&](std::uintptr_t a) { return a >= lo && a < hi; };
+            if (g_nativeLock.Valid() && !(inside(g_nativeLock.lock) && inside(g_nativeLock.acquire) && inside(g_nativeLock.release)))
+                g_nativeLock = {};
+            if (g_nativeLock.Valid())
+                SHVI_LOG("gta6: native lock %p (acquire %p, release %p), from %zu handlers: released after a native faults",
+                         reinterpret_cast<void*>(g_nativeLock.lock), reinterpret_cast<void*>(g_nativeLock.acquire),
+                         reinterpret_cast<void*>(g_nativeLock.release), sites.size());
+            else
+                SHVI_LOG("gta6: native lock not identified (%zu handlers parsed): a native that faults can hang the game", sites.size());
+        }
         NativeTarget dca = engine_.Find(EngineHash("DISABLE_CONTROL_ACTION"));
         if (dca.thunk == &detail::ViNativeThunk && dca.fn) {
             g_disableControlAction = reinterpret_cast<rage::ViNativeHandler>(dca.fn);
@@ -1676,6 +1821,7 @@ private:
         // around script_function_call; without the file the heaps are only logged.
         if (build_ == 1794606036u) {
             g_heaps.imageBase = exe.image.begin;
+            g_ownerCheckBase = exe.image.begin;
             // Default heap 2: the pooled types the async creators allocate have regions in heaps 1 and 2, and
             // heap 1 crashed the game in run 17; ped and object creation completed under heap 2 (2026-11-26).
             std::string m = ReadSmallFile(host.exeDir + L"\\shvi\\script_heap.txt");

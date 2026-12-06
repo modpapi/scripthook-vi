@@ -287,6 +287,88 @@ void TestTimeAndWeather() {
     CHECK(Last("SET_TIME_SCALE")->args[0] == F(0.25f));
 }
 
+// What VI-Patch does with code patches, done with natives where one exists.
+void TestPatchEquivalents() {
+    using namespace trainer;
+    Fixture fx;
+    // weather: every type has a name, the script-set ones keep their place, the other base types follow
+    const auto& weather = fx.t.Find("weather.type")->options;
+    CHECK(weather.size() == std::size(kWeatherList) && weather[0] == "AM_Clear");
+    CHECK(std::find(weather.begin(), weather.end(), "RAIN") != weather.end());
+    for (const NamedHash& w : kWeatherList) CHECK(HashName32(w.name) == w.hash);
+    for (std::size_t i = 0; i < std::size(kWeatherTypes); ++i) CHECK(kWeatherList[i].hash == kWeatherTypes[i].hash);
+    fx.t.Find("weather.type")->i = static_cast<int>(std::find(weather.begin(), weather.end(), "RAIN") - weather.begin());
+    fx.t.Activate("weather.type");
+    CHECK(Last("SET_WEATHER_TYPE")->args[0] == HashName32("RAIN"));
+    // weather cycle: at once, then every `weather.cyclemin` minutes
+    fx.t.Set("weather.cycle", true);
+    CHECK(Count("SET_RANDOM_WEATHER_TYPE") == 1);
+    fx.Frame();
+    CHECK(Count("SET_RANDOM_WEATHER_TYPE") == 1);
+    fx.Frame(10 * 60000);
+    CHECK(Count("SET_RANDOM_WEATHER_TYPE") == 2);
+    fx.t.Set("weather.cycle", false);
+
+    // no camera shake: every frame while on
+    fx.t.Set("misc.noshake", true);
+    int n = Count("STOP_GAMEPLAY_CAM_SHAKING");
+    fx.Frame(); fx.Frame();
+    CHECK(Count("STOP_GAMEPLAY_CAM_SHAKING") == n + 2);
+    fx.t.Set("misc.noshake", false);
+    fx.Frame();
+    CHECK(Count("STOP_GAMEPLAY_CAM_SHAKING") == n + 2);
+
+    // colour filter: VI-Patch's game presets by modifier name (the hashes are the ones in its colorfilter table)
+    const std::uint32_t looks[] = {0x31FF0742u, 0x1ED22753u, 0xBE2A1262u, 0x4C573BF2u, 0x4D59E4ECu, 0x01057E68u, 0xCBB5568Au};
+    CHECK(fx.t.Find("misc.filter")->options.size() == std::size(looks) + 1);
+    fx.t.Find("misc.tcstrength")->f = 0.8f;
+    for (std::size_t i = 0; i < std::size(looks); ++i) {
+        fx.t.Find("misc.filter")->i = static_cast<int>(i) + 1;
+        CHECK(fx.t.Activate("misc.filter"));
+        const Call* c = Last("SET_TRANSITION_TIMECYCLE_MODIFIER");
+        CHECK(c && c->args.size() == 2 && static_cast<std::uint32_t>(c->args[0]) == looks[i] && c->args[1] == F(0.0f));
+        CHECK(Last("SET_TIMECYCLE_MODIFIER_STRENGTH")->args[0] == F(0.8f));
+    }
+    n = Count("CLEAR_TIMECYCLE_MODIFIER");
+    fx.t.Find("misc.filter")->i = 0;
+    fx.t.Activate("misc.filter");
+    CHECK(Count("CLEAR_TIMECYCLE_MODIFIER") == n + 1);
+
+    // Mandy / Vicky replaces Lucia: the same 64-bit keys the patch writes, through the player-model native
+    g_results[H("IS_MODEL_VALID")] = {1};
+    g_results[H("HAS_MODEL_LOADED")] = {1};
+    const std::pair<const char*, std::uint64_t> swaps[] = {{"player.mandy", 0x95460BFDB3907738ull}, {"player.vicky", 0x63073D1EE4A0783Aull},
+                                                           {"player.lucia", 0x6B13B6B43F959856ull}};
+    for (const auto& [id, key] : swaps) {
+        CHECK(fx.t.Activate(id));
+        CHECK(Last("SET_PLAYER_MODEL") && Last("SET_PLAYER_MODEL")->args[1] == key && Last("REQUEST_MODEL")->args[0] == key);
+    }
+    CHECK(fx.t.Status() == "Player model: player_story000_00 (0x6B13B6B43F959856)");
+
+    // free camera: a script camera that starts where the gameplay camera is
+    fx.t.Set("misc.freecam", true);  // no camera handle comes back: it switches itself off
+    CHECK(!fx.t.Find("misc.freecam")->on && Count("RENDER_SCRIPT_CAMS") == 0);
+    g_results[H("CREATE_CAMERA")] = {77};
+    g_results[H("GET_GAMEPLAY_CAM_COORD")] = {PackXY(1.0f, 2.0f), F(3.0f)};
+    g_results[H("GET_GAMEPLAY_CAM_FOV")] = {F(60.0f)};
+    fx.t.SetNoclipInput(1.0f);
+    fx.t.Set("misc.freecam", true);
+    CHECK(Last("CREATE_CAMERA")->args == (std::vector<std::uint64_t>{0x019286A9u, 1}));  // default_scripted_camera
+    CHECK(Last("RENDER_SCRIPT_CAMS")->args[0] == 1 && Last("SET_CAM_ACTIVE")->args == (std::vector<std::uint64_t>{77, 1}));
+    CHECK(Last("FREEZE_ENTITY_POSITION")->args == (std::vector<std::uint64_t>{kPed.lo, kPed.hi, 1}));
+    CHECK(fx.t.Find("misc.freecamfov")->f == 60.0f && Last("SET_CAM_FOV")->args == (std::vector<std::uint64_t>{77, F(60.0f)}));
+    fx.Frame(1000);  // one second forward at 10 m/s, looking along +Y
+    const Call* cam = Last("SET_CAM_COORD");
+    CHECK(cam && cam->args[0] == 77 && cam->args[1] == PackXY(1.0f, 12.0f) && cam->args[2] == F(3.0f));
+    fx.t.Set("misc.freecam", false);
+    CHECK(Last("RENDER_SCRIPT_CAMS")->args[0] == 0 && Last("DESTROY_CAM")->args[0] == 77);
+    CHECK(Last("FREEZE_ENTITY_POSITION")->args == (std::vector<std::uint64_t>{kPed.lo, kPed.hi, 0}));
+    n = Count("SET_CAM_COORD");
+    fx.Frame();
+    CHECK(Count("SET_CAM_COORD") == n);
+    fx.t.SetNoclipInput(0.0f);
+}
+
 void TestWorldUsesNearbyEntitiesOnly() {
     Fixture fx;
     const shvi_entity_ref near1{1, 1}, far1{2, 2};
@@ -346,9 +428,10 @@ void TestSetWantedAndVitals() {
 
 void TestAsyncFeaturesAreBlocked() {
     // Runs 8 and 9 (2026-11-25): the async natives need a script program's Task<T>; both built-in tokens
-    // took the game down. The features stay registered, are never run, and say why.
+    // took the game down. The item-give features stay registered, are never run, and say why. (Vehicles left
+    // this list once the core could build their script wrapper.)
     Fixture fx;
-    for (const char* id : {"weapon.give", "weapon.giveall", "spawn.vehicle", "spawn.vehiclecopy"}) {
+    for (const char* id : {"weapon.give", "weapon.giveall"}) {
         trainer::Feature* f = fx.t.Find(id);
         CHECK(f && f->blocked && !f->available && !fx.t.Usable(*f));
         CHECK(fx.t.Label(*f).rfind("[blocked] ", 0) == 0);
@@ -359,10 +442,118 @@ void TestAsyncFeaturesAreBlocked() {
     // the model list itself still works (the player-model feature uses it)
     fx.t.SetModelList({"# comment", "0x1234ABCD", "adder"});
     CHECK(fx.t.Find("spawn.model")->options.size() == 2);
-    CHECK(trainer::ParseHashEntry("adder") == 0xB779A091u);  // joaat("adder"), the public GTA V value
-    // "name  0xKEY": the name is only shown, the 64-bit key is used
-    CHECK(trainer::ParseHashEntry("sultan  0x17E47FD641C94862") == 0x17E47FD641C94862ull);
-    CHECK(trainer::ParseHashEntry("0x65A46D35B8A9CFAD") == 0x65A46D35B8A9CFADull);
+    CHECK(trainer::HashName32("adder") == 0xB779A091u);  // joaat("adder"), the public GTA V value
+}
+
+// A model is known by the joaat of its name; the game wants the 64-bit key of the same name.
+void TestModelNames() {
+    using namespace trainer;
+    static_assert(HashName32("cs_mandy") == 0xD7C0CDFFu && ModelKeyOf("cs_mandy") == 0x95460BFDB3907738ull);
+    static_assert(ModelKeyOf("AIRBUS") == 0xEEBAE6AD3830E800ull && ModelKeyOf("") == 0);  // lower-cased, like the game
+    static_assert(ModelKeyOf("216cstreamer") == 0xA10BB1F7EDA7D841ull);
+    // every table row agrees with both hashes and the tables are sorted for the binary search (16+ byte names too)
+    auto sound = [](const auto& table) {
+        std::uint32_t prev = 0;
+        bool ok = true, first = true, longName = false;
+        for (const ModelName& m : table) {
+            ok = ok && HashName32(m.name) == m.hash && ModelKeyOf(m.name) == m.key && (first || m.hash > prev) && m.group && *m.group;
+            longName = longName || std::strlen(m.name) > 16;
+            prev = m.hash;
+            first = false;
+        }
+        return ok && longName;
+    };
+    CHECK(sound(kPedModels) && sound(kVehicleModels));
+    CHECK(std::size(kVehicleModels) == 327 && std::size(kPedModels) > 1000);
+    const ModelName* mandy = FindModel(0xD7C0CDFFu);
+    CHECK(mandy && std::string(mandy->name) == "cs_mandy" && mandy->key == 0x95460BFDB3907738ull);
+    const ModelName* bus = FindModelByKey(0xEEBAE6AD3830E800ull);
+    CHECK(bus && std::string(bus->name) == "airbus" && bus->label && std::string(bus->label) == "Airport Bus");
+    CHECK(!FindModel(0x12345678u) && !FindModelByKey(1));
+
+    ModelNames names;
+    CHECK(names.Key(0xD7C0CDFFu) == 0x95460BFDB3907738ull && names.Key(0x12345678u) == 0);
+    CHECK(names.Resolve("cs_mandy") == 0x95460BFDB3907738ull && names.Resolve("  CS_Mandy\r") == 0x95460BFDB3907738ull);
+    CHECK(names.Resolve("0xD7C0CDFF") == 0x95460BFDB3907738ull);            // the joaat of a known name
+    CHECK(names.Resolve("0x1234ABCD") == 0x1234ABCDull);                    // an unknown one stays as written
+    CHECK(names.Resolve("0x65A46D35B8A9CFAD") == 0x65A46D35B8A9CFADull);    // the key itself
+    CHECK(names.Resolve("sultan  0x17E47FD641C94862") == 0x17E47FD641C94862ull);  // "name  0xKEY": the key is used
+    CHECK(names.Resolve("a_td_dcdoor_double_frame") == ModelKeyOf("a_td_dcdoor_double_frame"));  // any name gives its key
+    CHECK(names.Resolve("") == 0 && names.Describe(0x95460BFDB3907738ull) == "cs_mandy (0x95460BFDB3907738)");
+    CHECK(names.Describe(0x1234) == "0x0000000000001234");
+    // a name list adds models the tables do not have (objects)
+    const std::uint32_t door = HashName32("a_td_dcdoor_double_frame");
+    CHECK(names.Key(door) == 0);
+    names.Add("# comment");
+    names.Add("A_TD_DCDoor_Double_Frame");
+    names.Add("cs_mandy");  // already built in
+    CHECK(names.ExtraCount() == 1 && names.Key(door) == ModelKeyOf("a_td_dcdoor_double_frame"));
+    CHECK(names.Name(ModelKeyOf("a_td_dcdoor_double_frame")) == "a_td_dcdoor_double_frame");
+}
+
+//     Hash model = 0xD7C0CDFF;  // cs_mandy
+//     t.SpawnPedNearby(model);
+void TestSpawnByJoaat() {
+    Fixture fx;
+    g_results[H("GET_ENTITY_COORDS")] = {PackXY(10.0f, 20.0f), F(30.0f)};
+    g_results[H("GET_ENTITY_FORWARD_VECTOR")] = {PackXY(1.0f, 0.0f), F(0.0f)};
+    struct Sc { std::uint32_t off; std::uint64_t model; };
+    static std::vector<Sc> calls;
+    calls.clear();
+    fx.t.SetScriptCall([] { return true; }, [](std::uint32_t, std::uint32_t off, const std::uint64_t* a, std::uint32_t, std::uint64_t* ret, std::uint32_t) {
+        calls.push_back({off, a[0]});
+        *ret = 0;
+        return SHVI_OK;
+    });
+    fx.t.SetPin([](std::uint64_t, std::uint64_t* pin) { *pin = 0; return SHVI_OK; }, [](std::uint64_t) { return SHVI_OK; });
+    fx.t.Refresh();
+    fx.t.Tick();
+    const std::uint32_t model = 0xD7C0CDFFu;  // cs_mandy
+    CHECK(fx.t.SpawnPedNearby(model));
+    CHECK(calls.size() == 1 && calls[0].off == 0x18247u && calls[0].model == 0x95460BFDB3907738ull);  // the ped wrapper gets the 64-bit key
+    CHECK(fx.t.Status() == "Spawning cs_mandy (0x95460BFDB3907738)");
+    CHECK(!fx.t.SpawnPedNearby(0x12345678u) && calls.size() == 1);  // no name has that joaat: nothing is called
+    CHECK(g_log.back().find("no model name is known for joaat 0x12345678") != std::string::npos);
+    CHECK(fx.t.SpawnNearby("spawn.ped", "0xD7C0CDFF") && calls.back().model == 0x95460BFDB3907738ull);
+    CHECK(fx.t.SpawnNearby("spawn.object", "a_td_dcdoor_double_frame") && calls.back().off == 0x1BE38u &&
+          calls.back().model == trainer::ModelKeyOf("a_td_dcdoor_double_frame"));
+    CHECK(!fx.t.SpawnObjectNearby(trainer::HashName32("a_td_dcdoor_double_frame")));  // objects by joaat need the name list
+    fx.t.AddModelNames({"a_td_dcdoor_double_frame"});
+    CHECK(fx.t.SpawnObjectNearby(trainer::HashName32("a_td_dcdoor_double_frame")));
+    const std::size_t before = calls.size();
+    fx.api.script_object_pin = [](std::uint64_t, std::uint64_t*) { return SHVI_OK; };
+    fx.api.script_object_unpin = [](std::uint64_t) { return SHVI_OK; };
+    CHECK(fx.t.SpawnVehicleNearby(trainer::HashName32("airbus")) && calls.size() == before + 1);  // vehicles need no opt-in
+    CHECK(calls.back().off == 0xFFFFFF01u && calls.back().model == 0xEEBAE6AD3830E800ull);  // the wrapper the core builds
+    // model list entries: a name or a joaat gives the key, and a bare hash is shown by its name
+    fx.t.SetModelList({"cs_mandy", "0xD7C0CDFF", "0xEEBAE6AD3830E800", "0x1234ABCD"});
+    const auto& options = fx.t.Find("spawn.model")->options;
+    CHECK(options.size() == 4 && options[1] == "cs_mandy" && options[2] == "airbus" && options[3] == "0x1234ABCD");
+    for (int i = 0; i < 2; ++i) {
+        fx.t.Find("spawn.model")->i = i;
+        CHECK(fx.t.Activate("spawn.ped") && calls.back().model == 0x95460BFDB3907738ull);
+    }
+    // the menu lists every model by name, and a row spawns it
+    shvi::ui::Menu menu("VI TRAINER");
+    fx.t.BuildMenu(menu);
+    const shvi::ui::Item* peds = nullptr;
+    for (const auto& it : menu.Root().Items())
+        if (it.label == "Spawn")
+            for (const auto& row : it.page->Items())
+                if (row.label == "Peds by name") peds = &row;
+    CHECK(peds && peds->kind == shvi::ui::Item::Submenu && !peds->dim);
+    std::size_t rows = 0;
+    const shvi::ui::Item* mandy = nullptr;
+    if (peds)
+        for (const auto& group : peds->page->Items())
+            for (const auto& row : group.page->Items()) {
+                ++rows;
+                if (row.label == "cs_mandy") mandy = &row;
+            }
+    CHECK(rows == std::size(trainer::kPedModels) && mandy && mandy->hint == "cs_mandy  joaat 0xD7C0CDFF");
+    const std::size_t sent = calls.size();
+    if (mandy) mandy->onSelect();
+    CHECK(calls.size() == sent + 1 && calls.back().model == 0x95460BFDB3907738ull);
 }
 
 void TestSpawnThroughScriptWrappers() {
@@ -385,7 +576,7 @@ void TestSpawnThroughScriptWrappers() {
     // unblocked 2026-11-26 (pinned task, 64-bit model key) and confirmed in game: usable without any switch
     CHECK(!fx.t.Find("spawn.clone")->blocked && fx.t.Find("spawn.clone")->checked);
     CHECK(fx.t.Find("spawn.clone")->available && !fx.t.Find("spawn.clone")->experimental && fx.t.Usable(*fx.t.Find("spawn.clone")));
-    CHECK(fx.t.Find("spawn.vehicle")->blocked);  // the vehicle creator has no script wrapper yet
+    CHECK(!fx.t.Find("spawn.vehicle")->blocked);  // the core builds the vehicle wrapper
     g_results[H("GET_ENTITY_MODEL")] = {0xCAFEu};
     g_results[H("GET_ENTITY_COORDS")] = {PackXY(10.0f, 20.0f), F(30.0f)};
     g_results[H("GET_ENTITY_FORWARD_VECTOR")] = {PackXY(1.0f, 0.0f), F(0.0f)};
@@ -409,20 +600,7 @@ void TestSpawnThroughScriptWrappers() {
     CHECK(Count("VI_CREATE_PED_ASYNC") == 0 && Count("VI_CREATE_OBJECT_ASYNC") == 0);  // never the natives directly
 }
 
-void VehicleExperimentEnv(const char* value) {
-#ifdef _WIN32
-    _putenv_s("SHVI_EXPERIMENTAL_VEHICLE", value);
-#else
-    if (*value) setenv("SHVI_EXPERIMENTAL_VEHICLE", value, 1);
-    else unsetenv("SHVI_EXPERIMENTAL_VEHICLE");
-#endif
-}
-void TestExperimentalVehicleUsesScriptAndPinOnly() {
-    const char* saved = std::getenv("SHVI_EXPERIMENTAL_VEHICLE");
-    const std::string previous = saved ? saved : "";
-    VehicleExperimentEnv("");
-    { Fixture off; CHECK(off.t.Find("spawn.vehicle")->blocked); CHECK(!off.t.Activate("spawn.vehicle")); }
-    VehicleExperimentEnv("1");
+void TestVehicleSpawnUsesScriptAndPinOnly() {
     Fixture fx;
     static int calls = 0, pins = 0;
     static std::vector<std::uint64_t> args;
@@ -438,8 +616,12 @@ void TestExperimentalVehicleUsesScriptAndPinOnly() {
         CHECK(task == 0x1234); ++pins; *pin = 7; return SHVI_OK;
     }, [](std::uint64_t) { return SHVI_OK; });
     fx.t.Refresh();
-    CHECK(!fx.t.Find("spawn.vehicle")->blocked && fx.t.Find("spawn.vehicle")->experimental);
-    CHECK(!fx.t.Find("spawn.vehiclecopy")->blocked && fx.t.Find("spawn.vehiclecopy")->experimental);
+    // confirmed in game 2026-11-27: usable without any switch, like peds and objects
+    for (const char* id : {"spawn.vehicle", "spawn.vehiclecopy"}) {
+        trainer::Feature* f = fx.t.Find(id);
+        CHECK(f && !f->blocked && f->checked && f->available && fx.t.Usable(*f));
+        CHECK(fx.t.Label(*f).rfind("[blocked] ", 0) != 0);
+    }
     CHECK(fx.t.Find("weapon.give")->blocked && fx.t.Find("weapon.giveall")->blocked);
     fx.api.script_object_pin = nullptr;
     fx.api.script_object_unpin = nullptr;
@@ -451,11 +633,39 @@ void TestExperimentalVehicleUsesScriptAndPinOnly() {
     CHECK(calls == 1 && pins == 1 && args.size() == 13);
     CHECK(args.size() == 13 && args[0] == 0x123456789ABCDEF0ull && args[12] == 0);
     CHECK(Count("VI_CREATE_VEHICLE_ASYNC") == 0);
-    VehicleExperimentEnv("");
-    CHECK(fx.t.Activate("spawn.vehicle")); // Removing opt-in also prevents an already registered action.
-    CHECK(calls == 1);
-    VehicleExperimentEnv(previous.c_str());
 }
+
+#if defined(_MSC_VER)  // the trainer reads the task under SEH; elsewhere it reads nothing
+void TestVehicleSpawnRetriesWhenRefusedAtOnce() {
+    // The engine refuses a creation when the borrowed script thread has no instance that may own entities:
+    // the task comes back complete (status 5 at +0x12) with no entity. The same request passes on a later tick.
+    Fixture fx;
+    static int calls = 0, pins = 0;
+    static std::uint64_t task[16];  // 0x20 bytes of header, then the object
+    calls = pins = 0;
+    std::fill(std::begin(task), std::end(task), 0);
+    task[4 + 2] = 5ull << 16;
+    fx.t.SetModelList({"0x123456789ABCDEF0"});
+    fx.t.SetScriptCall([] { return true; }, [](std::uint32_t, std::uint32_t off, const std::uint64_t*, std::uint32_t,
+                                             std::uint64_t* ret, std::uint32_t) {
+        CHECK(off == 0xFFFFFF01u);
+        ++calls; *ret = reinterpret_cast<std::uint64_t>(&task[4]); return SHVI_OK;
+    });
+    fx.t.SetPin([](std::uint64_t, std::uint64_t* pin) { ++pins; *pin = 7; return SHVI_OK; }, [](std::uint64_t) { return SHVI_OK; });
+    fx.api.script_object_pin = [](std::uint64_t, std::uint64_t*) { return SHVI_OK; };
+    fx.api.script_object_unpin = [](std::uint64_t) { return SHVI_OK; };
+    fx.t.Refresh();
+    CHECK(fx.t.Activate("spawn.vehicle"));
+    CHECK(calls == 1 && pins == 0);  // refused: nothing to pin
+    fx.Frame(200);
+    CHECK(calls == 2 && pins == 0);  // asked again on a later tick
+    task[4 + 2] = 3ull << 16;        // accepted: the task is pending
+    fx.Frame(200);
+    CHECK(calls == 3 && pins == 1);
+    fx.Frame(200);
+    CHECK(calls == 3 && pins == 1);  // and no further request
+}
+#endif
 
 void TestQuaternionNativeCells() {
     Fixture fx;
@@ -627,8 +837,14 @@ int main() {
     TestJasonVehicleRegistration();
     TestSetWantedAndVitals();
     TestAsyncFeaturesAreBlocked();
+    TestPatchEquivalents();
+    TestModelNames();
+    TestSpawnByJoaat();
     TestSpawnThroughScriptWrappers();
-    TestExperimentalVehicleUsesScriptAndPinOnly();
+    TestVehicleSpawnUsesScriptAndPinOnly();
+#if defined(_MSC_VER)
+    TestVehicleSpawnRetriesWhenRefusedAtOnce();
+#endif
     std::printf("trainer tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

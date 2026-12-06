@@ -103,6 +103,13 @@ void RunStep(trainer::Trainer& t, const std::string& id, const std::string& arg,
         shvi::api()->log(b);
         return;
     }
+    // "spawn.ped cs_mandy", "spawn.ped 0xD7C0CDFF" (the name's joaat), "spawn.vehicle sultan", "spawn.object <name>"
+    if (!arg.empty() && (id == "spawn.ped" || id == "spawn.vehicle" || id == "spawn.object")) {
+        bool ok = t.SpawnNearby(id, arg);
+        std::snprintf(b, sizeof(b), "trainer: %s %s %s -> %s", when, id.c_str(), arg.c_str(), ok ? "requested" : "refused");
+        shvi::api()->log(b);
+        return;
+    }
     trainer::Feature* f = t.Find(id);
     if (!f) {
         std::snprintf(b, sizeof(b), "trainer: %s %s: no such feature", when, id.c_str());
@@ -119,7 +126,10 @@ void RunStep(trainer::Trainer& t, const std::string& id, const std::string& arg,
 }
 
 // "call NAME arg..." in a command file: one native by name, for read-backs while testing a feature. Arguments:
-// ped / veh (the player's ped or vehicle, two cells), i:N, u:HEX, f:X, b:0|1. Logs the first two return cells.
+// ped / veh (the player's ped or vehicle, two cells), nveh / nped (the nearest other vehicle or ped), last (the
+// entity spawned last), i:N, u:HEX, f:X, b:0|1, h:NAME (the name's joaat), and vectors (two cells each): here (the
+// player's position), ahead:D (D metres ahead of the player), v:X,Y,Z. Logs the first two return cells, and the
+// result as a vector.
 void CallNative(trainer::Trainer& t, const std::string& line) {
     char name[96] = {};
     int used = 0;
@@ -132,23 +142,43 @@ void CallNative(trainer::Trainer& t, const std::string& line) {
         a->log(b);
         return;
     }
-    a->native_init(hash);
+    // Every argument is worked out first: the tokens that look something up call natives themselves.
+    std::vector<std::uint64_t> cells;
+    auto pushRef = [&](const trainer::Ref& r) { cells.push_back(r.lo); cells.push_back(r.hi); };
+    auto pushVec = [&](const trainer::Vec3& v) { cells.push_back(trainer::PackXY(v)); cells.push_back(shvi_f2u(v.z)); };
     const char* p = line.c_str() + used;
     for (char tok[64]; std::sscanf(p, "%63s%n", tok, &used) == 1; p += used) {
         std::string s = tok;
         const auto& c = t.Context();
-        if (s == "ped" || s == "veh") {
-            const trainer::Ref& r = s == "ped" ? c.ped : c.veh;
-            a->native_push64(r.lo);
-            a->native_push64(r.hi);
-        } else if (s.rfind("i:", 0) == 0) a->native_push64(static_cast<std::uint64_t>(static_cast<std::int64_t>(std::atoll(s.c_str() + 2))));
-        else if (s.rfind("u:", 0) == 0) a->native_push64(std::strtoull(s.c_str() + 2, nullptr, 16));
-        else if (s.rfind("f:", 0) == 0) a->native_push64(shvi_f2u(static_cast<float>(std::atof(s.c_str() + 2))));
-        else if (s.rfind("b:", 0) == 0) a->native_push64(std::atoi(s.c_str() + 2) ? 1 : 0);
+        if (s == "ped") pushRef(c.ped);
+        else if (s == "veh") pushRef(c.veh);
+        else if (s == "nveh") pushRef(t.NearestEntity(SHVI_ENTITY_VEHICLE));
+        else if (s == "nped") pushRef(t.NearestEntity(SHVI_ENTITY_PED));
+        else if (s == "last") pushRef(t.LastSpawned());
+        else if (s == "&last" || s == "&nveh" || s == "&nped") {  // the address of a reference, as the DELETE_* natives take it
+            static trainer::Ref held;
+            held = s == "&last" ? t.LastSpawned() : t.NearestEntity(s == "&nveh" ? SHVI_ENTITY_VEHICLE : SHVI_ENTITY_PED);
+            cells.push_back(shvi_p2u(&held));
+        }
+        else if (s == "here") pushVec(t.PlayerPosition(0.0f));
+        else if (s.rfind("ahead:", 0) == 0) pushVec(t.PlayerPosition(static_cast<float>(std::atof(s.c_str() + 6))));
+        else if (s.rfind("v:", 0) == 0) {
+            float x = 0, y = 0, z = 0;
+            std::sscanf(s.c_str() + 2, "%f,%f,%f", &x, &y, &z);
+            pushVec(trainer::V(x, y, z));
+        } else if (s.rfind("h:", 0) == 0) cells.push_back(trainer::HashName32(s.c_str() + 2));
+        else if (s.rfind("i:", 0) == 0) cells.push_back(static_cast<std::uint64_t>(static_cast<std::int64_t>(std::atoll(s.c_str() + 2))));
+        else if (s.rfind("u:", 0) == 0) cells.push_back(std::strtoull(s.c_str() + 2, nullptr, 16));
+        else if (s.rfind("f:", 0) == 0) cells.push_back(shvi_f2u(static_cast<float>(std::atof(s.c_str() + 2))));
+        else if (s.rfind("b:", 0) == 0) cells.push_back(std::atoi(s.c_str() + 2) ? 1 : 0);
     }
+    a->native_init(hash);
+    for (std::uint64_t v : cells) a->native_push64(v);
     const std::uint64_t* r = a->native_call();
-    std::snprintf(b, sizeof(b), "trainer: call %s -> 0x%llX 0x%llX (as float %.3f, as int %d)", line.c_str() + 5, (unsigned long long)r[0],
-                  (unsigned long long)r[1], shvi_u2f(r[0]), static_cast<int>(static_cast<std::int32_t>(r[0])));
+    const trainer::Vec3 rv = shvi::nativedb::detail::ret<trainer::Vec3>(r);
+    std::snprintf(b, sizeof(b), "trainer: call %s -> 0x%llX 0x%llX (float %.3f, int %d, vector %.2f %.2f %.2f)", line.c_str() + 5,
+                  (unsigned long long)r[0], (unsigned long long)r[1], shvi_u2f(r[0]), static_cast<int>(static_cast<std::int32_t>(r[0])),
+                  rv.x, rv.y, rv.z);
     a->log(b);
 }
 
@@ -198,7 +228,20 @@ void ScriptMain(void*) {
         shvi_mod_data_dir(dir, sizeof(dir));
         shviDir = dir;
     }
-    // Optional model list for the spawner: shvi\trainer_models.txt, one model name or 0xHASH per line.
+    // Optional: shvi\trainer_names.txt, more model names (one per line) than the built-in ped and vehicle tables,
+    // so those models are known by name and by joaat too. samples/trainer/trainer_names_objects.txt is such a list.
+    {
+        std::vector<std::string> names;
+        ReadLines(shviDir + "trainer_names.txt", names);
+        t.AddModelNames(names);
+        if (!names.empty()) {
+            char b[96];
+            std::snprintf(b, sizeof(b), "trainer: %zu extra model name(s) from trainer_names.txt", t.Names().ExtraCount());
+            api()->log(b);
+        }
+    }
+    // Optional model list for the spawner: shvi\trainer_models.txt, one model per line: a name, the joaat of a
+    // known name, the 64-bit key, or "name  0xKEY".
     {
         std::vector<std::string> lines, models;
         ReadLines(shviDir + "trainer_models.txt", lines);

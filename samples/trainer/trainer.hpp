@@ -19,6 +19,8 @@
 #include <shvi/shvi.hpp>
 #include <shvi/ui.hpp>
 
+#include "trainer_models.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -28,6 +30,7 @@
 #include <ctime>
 #include <functional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace trainer {
@@ -117,30 +120,12 @@ inline float Dist2(const Vec3& a, const Vec3& b) {
     return dx * dx + dy * dy + dz * dz;
 }
 
-// joaat of a lower-cased name: how the game hashes model, weapon and weather names.
-inline std::uint32_t HashName32(std::string_view s) {
-    std::uint32_t h = 0;
-    for (char ch : s) {
-        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-        h += static_cast<std::uint8_t>(ch); h += h << 10; h ^= h >> 6;
-    }
-    h += h << 3; h ^= h >> 11; h += h << 15;
-    return h;
-}
-// "name" or "0xHEX" -> hash (a user list entry)
-inline std::uint64_t ParseHashEntry(const std::string& e) {
-    if (e.size() > 2 && e[0] == '0' && (e[1] == 'x' || e[1] == 'X')) return std::strtoull(e.c_str() + 2, nullptr, 16);
-    // "name  0xKEY": a display name followed by the 64-bit key (names alone do not resolve in GTA VI)
-    std::size_t k = e.rfind(" 0x");
-    if (k != std::string::npos) return std::strtoull(e.c_str() + k + 3, nullptr, 16);
-    return HashName32(e);
-}
 inline std::uint64_t PackXY(const Vec3& v) { return shvi_f2u(v.x) | (shvi_f2u(v.y) << 32); }
 
 // GTA VI model keys are 64 bits and neither half is the name's joaat (model info +0x68 holds that) (seen in game
 // 2026-11-26: the player's model is 0x6B13B6B43F959856; IS_MODEL_A_PED is 1 for it and 0 for 0x3F959856). The
 // generated wrappers type models as a 32-bit Hash and drop the high half, so model natives go through these.
-using ModelKey = std::uint64_t;
+// The key is a hash of the model's name (ModelKeyOf, trainer_models.hpp), which is how a joaat finds its key.
 inline ModelKey ModelOf(const Ref& r) {
     return shvi::invoke<std::uint64_t>(shvi::sdk::EngineHash("GET_ENTITY_MODEL"), r.lo, r.hi);
 }
@@ -171,6 +156,9 @@ inline constexpr const char* kSpawnBlocked = "the ped is not created (flags zero
 // and the request died with it; ABI 1.7 script_object_pin holds a strong one. And the model must be the full
 // 64-bit key: with the 32-bit hash the creation fails its model check and completes at once with no entity.
 inline constexpr const char* kSpawnChecked = "2026-11-26: ped and object creation through the script wrappers completes with the new entity once the task is pinned (ABI 1.7) and the model is the full 64-bit key";
+// Vehicles (2026-11-27): the game's scripts have no wrapper for the vehicle native, so the core builds one from
+// the ped wrapper (same shape, with the closed Task<T> type and the native re-encoded) and runs it the same way.
+inline constexpr const char* kVehicleChecked = "2026-11-27: vehicle creation through the wrapper the core builds from the ped wrapper creates the vehicle at the requested point (task pinned, 64-bit model key)";
 
 enum class Category { Player, Weapons, Vehicle, Spawn, Teleport, Time, Weather, World, Misc, Count };
 inline const char* CategoryName(Category c) {
@@ -236,6 +224,10 @@ public:
         callScript_ = [](std::uint32_t prog, std::uint32_t off, const std::uint64_t* args, std::uint32_t argc, std::uint64_t* ret, std::uint32_t retc) {
             return shvi::script_function_call(prog, off, args, argc, ret, retc);
         };
+        ownerTick_ = [] {
+            const shvi_api* a = shvi::api();
+            return a && SHVI_API_HAS(a, script_owner_tick) && a->script_owner_tick ? a->script_owner_tick() : SHVI_OK;
+        };
         pinScript_ = [](std::uint64_t obj, std::uint64_t* pin) { return shvi::script_object_pin(obj, pin); };
         unpinScript_ = [](std::uint64_t pin) { return shvi::script_object_unpin(pin); };
         clock_ = [] {
@@ -249,6 +241,7 @@ public:
     void SetClock(Clock c) { clock_ = std::move(c); }
     using ScriptCall = std::function<int(std::uint32_t, std::uint32_t, const std::uint64_t*, std::uint32_t, std::uint64_t*, std::uint32_t)>;
     void SetScriptCall(std::function<bool()> can, ScriptCall call) { canScriptCall_ = std::move(can); callScript_ = std::move(call); }
+    void SetOwnerTick(std::function<int()> f) { ownerTick_ = std::move(f); }
     using PinFn = std::function<int(std::uint64_t, std::uint64_t*)>;
     using UnpinFn = std::function<int(std::uint64_t)>;
     void SetPin(PinFn pin, UnpinFn unpin) { pinScript_ = std::move(pin); unpinScript_ = std::move(unpin); }
@@ -331,6 +324,7 @@ public:
         if (settings.showStatus) UpdateStatus();
         CheckSpawnWatch();
         StepRetry();
+        StepOwnerWork();
         StepCollectionScan();
     }
 
@@ -373,8 +367,8 @@ public:
             {C::Player, "Abilities", {"player.stamina", "player.breath", "player.ability", "player.abilitycharge", "player.abilityfull",
                                       "player.abilityreset", "player.abilityoff", "player.accuracy"}},
             {C::Player, "Movement", {"player.moverate", "player.fastrun", "player.autowalk", "player.jump", "player.launch", "player.freeze",
-                                     "player.nogravity", "player.entitygravity", "player.nocollision"}},
-            {C::Player, "Appearance", {"player.invisible", "player.alpha", "player.model", "player.sweat", "player.clean", "player.extinguish"}},
+                                     "player.nogravity", "player.nocollision"}},
+            {C::Player, "Appearance", {"player.invisible", "player.alpha", "player.model", "player.mandy", "player.vicky", "player.lucia", "player.sweat", "player.clean", "player.extinguish"}},
             {C::Player, "Story", {"player.bringsecond", "player.stoptasks"}},
             {C::Weapons, "Ammo", {"weapon.infclip", "weapon.refill", "weapon.autorefill", "weapon.fillclip", "weapon.ammotype",
                                   "weapon.setammo", "weapon.removeammo"}},
@@ -402,7 +396,9 @@ public:
                                   "world.deletevehicles", "world.explodevehicles", "world.repairvehicles", "world.launchvehicles",
                                   "world.stopfires"}},
             {C::World, "Physics", {"world.explosiontype", "world.explosion", "world.gravity", "world.pause"}},
-            {C::Misc, "Screen and sound", {"misc.camshake", "misc.stopshake", "misc.clearfx", "misc.tcstrength", "misc.radionext"}},
+            {C::Misc, "Screen and sound", {"misc.camshake", "misc.stopshake", "misc.noshake", "misc.filter", "misc.tcstrength", "misc.filterhold",
+                                           "misc.clearfx", "misc.radionext"}},
+            {C::Misc, "Free camera", {"misc.freecam", "misc.freecamspeed", "misc.freecamfov"}},
             {C::Misc, "Logging", {"misc.logpos", "misc.logmodel", "misc.character", "misc.probe", "misc.counts"}},
         };
         std::vector<std::pair<const char*, Feature*>> out;
@@ -495,6 +491,10 @@ public:
             if (!tag.empty()) p.Tag(tag, TagColor(f));
             p.Hint(Hint(f)).Dim(!Usable(f));
         }
+        Page& spawn = *pages[static_cast<int>(Category::Spawn)];
+        spawn.Section("By name");
+        AddModelPages(menu, spawn, "Peds by name", "Every known ped model, grouped by name prefix", kPedModels, "spawn.ped");
+        AddModelPages(menu, spawn, "Vehicles by name", "Every vehicle model, grouped by class", kVehicleModels, "spawn.vehicle");
         set.Toggle("Allow experimental features", &settings.allowExperimental)
             .Hint("Runs features whose natives or arguments are not confirmed yet")
             .Int("Re-apply interval (ms)", &settings.reapplyMs, 100, 5000, 50)
@@ -503,6 +503,40 @@ public:
             .Hint("Position, heading and speed at the top left")
             .Button("Log feature availability", [this] { LogAvailability(); })
             .Hint("Writes every feature's state to shvi.log");
+    }
+
+    // A page per group of a model table, under one row of `parent`. Selecting a model spawns it ahead of the
+    // player through `featureId`, so that feature's gating applies. The footer shows the name and its joaat.
+    template <std::size_t N>
+    void AddModelPages(shvi::ui::Menu& menu, shvi::ui::Page& parent, const char* title, const char* hint,
+                       const ModelName (&table)[N], const char* featureId) {
+        Feature* f = Find(featureId);
+        const bool usable = f && Usable(*f);
+        std::vector<const ModelName*> rows;
+        for (const ModelName& m : table) rows.push_back(&m);
+        auto text = [](const ModelName* m) { return std::string_view(m->label ? m->label : m->name); };
+        auto last = [](const ModelName* m) { return std::strcmp(m->group, "other") == 0; };
+        std::sort(rows.begin(), rows.end(), [&](const ModelName* a, const ModelName* b) {
+            if (last(a) != last(b)) return last(b);
+            int g = std::strcmp(a->group, b->group);
+            return g ? g < 0 : text(a) < text(b);
+        });
+        char buf[128];
+        shvi::ui::Page& top = menu.AddPage(title);
+        std::snprintf(buf, sizeof(buf), "%zu", rows.size());
+        parent.Submenu(title, top).Tag(buf, kTagCount).Hint(usable || !f ? hint : Hint(*f)).Dim(!usable);
+        for (std::size_t i = 0; i < rows.size();) {
+            std::size_t end = i;
+            while (end < rows.size() && !std::strcmp(rows[end]->group, rows[i]->group)) ++end;
+            shvi::ui::Page& page = menu.AddPage(rows[i]->group);
+            std::snprintf(buf, sizeof(buf), "%zu", end - i);
+            top.Submenu(rows[i]->group, page).Tag(buf, kTagCount).Hint(std::string(rows[i]->name) + " ... " + rows[end - 1]->name).Dim(!usable);
+            for (; i < end; ++i) {
+                const ModelKey key = rows[i]->key;
+                std::snprintf(buf, sizeof(buf), "%s  joaat 0x%08X", rows[i]->name, rows[i]->hash);
+                page.Button(std::string(text(rows[i])), [this, featureId, key] { SpawnModel(featureId, key); }).Hint(buf).Dim(!usable);
+            }
+        }
     }
 
     void LogAvailability() {
@@ -642,6 +676,125 @@ private:
     Vec3 Ahead(const Ctx& c) {
         return Add(A::GET_ENTITY_COORDS(c.ped, true), Mul(A::GET_ENTITY_FORWARD_VECTOR(c.ped), Find("spawn.distance")->f));
     }
+    std::string M(ModelKey key) const { return names_.Describe(key); }  // a model in a log line: its name, when known
+    // One request by model key, through the feature that owns that kind of spawn (so its gating applies).
+    bool SpawnModel(const char* featureId, ModelKey key) {
+        Feature* f = Find(featureId);
+        if (!f) return false;
+        if (!key) { Log("trainer: no such model"); return false; }
+        if (!Usable(*f)) {
+            Log(f->blocked ? "blocked: " + f->label + " (" + f->blocked + ")"
+                : f->available ? "locked (experimental natives are off): " + f->label
+                               : "not available: " + f->label + " needs " + f->missing);
+            return false;
+        }
+        if (!Valid(ctx_.ped)) return false;
+        Notify("Spawning " + M(key));
+        if (f->id == "spawn.vehicle") SpawnVehicle(ctx_, key);
+        else if (f->id == "spawn.object") SpawnObject(ctx_, key);
+        else SpawnPed(ctx_, key);
+        return true;
+    }
+    bool SpawnHash(const char* featureId, std::uint32_t joaat) {
+        ModelKey key = names_.Key(joaat);
+        if (!key) {
+            char b[160];
+            std::snprintf(b, sizeof(b), "trainer: no model name is known for joaat 0x%08X (add the name to shvi\\trainer_names.txt)", joaat);
+            Log(b);
+        }
+        return key && SpawnModel(featureId, key);
+    }
+    void SetPlayerModel(ModelKey model) {
+        using shvi::invoke;
+        using shvi::sdk::EngineHash;
+        if (!model || !ModelQuery("IS_MODEL_VALID", model)) { Log("trainer: model not valid: " + M(model)); return; }
+        invoke<void>(EngineHash("REQUEST_MODEL"), model, false);
+        for (int i = 0; i < 200 && !ModelQuery("HAS_MODEL_LOADED", model); ++i) shvi::wait(0);
+        if (ModelQuery("HAS_MODEL_LOADED", model)) {
+            invoke<void>(EngineHash("SET_PLAYER_MODEL"), A::GET_PLAYER_INDEX(), model, false);
+            Notify("Player model: " + M(model));
+        } else Log("trainer: model did not load: " + M(model));
+        invoke<void>(EngineHash("SET_MODEL_AS_NO_LONGER_NEEDED"), model);
+    }
+    // Free camera (VI-Patch "Freecam" writes the camera frame from a code hook; this is a script camera instead).
+    // Look and move come from the game's own controls, W/S (the no-clip keys) also move. The player is frozen.
+    struct Freecam {
+        bool on = false;
+        std::int32_t cam = 0;
+        Vec3 pos{}, rot{};  // rot as GET_GAMEPLAY_CAM_ROT(2) gives it: x pitch, z yaw
+        Ref frozen{};
+    };
+    Freecam freecam_;
+    void StepFreecam(Ctx& c, Feature& f) {
+        constexpr std::uint32_t kScriptedCamera = 0x019286A9u;  // default_scripted_camera, what scripts pass to CREATE_CAMERA
+        constexpr std::uint32_t kLookLR = 0xA987235Fu, kLookUD = 0xD2047988u, kMoveLR = 0x4D8FB4C1u, kMoveUD = 0xFDA83190u;  // INPUT_*
+        if (!f.on) {
+            if (!freecam_.on) return;
+            A::RENDER_SCRIPT_CAMS(false, false, 0, true, false, 0);
+            A::FREEZE_ENTITY_POSITION(freecam_.frozen, false);
+            const auto cam = freecam_.cam;
+            freecam_ = Freecam{};
+            OnOwnerTick([cam](Ctx&) { A::DESTROY_CAM(cam, false); });  // a camera belongs to the script that made it
+            return;
+        }
+        if (!freecam_.on) {
+            // CREATE_CAMERA registers the camera with the running script: after a script that owns nothing it
+            // faulted (2026-12-06). Wait for a tick that has one; this runs again every frame until then.
+            if (ownerTick_() != SHVI_OK) return;
+            freecam_.cam = A::CREATE_CAMERA(kScriptedCamera, true);
+            if (!freecam_.cam) { Log("trainer: free camera: no camera was created"); f.on = false; return; }
+            freecam_.on = true;
+            freecam_.pos = A::GET_GAMEPLAY_CAM_COORD();
+            freecam_.rot = A::GET_GAMEPLAY_CAM_ROT(2);
+            Feature* fov = Find("misc.freecamfov");
+            fov->f = std::clamp(A::GET_GAMEPLAY_CAM_FOV(), fov->fmin, fov->fmax);
+            freecam_.frozen = c.Target();
+            A::FREEZE_ENTITY_POSITION(freecam_.frozen, true);
+            A::SET_CAM_ACTIVE(freecam_.cam, true);
+            A::RENDER_SCRIPT_CAMS(true, false, 0, true, false, 0);
+        } else {  // the frame that creates the camera only places it
+            freecam_.rot.z -= A::GET_CONTROL_NORMAL(0, kLookLR) * 90.0f * c.dt;
+            freecam_.rot.x = std::clamp(freecam_.rot.x - A::GET_CONTROL_NORMAL(0, kLookUD) * 90.0f * c.dt, -89.0f, 89.0f);
+            const float yaw = freecam_.rot.z * kDegToRad, pitch = freecam_.rot.x * kDegToRad;
+            const Vec3 forward = V(-std::sin(yaw) * std::cos(pitch), std::cos(yaw) * std::cos(pitch), std::sin(pitch));
+            const Vec3 right = V(std::cos(yaw), std::sin(yaw), 0.0f);
+            const float step = Find("misc.freecamspeed")->f * c.dt;
+            freecam_.pos = Add(freecam_.pos, Mul(forward, (noclipInput_ - A::GET_CONTROL_NORMAL(0, kMoveUD)) * step));
+            freecam_.pos = Add(freecam_.pos, Mul(right, A::GET_CONTROL_NORMAL(0, kMoveLR) * step));
+        }
+        A::SET_CAM_COORD(freecam_.cam, freecam_.pos, false);
+        A::SET_CAM_ROT(freecam_.cam, freecam_.rot, 2, false);
+        A::SET_CAM_FOV(freecam_.cam, Find("misc.freecamfov")->f);
+    }
+    // VI-Patch "Color filter", the presets that are timecycle modifiers of the game (its own four are parameter
+    // lists written into game memory: no native does that). Modifier names from ragetools/vi-data timecycles.json.
+    struct ColourFilter { const char* label; const char* modifier; };
+    static constexpr ColourFilter kColourFilters[] = {
+        {"Off", nullptr},
+        {"Vice Neon", "MISSION_Prolgue_intro19"},
+        {"Miami Pink", "TC_MOD_Volume_Test"},
+        {"Golden Hour", "MISSION_Prolgue_intro24"},
+        {"Synthwave", "MISSION_Prolgue_intro18"},
+        {"Noir", "Game_MeditationEndFail_Dark"},
+        {"Old Film", "Overlay_DroneDesat"},
+        {"Night Vision", "EquipmentNightVision_Dark"},
+    };
+    void ApplyColourFilter() {
+        const int i = std::clamp(Find("misc.filter")->i, 0, static_cast<int>(std::size(kColourFilters)) - 1);
+        if (!kColourFilters[i].modifier) { A::CLEAR_TIMECYCLE_MODIFIER(); return; }
+        A::SET_TRANSITION_TIMECYCLE_MODIFIER(static_cast<std::int32_t>(HashName32(kColourFilters[i].modifier)), 0.0f);
+        A::SET_TIMECYCLE_MODIFIER_STRENGTH(Find("misc.tcstrength")->f);
+    }
+    // A story character's name from its hash (kCharacters: player_jason, player_lucia, ...), or "other".
+    static const char* CharacterName(std::uint32_t hash) {
+        for (const HashName& c : kCharacters)
+            if (c.hash == hash) return c.name;
+        return "other";
+    }
+    static std::uint32_t WeatherAt(int index) {
+        return index >= 0 && index < static_cast<int>(std::size(kWeatherList)) ? kWeatherList[index].hash : 0;
+    }
+    std::uint32_t weatherCycleNext_ = 0;
     ModelKey SelectedModel() {
         Feature* m = Find("spawn.model");
         if (models_.empty() || m->i < 0 || m->i >= static_cast<int>(models_.size())) return 0;
@@ -661,22 +814,23 @@ private:
         b[7] = 1ull << 16;
         b[8] = 1ull << 40;
         b[10] = static_cast<std::uint64_t>(shvi_f2u(-1.0f)) << 32;
-        const char* experiment = std::getenv("SHVI_EXPERIMENTAL_VEHICLE");
-        if (!experiment || std::strcmp(experiment, "1") || !shvi::api() ||
-            !SHVI_API_HAS(shvi::api(), script_object_pin) || !SHVI_API_HAS(shvi::api(), script_object_unpin) ||
+        // Unpinned, the task is reclaimed within frames and the request dies with it: no call without the pin.
+        if (!shvi::api() || !SHVI_API_HAS(shvi::api(), script_object_pin) || !SHVI_API_HAS(shvi::api(), script_object_unpin) ||
             !shvi::api()->script_object_pin || !shvi::api()->script_object_unpin) {
-            Log("trainer: vehicle experiment requires opt-in and task pin support");
+            Log("trainer: vehicle creation needs task pin support (ABI 1.7)");
+            retry_.active = false;
             return;
         }
         std::uint64_t args[13] = {};
         std::copy(std::begin(b), std::end(b), args);
-        retry_.active = false;
         StartSpawnWatch(SHVI_ENTITY_VEHICLE, model, p);
         std::uint64_t task = 0;
-        const int rc = callScript_(0x48391B87u, 0xFFFFFF01u, args, 13, &task, 1);
-        LogScriptCall("experimental vehicle creation", model, rc, task);
+        const int rc = callScript_(kNativeModule, kCreateVehicleWrapper, args, 13, &task, 1);
+        LogScriptCall("vehicle creation", model, rc, task);
         watch_.task = rc == SHVI_OK ? task : 0;
-        if (!watch_.task) { EndWatch(); return; }
+        if (!watch_.task) { retry_.active = false; EndWatch(); return; }
+        if (FailedAtOnce(watch_.task)) { ScheduleRetry(SHVI_ENTITY_VEHICLE, model); return; }
+        retry_.active = false;
         PinWatchedTask();
         if (!watch_.pin) {
             Log("trainer: vehicle task could not be pinned; no further attempt will be made");
@@ -688,10 +842,13 @@ private:
     //   func_018247(model, pos (2 cells), heading, 3 flags, 2 cells, int, flag, 2 cells) -> task   (ped)
     //   func_01BE38(model, pos (2 cells), 2 flags, 1 cell, 2 flags, int, cancellation token) -> task (object)
     // The offsets are for build 1794606036. The flags' meaning is not known; they are left false.
-    static constexpr std::uint32_t kNativeModule = 0x48391B87u, kCreatePedWrapper = 0x18247u, kCreateObjectWrapper = 0x1BE38u;
+    // The vehicle native has no wrapper in the game's scripts: the core builds one from the ped wrapper and
+    // runs it for this sentinel offset (docs/TRAINER.md, section 5).
+    static constexpr std::uint32_t kNativeModule = 0x48391B87u, kCreatePedWrapper = 0x18247u, kCreateObjectWrapper = 0x1BE38u,
+                                   kCreateVehicleWrapper = 0xFFFFFF01u;
     void LogScriptCall(const char* what, ModelKey model, int rc, std::uint64_t task) {
-        char m[160];
-        std::snprintf(m, sizeof(m), "trainer: %s 0x%llX -> status %d, task 0x%llX", what, static_cast<unsigned long long>(model), rc, static_cast<unsigned long long>(task));
+        char m[224];
+        std::snprintf(m, sizeof(m), "trainer: %s %s -> status %d, task 0x%llX", what, M(model).c_str(), rc, static_cast<unsigned long long>(task));
         Log(m);
         if (rc == SHVI_OK && task) DumpTask(task, "at return");
     }
@@ -806,8 +963,8 @@ private:
             ModelKey mdl = ModelOf(r);
             if (mdl != watch_.model) continue;  // ambient entities come and go; only our model matters
             Vec3 at = A::GET_ENTITY_COORDS(r, true);
-            char b[220];
-            std::snprintf(b, sizeof(b), "trainer: NEW entity with the requested model 0x%llX: %llX:%llX at %.1f %.1f %.1f (%.1f m from the request point)", static_cast<unsigned long long>(mdl),
+            char b[288];
+            std::snprintf(b, sizeof(b), "trainer: NEW entity with the requested model %s: %llX:%llX at %.1f %.1f %.1f (%.1f m from the request point)", M(mdl).c_str(),
                           (unsigned long long)r.lo, (unsigned long long)r.hi, at.x, at.y, at.z, std::sqrt(Dist2(at, watch_.pos)));
             Log(b);
             lastSpawned_ = r;
@@ -824,10 +981,10 @@ private:
                 DumpTask(watch_.task, "changed");
                 Ref made{q[9], q[10]};  // +0x28
                 if (Valid(made)) {
-                    char d[200];
+                    char d[264];
                     Vec3 at = A::GET_ENTITY_COORDS(made, false);
-                    std::snprintf(d, sizeof(d), "trainer: task result %llX:%llX, model 0x%llX, at %.1f %.1f %.1f", (unsigned long long)made.lo,
-                                  (unsigned long long)made.hi, static_cast<unsigned long long>(ModelOf(made)), at.x, at.y, at.z);
+                    std::snprintf(d, sizeof(d), "trainer: task result %llX:%llX, model %s, at %.1f %.1f %.1f", (unsigned long long)made.lo,
+                                  (unsigned long long)made.hi, M(ModelOf(made)).c_str(), at.x, at.y, at.z);
                     Log(d);
                     lastSpawned_ = made;
                 }
@@ -836,13 +993,13 @@ private:
         if (!watch_.active || ctx_.nowMs < watch_.next) return;
         watch_.next = ctx_.nowMs + 1000;
         int now = CountModelNear(watch_.kind, watch_.model, watch_.pos, 30.0f);
-        char m[200];
+        char m[264];
         Ref made{};
         if (watch_.task && ReadTaskResult(watch_.task, &made) && Valid(made)) {
             ModelKey mdl = ModelOf(made);
             Vec3 at = A::GET_ENTITY_COORDS(made, false);
-            std::snprintf(m, sizeof(m), "trainer: spawn confirmed by the task: reference %llX:%llX, model 0x%llX, at %.1f %.1f %.1f",
-                          static_cast<unsigned long long>(made.lo), static_cast<unsigned long long>(made.hi), static_cast<unsigned long long>(mdl), at.x, at.y, at.z);
+            std::snprintf(m, sizeof(m), "trainer: spawn confirmed by the task: reference %llX:%llX, model %s, at %.1f %.1f %.1f",
+                          static_cast<unsigned long long>(made.lo), static_cast<unsigned long long>(made.hi), M(mdl).c_str(), at.x, at.y, at.z);
             Log(m);
             lastSpawned_ = made;
             EndWatch();
@@ -857,12 +1014,12 @@ private:
         }
         ++watch_.dumps;
         if (now > watch_.before) {
-            std::snprintf(m, sizeof(m), "trainer: spawn confirmed: %d entit%s of model 0x%llX near the spawn point (was %d)", now, now == 1 ? "y" : "ies",
-                          static_cast<unsigned long long>(watch_.model), watch_.before);
+            std::snprintf(m, sizeof(m), "trainer: spawn confirmed: %d entit%s of model %s near the spawn point (was %d)", now, now == 1 ? "y" : "ies",
+                          M(watch_.model).c_str(), watch_.before);
             Log(m);
             EndWatch();
         } else if (ctx_.nowMs >= watch_.until) {
-            std::snprintf(m, sizeof(m), "trainer: spawn not seen after 90 s: %d of model 0x%llX near the spawn point (was %d)", now, static_cast<unsigned long long>(watch_.model), watch_.before);
+            std::snprintf(m, sizeof(m), "trainer: spawn not seen after 90 s: %d of model %s near the spawn point (was %d)", now, M(watch_.model).c_str(), watch_.before);
             Log(m);
             EndWatch();
         }
@@ -880,9 +1037,21 @@ private:
         a[10] = 1;  // directly (lib_C3607FD5 func_06F906); the two cells and the int between them stay 0
         std::uint64_t task = 0;
         int rc = callScript_(kNativeModule, kCreatePedWrapper, a, 13, &task, 1);
+        if (rc == SHVI_E_NOT_READY) {  // no script instance on this tick's thread may own a ped: the core sends a tick that has one
+            watch_.task = 0;
+            if (!retry_.active || retry_.model != model || retry_.kind != SHVI_ENTITY_PED) retry_ = Retry{true, SHVI_ENTITY_PED, model, 0, 0};
+            retry_.next = 0;
+            if (++retry_.waits == 1) Log("trainer: ped creation waits for a script thread that may own a ped");
+            if (retry_.waits > 600) {
+                Log("trainer: no script thread that may own a ped in 600 ticks; giving up");
+                retry_.active = false;
+                EndWatch();
+            }
+            return;
+        }
         LogScriptCall("ped creation", model, rc, task);
         watch_.task = rc == SHVI_OK ? task : 0;
-        if (FailedAtOnce(watch_.task)) { ScheduleRetry(true, model); return; }
+        if (FailedAtOnce(watch_.task)) { ScheduleRetry(SHVI_ENTITY_PED, model); return; }
         retry_.active = false;
         PinWatchedTask();
     }
@@ -897,14 +1066,58 @@ private:
         return ((q[2] >> 16) & 0xFF) == 5 && !Valid(made);
     }
     struct Retry {
-        bool active = false, ped = true;
+        bool active = false;
+        std::uint32_t kind = 0;  // SHVI_ENTITY_PED, _VEHICLE or _OBJECT
         ModelKey model = 0;
         int attempts = 0;
         std::uint32_t next = 0;
+        int waits = 0;  // ticks the core answered "not ready" on
     };
     Retry retry_;
-    void ScheduleRetry(bool ped, ModelKey model) {
-        if (!retry_.active || retry_.model != model || retry_.ped != ped) retry_ = Retry{true, ped, model, 0, 0};
+    // Natives that act for "the script that is running" (delete an entity, PAUSE_CLOCK) only work on a tick
+    // that follows a game script which may own entities (ABI 1.9 script_owner_tick). Work that needs them runs
+    // at once on such a tick; otherwise it waits here for the tick the core then sends.
+    std::function<int()> ownerTick_;
+    std::vector<std::function<void(Ctx&)>> ownerWork_;
+    int ownerWaits_ = 0;
+    void OnOwnerTick(std::function<void(Ctx&)> work) {
+        if (ownerTick_() == SHVI_OK) { work(ctx_); return; }
+        if (ownerWork_.empty()) ownerWaits_ = 0;
+        ownerWork_.push_back(std::move(work));
+    }
+    void StepOwnerWork() {
+        if (ownerWork_.empty()) return;
+        if (ownerTick_() != SHVI_OK) {
+            if (++ownerWaits_ > 600) {
+                Log("trainer: no game script that may own entities ran in 600 ticks; the waiting action was dropped");
+                ownerWork_.clear();
+            }
+            return;
+        }
+        auto work = std::move(ownerWork_);
+        ownerWork_.clear();
+        for (auto& w : work) w(ctx_);
+    }
+    // Deletes the entities of a kind around the player. The engine deletes only what the calling script owns:
+    // SET_ENTITY_AS_MISSION_ENTITY (grab) hands the entity to it first. Both need the running script.
+    void DeleteNearby(std::uint32_t kind, const char* what) {
+        const float radius = Find("world.radius")->f;
+        OnOwnerTick([this, kind, radius, what](Ctx& c) {
+            if (!Valid(c.ped)) return;
+            int n = 0;
+            for (Ref e : Nearby(c, kind, radius, true)) {
+                A::SET_ENTITY_AS_MISSION_ENTITY(e, true, true);
+                if (kind == SHVI_ENTITY_PED) A::DELETE_PED(shvi_p2u(&e));  // takes the address of the reference and clears it
+                else A::DELETE_VEHICLE(shvi_p2u(&e));
+                ++n;
+            }
+            char b[96];
+            std::snprintf(b, sizeof(b), "trainer: asked to delete %d %s within %.0f m", n, what, radius);
+            Log(b);
+        });
+    }
+    void ScheduleRetry(std::uint32_t kind, ModelKey model) {
+        if (!retry_.active || retry_.model != model || retry_.kind != kind) retry_ = Retry{true, kind, model, 0, 0};
         if (++retry_.attempts > 30) {
             Log("trainer: creation still refused after 30 tries (model, position or no owning script on any thread)");
             retry_.active = false;
@@ -921,7 +1134,8 @@ private:
     }
     void StepRetry() {
         if (!retry_.active || ctx_.nowMs < retry_.next || !Valid(ctx_.ped)) return;
-        if (retry_.ped) SpawnPed(ctx_, retry_.model);
+        if (retry_.kind == SHVI_ENTITY_PED) SpawnPed(ctx_, retry_.model);
+        else if (retry_.kind == SHVI_ENTITY_VEHICLE) SpawnVehicle(ctx_, retry_.model);
         else SpawnObject(ctx_, retry_.model);
     }
     // The async native registers its task under a weak handle, so the runtime reclaims it within frames and the
@@ -958,7 +1172,7 @@ private:
         int rc = callScript_(kNativeModule, kCreateObjectWrapper, a, 10, &task, 1);
         LogScriptCall("object creation", model, rc, task);
         watch_.task = rc == SHVI_OK ? task : 0;
-        if (FailedAtOnce(watch_.task)) { ScheduleRetry(false, model); return; }
+        if (FailedAtOnce(watch_.task)) { ScheduleRetry(SHVI_ENTITY_OBJECT, model); return; }
         retry_.active = false;
         PinWatchedTask();
     }
@@ -1121,6 +1335,8 @@ private:
                    int mx = A::GET_ENTITY_MAX_HEALTH(c.ped, false);
                    if (A::GET_ENTITY_HEALTH(c.ped) < mx) A::SET_ENTITY_HEALTH(c.ped, mx, none, false, false);
                });
+        // The vitals exist only where the game gives the ped that component: in free roam as Lucia all six read
+        // -1 (2026-12-06) and these do nothing, by design (a maximum of -1 is skipped).
         Action(C::Player, "player.vitals", "Restore all vitals (health, armour, ...)", {"VI_SET_PED_VITAL", "VI_GET_PED_VITAL_MAX"},
                [](Ctx& c, Feature&) { RestoreVitals(c.ped); });
         Toggle(C::Player, "player.keepvitals", "Keep all vitals full", {"VI_SET_PED_VITAL", "VI_GET_PED_VITAL_MAX", "VI_GET_PED_VITAL"}, Hold::Interval,
@@ -1186,12 +1402,13 @@ private:
                [](Ctx& c, Feature& f) {
                    if (f.on) A::_RESTORE_PED_STAMINA(c.ped, A::_GET_PED_MAX_STAMINA(c.ped));
                });
-        Float(C::Player, "player.moverate", "Move rate", {"SET_PED_MOVE_RATE_OVERRIDE"}, 1.0f, 0.2f, 5.0f, 0.1f,
-              [](Ctx& c, Feature& f) { A::SET_PED_MOVE_RATE_OVERRIDE(c.ped, f.f); });
+        // The engine takes 0 to 1.15 and drops the whole call for anything else (0x144BE35C0), so the range ends there.
+        Float(C::Player, "player.moverate", "Move rate (up to 1.15)", {"SET_PED_MOVE_RATE_OVERRIDE"}, 1.0f, 0.2f, 1.15f, 0.05f,
+              [](Ctx& c, Feature& f) { A::SET_PED_MOVE_RATE_OVERRIDE(c.ped, std::clamp(f.f, 0.0f, 1.15f)); });
         Toggle(C::Player, "player.fastrun", "Hold move rate", {"SET_PED_MOVE_RATE_OVERRIDE"}, Hold::Frame,
                [this](Ctx& c, Feature& f) {
                    Feature* r = Find("player.moverate");
-                   if (f.on && r) A::SET_PED_MOVE_RATE_OVERRIDE(c.ped, r->f);
+                   if (f.on && r) A::SET_PED_MOVE_RATE_OVERRIDE(c.ped, std::clamp(r->f, 0.0f, 1.15f));
                });
         Toggle(C::Player, "player.freeze", "Freeze position", {"FREEZE_ENTITY_POSITION"}, Hold::None,
                [](Ctx& c, Feature& f) { A::FREEZE_ENTITY_POSITION(c.ped, f.on); });
@@ -1215,8 +1432,6 @@ private:
 
         Action(C::Player, "player.launch", "Launch upwards", {"SET_ENTITY_VELOCITY"},
                [](Ctx& c, Feature&) { A::SET_ENTITY_VELOCITY(c.ped, V(0, 0, 18.0f)); });
-        Toggle(C::Player, "player.entitygravity", "No gravity (entity)", {"SET_ENTITY_HAS_GRAVITY"}, Hold::Interval,
-               [](Ctx& c, Feature& f) { A::SET_ENTITY_HAS_GRAVITY(c.ped, !f.on); });
         Int(C::Player, "player.accuracy", "Accuracy", {"SET_PED_ACCURACY"}, 100, 0, 100, 10,
             [](Ctx& c, Feature& f) { A::SET_PED_ACCURACY(c.ped, f.i); });
         Float(C::Player, "player.sweat", "Sweat", {"SET_PED_SWEAT"}, 0.0f, 0.0f, 100.0f, 10.0f,
@@ -1228,16 +1443,18 @@ private:
 
         Action(C::Player, "player.model", "Change player model: model selected in SPAWN",
                {"SET_PLAYER_MODEL", "GET_PLAYER_INDEX", "REQUEST_MODEL", "HAS_MODEL_LOADED", "IS_MODEL_VALID", "SET_MODEL_AS_NO_LONGER_NEEDED"},
-               [this](Ctx&, Feature&) {
-                   ModelKey model = SelectedModel();
-                   using shvi::invoke;
-                   using shvi::sdk::EngineHash;
-                   if (!model || !ModelQuery("IS_MODEL_VALID", model)) { Log("trainer: model not valid (models are 64-bit keys)"); return; }
-                   invoke<void>(EngineHash("REQUEST_MODEL"), model, false);
-                   for (int i = 0; i < 200 && !ModelQuery("HAS_MODEL_LOADED", model); ++i) shvi::wait(0);
-                   if (ModelQuery("HAS_MODEL_LOADED", model)) invoke<void>(EngineHash("SET_PLAYER_MODEL"), A::GET_PLAYER_INDEX(), model, false);
-                   invoke<void>(EngineHash("SET_MODEL_AS_NO_LONGER_NEEDED"), model);
-               }).guess = true;  // GTA V's sequence; VI's extra flag arguments are left false
+               [this](Ctx&, Feature&) { SetPlayerModel(SelectedModel()); }).guess = true;  // GTA V's sequence; VI's extra flag arguments are left false
+        // VI-Patch "Mandy / Vicky replaces Lucia" swaps the model key where the game creates Lucia's ped and then
+        // re-dresses her from code. Here the same keys go through the player-model native: the model only, no
+        // outfit handling, and nothing survives a load.
+        for (const auto& [id, label, name] : {std::tuple{"player.mandy", "Play as Mandy (cs_mandy)", "cs_mandy"},
+                                              std::tuple{"player.vicky", "Play as Vicky (cs_vicki)", "cs_vicki"},
+                                              std::tuple{"player.lucia", "Play as Lucia (player_story000_00)", "player_story000_00"}}) {
+            const ModelKey key = ModelKeyOf(name);
+            Action(C::Player, id, label,
+                   {"SET_PLAYER_MODEL", "GET_PLAYER_INDEX", "REQUEST_MODEL", "HAS_MODEL_LOADED", "IS_MODEL_VALID", "SET_MODEL_AS_NO_LONGER_NEEDED"},
+                   [this, key](Ctx&, Feature&) { SetPlayerModel(key); }).guess = true;
+        }
 
         Toggle(C::Player, "player.breath", "Unlimited breath underwater", {"SET_PED_MAX_TIME_UNDERWATER", "SET_PED_MAX_TIME_IN_WATER"}, Hold::Interval,
                [](Ctx& c, Feature& f) {
@@ -1264,10 +1481,11 @@ private:
                [](Ctx& c, Feature&) { A::VI_RESET_PLAYER_SPECIAL_ABILITY(c.ped, 0); });
         Toggle(C::Player, "player.abilityoff", "Disable special ability", {"_SPECIAL_ABILITY_SET_DISABLED"}, Hold::Interval,
                [](Ctx& c, Feature& f) { A::_SPECIAL_ABILITY_SET_DISABLED(c.ped, 0, f.on); });
-        Toggle(C::Player, "player.autowalk", "Auto-walk forward", {"SIMULATE_PLAYER_INPUT_GAIT", "GET_PLAYER_INDEX"}, Hold::Interval,
-               [](Ctx&, Feature& f) {
-                   // as most scripts call it: speed 1.0, a duration in ms, heading 0, both flags false
-                   if (f.on) A::SIMULATE_PLAYER_INPUT_GAIT(A::GET_PLAYER_INDEX(), 1.0f, 1000, 0.0f, false, false);
+        Toggle(C::Player, "player.autowalk", "Auto-walk forward", {"SIMULATE_PLAYER_INPUT_GAIT", "GET_PLAYER_INDEX", "GET_ENTITY_HEADING"}, Hold::Interval,
+               [](Ctx& c, Feature& f) {
+                   // (player, speed 1.0, a duration in ms, heading, two flags). The heading is absolute: with the 0
+                   // most scripts pass, the ped turned to face heading 0 and walked into a wall (2026-12-06).
+                   if (f.on) A::SIMULATE_PLAYER_INPUT_GAIT(A::GET_PLAYER_INDEX(), 1.0f, 1000, A::GET_ENTITY_HEADING(c.ped), false, false);
                });
 
         // ============================================================ WEAPONS
@@ -1283,7 +1501,7 @@ private:
                {"GET_BEST_PED_WEAPON", "GET_MAX_AMMO_IN_CLIP", "SET_AMMO_IN_CLIP"}, [](Ctx& c, Feature&) {
                    std::uint32_t w = A::GET_BEST_PED_WEAPON(c.ped, false, true);
                    if (w) A::SET_AMMO_IN_CLIP(c.ped, w, A::GET_MAX_AMMO_IN_CLIP(c.ped, w));
-               });
+               }).blocked = "SET_AMMO_IN_CLIP takes an inventory item id in this game, not a weapon hash: it faulted (2026-12-06). Use Refill current weapon";
         Choice(C::Weapons, "weapon.collection", "Give weapon collection", {"_GIVE_WEAPON_COLLECTION_TO_PED"}, kWeaponCollections,
                [](Ctx& c, Feature& f) {
                    // scripts call it as (ped, collection, 0x066532DD "LoadOut")
@@ -1326,7 +1544,8 @@ private:
                [](Ctx& c, Feature&) { A::MAKE_PED_DROP_WEAPON(c.ped, true, 0, false, false); });
         Action(C::Weapons, "weapon.removeammo", "Remove all ammo", {"_REMOVE_ALL_PED_AMMO"},
                [](Ctx& c, Feature&) { A::_REMOVE_ALL_PED_AMMO(c.ped); })
-            .checked = "2026-11-26: pistol 100 and a second type 12 -> none left by read-back";
+            .guess = true;  // depends on the inventory: 2026-11-26 it emptied pistol 100 and a second type 12; 2026-12-06, as Lucia in free
+                            // roam, every type kept its count (the handler acts only on an inventory that holds item 0xE4DF4F15)
         Toggle(C::Weapons, "weapon.hide", "Hide carried weapons", {"_HIDE_PED_WEAPONS"}, Hold::None,
                [](Ctx& c, Feature& f) {
                    if (f.on) A::_HIDE_PED_WEAPONS(c.ped, 2, true);
@@ -1411,12 +1630,15 @@ private:
         Action(C::Vehicle, "veh.explode", "Explode", {"EXPLODE_VEHICLE"}, [none](Ctx& c, Feature&) {
             if (c.inVehicle) A::EXPLODE_VEHICLE(c.veh, true, false, none);
         });
-        Action(C::Vehicle, "veh.delete", "Delete", {"DELETE_VEHICLE", "SET_ENTITY_AS_MISSION_ENTITY"}, [](Ctx& c, Feature&) {
+        Action(C::Vehicle, "veh.delete", "Delete", {"DELETE_VEHICLE", "SET_ENTITY_AS_MISSION_ENTITY"}, [this](Ctx& c, Feature&) {
             if (!c.inVehicle) return;
-            Ref v = c.veh;
-            A::SET_ENTITY_AS_MISSION_ENTITY(v, true, true);
-            A::DELETE_VEHICLE(shvi_p2u(&v));  // takes the address of the script's reference and clears it
-        }).guess = true;  // the by-reference argument is assumed to be a pointer to the 16-byte reference
+            OnOwnerTick([](Ctx& o) {
+                if (!o.inVehicle) return;
+                Ref v = o.veh;
+                A::SET_ENTITY_AS_MISSION_ENTITY(v, true, true);  // the engine deletes only what the calling script owns
+                A::DELETE_VEHICLE(shvi_p2u(&v));                 // takes the address of the reference and clears it
+            });
+        });
 
         Toggle(C::Vehicle, "veh.handbrake", "Handbrake", {"SET_VEHICLE_HANDBRAKE"}, Hold::Interval, [](Ctx& c, Feature& f) {
             if (c.inVehicle) A::SET_VEHICLE_HANDBRAKE(c.veh, f.on);
@@ -1493,11 +1715,9 @@ private:
         Feature& model = ChoiceList(C::Spawn, "spawn.model", "Model (shvi\\trainer_models.txt)", {}, {"(list is empty)"}, [](Ctx&, Feature&) {});
         (void)model;
         Float(C::Spawn, "spawn.distance", "Distance ahead (m)", {}, 6.0f, 1.0f, 50.0f, 1.0f, [](Ctx&, Feature&) {});
-        const char* vehicleExperiment = std::getenv("SHVI_EXPERIMENTAL_VEHICLE");
-        const bool experimentalVehicle = vehicleExperiment && !std::strcmp(vehicleExperiment, "1");
         { Feature& vf = Action(C::Spawn, "spawn.vehicle", "Spawn vehicle: listed model", {"VI_CREATE_VEHICLE_ASYNC", "GET_ENTITY_COORDS", "GET_ENTITY_FORWARD_VECTOR", "GET_ENTITY_HEADING"},
                [this](Ctx& c, Feature&) { SpawnVehicle(c, SelectedModel()); });
-          vf.blocked = experimentalVehicle ? nullptr : kAsyncBlocked; vf.scriptCall = true; vf.guess = true; }
+          vf.scriptCall = true; vf.checked = kVehicleChecked; }
         { Feature& vf = Action(C::Spawn, "spawn.vehiclecopy", "Spawn vehicle: same model as mine or nearest",
                {"VI_CREATE_VEHICLE_ASYNC", "GET_ENTITY_MODEL", "GET_ENTITY_COORDS", "GET_ENTITY_FORWARD_VECTOR", "GET_ENTITY_HEADING"},
                [this](Ctx& c, Feature&) {
@@ -1509,7 +1729,7 @@ private:
                    if (Valid(src)) SpawnVehicle(c, ModelOf(src));
                    else Log("trainer: no vehicle to copy");
                });
-          vf.blocked = experimentalVehicle ? nullptr : kAsyncBlocked; vf.scriptCall = true; vf.guess = true; }
+          vf.scriptCall = true; vf.checked = kVehicleChecked; }
         Action(C::Spawn, "spawn.collectvehicles", "Add nearby vehicle models to the list", {"GET_ENTITY_MODEL", "GET_ENTITY_COORDS"},
                [this](Ctx& c, Feature&) { CollectVehicleModels(c); });
         { Feature& sf = Action(C::Spawn, "spawn.ped", "Spawn ped: listed model", {"GET_ENTITY_COORDS", "GET_ENTITY_FORWARD_VECTOR", "GET_ENTITY_HEADING"},
@@ -1599,18 +1819,10 @@ private:
                    if (!v.empty()) SpawnObject(c, ModelOf(v.front()));
                    else Log("trainer: no object to copy");
                }); sf.scriptCall = true; sf.checked = kSpawnChecked; }
-        Action(C::Spawn, "spawn.deletepeds", "Delete nearby peds", {"DELETE_PED", "SET_ENTITY_AS_MISSION_ENTITY", "GET_ENTITY_COORDS"}, [this](Ctx& c, Feature&) {
-            for (Ref p : Nearby(c, SHVI_ENTITY_PED, Find("world.radius")->f, true)) {
-                A::SET_ENTITY_AS_MISSION_ENTITY(p, true, true);
-                A::DELETE_PED(shvi_p2u(&p));
-            }
-        }).guess = true;
-        Action(C::Spawn, "spawn.deletevehicles", "Delete nearby vehicles", {"DELETE_VEHICLE", "SET_ENTITY_AS_MISSION_ENTITY", "GET_ENTITY_COORDS"}, [this](Ctx& c, Feature&) {
-            for (Ref v : Nearby(c, SHVI_ENTITY_VEHICLE, Find("world.radius")->f, true)) {
-                A::SET_ENTITY_AS_MISSION_ENTITY(v, true, true);
-                A::DELETE_VEHICLE(shvi_p2u(&v));
-            }
-        }).guess = true;
+        Action(C::Spawn, "spawn.deletepeds", "Delete nearby peds", {"DELETE_PED", "SET_ENTITY_AS_MISSION_ENTITY", "GET_ENTITY_COORDS"},
+               [this](Ctx&, Feature&) { DeleteNearby(SHVI_ENTITY_PED, "peds"); });
+        Action(C::Spawn, "spawn.deletevehicles", "Delete nearby vehicles", {"DELETE_VEHICLE", "SET_ENTITY_AS_MISSION_ENTITY", "GET_ENTITY_COORDS"},
+               [this](Ctx&, Feature&) { DeleteNearby(SHVI_ENTITY_VEHICLE, "vehicles"); });
 
         // ============================================================ TELEPORT
         Action(C::Teleport, "tp.waypoint", "To map waypoint", {"IS_WAYPOINT_ACTIVE", "_GET_WAYPOINT_COORDS", "SET_ENTITY_COORDS", "GET_ENTITY_COORDS"},
@@ -1659,8 +1871,8 @@ private:
         Action(C::Teleport, "tp.streamed", "Go to X Y Z (engine teleport, loads the area)", {"START_PLAYER_TELEPORT", "GET_PLAYER_INDEX", "GET_ENTITY_HEADING"},
                [this](Ctx& c, Feature&) {
                    A::START_PLAYER_TELEPORT(A::GET_PLAYER_INDEX(), V(Find("tp.x")->f, Find("tp.y")->f, Find("tp.z")->f),
-                                            A::GET_ENTITY_HEADING(c.ped), false, false, false, false, false, false);
-               }).guess = true;  // six flags, their meaning is not known; all false
+                                            A::GET_ENTITY_HEADING(c.ped), true, true, true, false, false, true);
+               }).checked = "2026-12-06: (1,1,1,0,0,1), the form most game scripts pass, put the player at the point and on the ground; with all six false the player fell under the map";
         Action(C::Teleport, "tp.streamedstop", "Cancel engine teleport", {"STOP_PLAYER_TELEPORT"}, [](Ctx&, Feature&) { A::STOP_PLAYER_TELEPORT(); });
         Float(C::Teleport, "tp.heading", "Heading (degrees)", {"SET_ENTITY_HEADING"}, 0.0f, 0.0f, 359.0f, 15.0f,
               [](Ctx& c, Feature& f) { A::SET_ENTITY_HEADING(c.Target(), f.f * kDegToRad); });  // radians on both sides: the getter is atan2 folded into [0, 2pi) (0x142084FA0), the setter wraps with pi and 2pi (0x143C27550)
@@ -1691,8 +1903,14 @@ private:
                        static const int hm[][2] = {{6, 0}, {9, 0}, {12, 0}, {16, 0}, {19, 30}, {0, 0}};
                        A::SET_CLOCK_TIME(hm[f.i][0], hm[f.i][1], 0, false);
                    });
-        Toggle(C::Time, "time.pause", "Freeze clock", {"PAUSE_CLOCK"}, Hold::Interval,
-               [](Ctx&, Feature& f) { A::PAUSE_CLOCK(f.on, false); });
+        // Once per switch, not held. The native sets the global pause flag and then a flag on the calling script's
+        // instance (0x1429974E0). After a script with no such instance the second write faults (2026-12-06: the
+        // fault left the native lock held and the game stopped; the core now releases it), so it waits for a
+        // tick that has one.
+        Toggle(C::Time, "time.pause", "Freeze clock", {"PAUSE_CLOCK"}, Hold::None, [this](Ctx&, Feature& f) {
+            const bool on = f.on;
+            OnOwnerTick([on](Ctx&) { A::PAUSE_CLOCK(on, false); });
+        });
         Float(C::Time, "time.scale", "Game speed", {"SET_TIME_SCALE"}, 1.0f, 0.05f, 1.0f, 0.05f,
               [](Ctx&, Feature& f) { A::SET_TIME_SCALE(f.f); });
         Toggle(C::Time, "time.holdscale", "Hold game speed", {"SET_TIME_SCALE"}, Hold::Frame, [this](Ctx&, Feature& f) {
@@ -1711,24 +1929,35 @@ private:
         });
 
         // ============================================================ WEATHER
-        Choice(C::Weather, "weather.type", "Weather", {"SET_WEATHER_TYPE"}, kWeatherTypes, [](Ctx&, Feature& f) {
+        std::vector<std::string> weatherNames;  // the script-set types first (kWeatherTypes order), then the other base types
+        for (const NamedHash& w : kWeatherList) weatherNames.emplace_back(w.name);
+        ChoiceList(C::Weather, "weather.type", "Weather", {"SET_WEATHER_TYPE"}, std::move(weatherNames), [](Ctx&, Feature& f) {
             // (hash, bool, bool, bool, transition seconds, bool, bool). (h, 1, 1, 0, 0, 0, 1) is the form scripts use most
             // (34 of 55 literal call sites); the earlier (1, 0, 1, 0, 0, 0) had no readable effect in game (run 33).
-            std::uint32_t h = HashAt(kWeatherTypes, f.i);
+            std::uint32_t h = WeatherAt(f.i);
             if (h) A::SET_WEATHER_TYPE(h, true, true, false, 0.0f, false, true);
         }).checked = "2026-11-26: each type gives its own weather read-back (SUNNY 0x57F53C65, OVERCAST 0x5EBC0DF0, FOG 0x9033FF87)";
         // The getter reports a different hash than the one set (above): it names the weather the game resolves to.
         Toggle(C::Weather, "weather.hold", "Hold selected weather", {"SET_WEATHER_TYPE"}, Hold::Interval, [this](Ctx&, Feature& f) {
-            std::uint32_t h = HashAt(kWeatherTypes, Find("weather.type")->i);
+            std::uint32_t h = WeatherAt(Find("weather.type")->i);
             if (f.on && h) A::SET_WEATHER_TYPE(h, true, true, false, 0.0f, false, true);
         }).checked = "2026-11-26: same call as Weather, re-applied";
+        // VI-Patch "Weather fix" repairs the game's own season logic in code. The nearest thing natives give is
+        // variety: a new random weather every few minutes.
+        Int(C::Weather, "weather.cyclemin", "Weather cycle: minutes between changes", {}, 10, 1, 120, 1, [](Ctx&, Feature&) {});
+        Toggle(C::Weather, "weather.cycle", "Weather cycle: random weather on a timer", {"SET_RANDOM_WEATHER_TYPE"}, Hold::Frame,
+               [this](Ctx& c, Feature& f) {
+                   if (!f.on || c.nowMs < weatherCycleNext_) return;
+                   weatherCycleNext_ = c.nowMs + static_cast<std::uint32_t>(Find("weather.cyclemin")->i) * 60000u;
+                   A::SET_RANDOM_WEATHER_TYPE(false, false);
+               });
         Action(C::Weather, "weather.random", "Random weather", {"SET_RANDOM_WEATHER_TYPE"}, [](Ctx&, Feature&) { A::SET_RANDOM_WEATHER_TYPE(false, false); });
         Action(C::Weather, "weather.clear", "Clear weather override", {"CLEAR_OVERRIDE_WEATHER", "CLEAR_WEATHER_TYPE_PERSIST"}, [](Ctx&, Feature&) {
             A::CLEAR_OVERRIDE_WEATHER();
             A::CLEAR_WEATHER_TYPE_PERSIST();
         });
         Float(C::Weather, "weather.rain", "Rain level", {"SET_RAIN"}, 0.0f, 0.0f, 1.0f, 0.1f, [](Ctx&, Feature& f) { A::SET_RAIN(f.f); }).guess = true;  // no readable effect in game: GET_RAIN_LEVEL stayed 0 for 36 s (runs 33, 52)
-        Float(C::Weather, "weather.wind", "Wind speed", {"SET_WIND_SPEED"}, 0.0f, 0.0f, 12.0f, 0.5f, [](Ctx&, Feature& f) { A::SET_WIND_SPEED(f.f); }).guess = true;  // no readable effect in game: GET_WIND_SPEED kept its own slow drift (runs 33, 52)
+        Float(C::Weather, "weather.wind", "Wind speed", {"SET_WIND_SPEED"}, 0.0f, 0.0f, 12.0f, 0.5f, [](Ctx&, Feature& f) { A::SET_WIND_SPEED(f.f); }).guess = true;  // no readable effect in game: GET_WIND_SPEED kept its own slow drift. The value is a floor on the global wind (0x140B0D480), and that getter reads another one (runs 33, 52)
         Float(C::Weather, "weather.winddir", "Wind direction", {"SET_WIND_DIRECTION"}, 0.0f, 0.0f, 6.28f, 0.2f, [](Ctx&, Feature& f) { A::SET_WIND_DIRECTION(f.f); });
 
         // ============================================================ WORLD
@@ -1770,31 +1999,12 @@ private:
         });
         // Deleting takes the address of a 16-byte reference and clears it (0x144AB70F0). The player's own
         // vehicle was not removed in run 55; these work on the entities around the player instead.
+        // Run 56: the vehicles stayed and the ped delete faulted 56 times and ended the game. Both came from calling
+        // on a tick with no owning script (the faults left the native lock held). They wait for an owner tick now.
         Action(C::World, "world.deletevehicles", "Delete nearby vehicles", {"DELETE_VEHICLE", "SET_ENTITY_AS_MISSION_ENTITY", "GET_ENTITY_COORDS"},
-               [this](Ctx& c, Feature&) {
-                   int n = 0;
-                   for (Ref v : Nearby(c, SHVI_ENTITY_VEHICLE, Find("world.radius")->f, true)) {
-                       A::SET_ENTITY_AS_MISSION_ENTITY(v, true, true);
-                       A::DELETE_VEHICLE(shvi_p2u(&v));
-                       ++n;
-                   }
-                   char b[80];
-                   std::snprintf(b, sizeof(b), "trainer: asked to delete %d vehicles", n);
-                   Log(b);
-               }).guess = true;  // no effect in game (run 56: 4 asked, 4 still there); the engine's delete may want a script that owns the entity
-        { Feature& df = Action(C::World, "world.deletepeds", "Delete nearby pedestrians", {"DELETE_PED", "SET_ENTITY_AS_MISSION_ENTITY", "GET_ENTITY_COORDS"},
-               [this](Ctx& c, Feature&) {
-                   int n = 0;
-                   for (Ref p : Nearby(c, SHVI_ENTITY_PED, Find("world.radius")->f, true)) {
-                       A::SET_ENTITY_AS_MISSION_ENTITY(p, true, true);
-                       A::DELETE_PED(shvi_p2u(&p));
-                       ++n;
-                   }
-                   char b[80];
-                   std::snprintf(b, sizeof(b), "trainer: asked to delete %d pedestrians", n);
-                   Log(b);
-               });
-          df.blocked = "faulted 56 times on 92 pedestrians and then crashed the game (run 56)"; }
+               [this](Ctx&, Feature&) { DeleteNearby(SHVI_ENTITY_VEHICLE, "vehicles"); });
+        Action(C::World, "world.deletepeds", "Delete nearby pedestrians", {"DELETE_PED", "SET_ENTITY_AS_MISSION_ENTITY", "GET_ENTITY_COORDS"},
+               [this](Ctx&, Feature&) { DeleteNearby(SHVI_ENTITY_PED, "pedestrians"); });
         Action(C::World, "world.freezepeds", "Stop nearby pedestrians", {"CLEAR_PED_TASKS_IMMEDIATELY", "GET_ENTITY_COORDS"}, [this](Ctx& c, Feature&) {
             for (const Ref& p : Nearby(c, SHVI_ENTITY_PED, Find("world.radius")->f, true)) A::CLEAR_PED_TASKS_IMMEDIATELY(p, false, false);
         });
@@ -1832,6 +2042,22 @@ private:
               [](Ctx&, Feature& f) { A::SET_GAMEPLAY_CAM_SHAKE_AMPLITUDE(f.f); });
         Action(C::Misc, "misc.stopshake", "Stop camera shake", {"STOP_GAMEPLAY_CAM_SHAKING"},
                [](Ctx&, Feature&) { A::STOP_GAMEPLAY_CAM_SHAKING(true); });
+        // VI-Patch "No Camera Shake" returns from the shake functions; this stops the gameplay camera's shake every frame.
+        Toggle(C::Misc, "misc.noshake", "No camera shake", {"STOP_GAMEPLAY_CAM_SHAKING"}, Hold::Frame,
+               [](Ctx&, Feature& f) { if (f.on) A::STOP_GAMEPLAY_CAM_SHAKING(true); });
+        { std::vector<std::string> looks;
+          for (const ColourFilter& cf : kColourFilters) looks.emplace_back(cf.label);
+          ChoiceList(C::Misc, "misc.filter", "Colour filter", {"SET_TRANSITION_TIMECYCLE_MODIFIER", "SET_TIMECYCLE_MODIFIER_STRENGTH", "CLEAR_TIMECYCLE_MODIFIER"},
+                     std::move(looks), [this](Ctx&, Feature&) { ApplyColourFilter(); }).guess = true; }  // the second argument is taken for a blend time
+        Toggle(C::Misc, "misc.filterhold", "Keep colour filter", {"SET_TRANSITION_TIMECYCLE_MODIFIER", "SET_TIMECYCLE_MODIFIER_STRENGTH", "CLEAR_TIMECYCLE_MODIFIER"},
+               Hold::Interval, [this](Ctx&, Feature& f) { if (f.on) ApplyColourFilter(); }).guess = true;  // the game's own effects replace the modifier
+        Toggle(C::Misc, "misc.freecam", "Free camera (look and move sticks, W/S)",
+               {"CREATE_CAMERA", "DESTROY_CAM", "SET_CAM_ACTIVE", "SET_CAM_COORD", "SET_CAM_ROT", "SET_CAM_FOV", "RENDER_SCRIPT_CAMS", "GET_GAMEPLAY_CAM_COORD",
+                "GET_GAMEPLAY_CAM_ROT", "GET_GAMEPLAY_CAM_FOV", "GET_CONTROL_NORMAL", "FREEZE_ENTITY_POSITION"},
+               Hold::Frame, [this](Ctx& c, Feature& f) { StepFreecam(c, f); })
+            .guess = true;  // GTA V's argument forms, rotation order 2 and degrees; the control index 0
+        Float(C::Misc, "misc.freecamspeed", "Free camera speed (m/s)", {}, 10.0f, 1.0f, 200.0f, 5.0f, [](Ctx&, Feature&) {});
+        Float(C::Misc, "misc.freecamfov", "Free camera field of view", {}, 50.0f, 10.0f, 130.0f, 5.0f, [](Ctx&, Feature&) {});
         Action(C::Misc, "misc.clearfx", "Clear screen effects", {"ANIMPOSTFX_STOP_ALL", "CLEAR_TIMECYCLE_MODIFIER"}, [](Ctx&, Feature&) {
             A::ANIMPOSTFX_STOP_ALL();
             A::CLEAR_TIMECYCLE_MODIFIER();
@@ -1845,17 +2071,14 @@ private:
             std::snprintf(b, sizeof(b), "trainer: position %.3f, %.3f, %.3f heading %.1f deg", p.x, p.y, p.z, A::GET_ENTITY_HEADING(c.Target()) * kRadToDeg);
             Log(b);
         });
-        Action(C::Misc, "misc.logmodel", "Log model of player and vehicle", {"GET_ENTITY_MODEL"}, [](Ctx& c, Feature&) {
-            char b[128];
-            std::snprintf(b, sizeof(b), "trainer: ped model 0x%llX, vehicle model 0x%llX (64-bit keys: use these in trainer_models.txt)",
-                          static_cast<unsigned long long>(ModelOf(c.ped)), static_cast<unsigned long long>(c.inVehicle ? ModelOf(c.veh) : 0));
-            Log(b);
+        Action(C::Misc, "misc.logmodel", "Log model of player and vehicle", {"GET_ENTITY_MODEL"}, [this](Ctx& c, Feature&) {
+            Log("trainer: ped model " + M(ModelOf(c.ped)) + ", vehicle model " + (c.inVehicle ? M(ModelOf(c.veh)) : std::string("none")) +
+                " (a name or the 64-bit key works in trainer_models.txt)");
         });
         Action(C::Misc, "misc.character", "Log current character", {"VI_GET_PLAYER_CHARACTER_HASH", "GET_PLAYER_INDEX"}, [](Ctx&, Feature&) {
             std::uint32_t h = static_cast<std::uint32_t>(A::VI_GET_PLAYER_CHARACTER_HASH(A::GET_PLAYER_INDEX()));
-            const char* who = h == HashName32("jason") ? "jason" : h == HashName32("lucia") ? "lucia" : "other";
             char b[96];
-            std::snprintf(b, sizeof(b), "trainer: playing as %s (0x%08X)", who, h);
+            std::snprintf(b, sizeof(b), "trainer: playing as %s (0x%08X)", CharacterName(h), h);
             Log(b);
         });
         // Read-only: logs what the getters return, each only if its native is bound. For checking names in a run.
@@ -1919,7 +2142,7 @@ private:
                 Log(b);
                 if (has("VI_GET_PLAYER_CHARACTER_HASH")) {
                     std::uint32_t h = static_cast<std::uint32_t>(A::VI_GET_PLAYER_CHARACTER_HASH(idx));
-                    std::snprintf(b, sizeof(b), "trainer: probe character 0x%08X (%s)", h, h == HashName32("jason") ? "jason" : h == HashName32("lucia") ? "lucia" : "other");
+                    std::snprintf(b, sizeof(b), "trainer: probe character 0x%08X (%s)", h, CharacterName(h));
                     Log(b);
                 }
                 if (has("GET_PLAYER_PED")) {
@@ -2040,11 +2263,27 @@ private:
                           shvi::world_get_all(SHVI_ENTITY_VEHICLE, nullptr, 0), shvi::world_get_all(SHVI_ENTITY_OBJECT, nullptr, 0));
             Log(b);
         });
+
+        // Tried in the running game on 2026-12-06 (free roam, Lucia, each with a read-back) and found to do
+        // nothing, or harm. They stay in the menu as blocked, with the reason, until someone finds the right call.
+        static constexpr struct { const char* id; const char* why; } kTestedNoEffect[] = {
+            {"world.pause", "it stops the game scripts the trainer runs on, so nothing can switch it off again (the game stayed paused)"},
+            {"player.jump", "no effect: the engine ignores a scripted jump task on the ped the player controls"},
+            {"player.launch", "no real effect on foot: velocity and forces on the player's ped are overridden (a 0.8 m hop at most). Use Teleport > up"},
+            {"player.maxhealth", "the player's maximum stays at 200 whatever is asked (150 and 300 tried). It did raise an intro ped from 130 to 200 on 2026-11-25, so 200 looks like the engine's cap"},
+            {"player.abilitycharge", "no effect: the ability amount stayed at 10 after the charge call"},
+            {"player.abilityfull", "no effect: the ability amount stayed at 10 after the charge call"},
+            {"player.abilityoff", "no effect: IS_SPECIAL_ABILITY_ENABLED stayed 1"},
+        };
+        for (const auto& t : kTestedNoEffect)
+            if (Feature* f = Find(t.id); f && !f->blocked) f->blocked = t.why;
+        // Same pass: these ran without fault but the read-back showed no change. Experimental until one does.
+        for (const char* id : {"weapon.setammo", "weapon.refill", "veh.alarm", "veh.maxspeed", "world.launchvehicles", "world.gravity"})
+            if (Feature* f = Find(id); f && !f->checked) f->guess = true;
     }
 
-    // Adds the 64-bit model key of every vehicle within 150 m that is not listed yet, to the menu list
-    // and to shvi	rainer_models.txt when SetModelFile was called. Names cannot be used: they only give
-    // the low half of the key.
+    // Adds the model of every vehicle within 150 m that is not listed yet, to the menu list and to
+    // shvi\trainer_models.txt when SetModelFile was called: "name  0xKEY" when the key has a known name.
     void CollectVehicleModels(const Ctx& c) {
         Feature* m = Find("spawn.model");
         if (models_.empty()) m->options.clear();
@@ -2052,12 +2291,14 @@ private:
         for (Ref v : Nearby(c, SHVI_ENTITY_VEHICLE, 150.0f, false)) {
             ModelKey key = ModelOf(v);
             if (!key || std::find(models_.begin(), models_.end(), key) != models_.end()) continue;
-            char e[24];
-            std::snprintf(e, sizeof(e), "0x%016llX", static_cast<unsigned long long>(key));
+            char hex[24];
+            std::snprintf(hex, sizeof(hex), "0x%016llX", static_cast<unsigned long long>(key));
+            const std::string name = names_.Name(key);
+            const std::string e = name.empty() ? std::string(hex) : name + "  " + hex;
             models_.push_back(key);
-            m->options.emplace_back(e);
+            m->options.push_back(name.empty() ? e : name);
             if (!modelFile_.empty())
-                if (std::FILE* f = std::fopen(modelFile_.c_str(), "a")) { std::fprintf(f, "%s\n", e); std::fclose(f); }
+                if (std::FILE* f = std::fopen(modelFile_.c_str(), "a")) { std::fprintf(f, "%s\n", e.c_str()); std::fclose(f); }
             ++added;
         }
         if (m->options.empty()) m->options.emplace_back("(list is empty)");
@@ -2070,18 +2311,52 @@ private:
 
 public:
     void SetModelFile(std::string path) { modelFile_ = std::move(path); }
-    // Model list for the spawner: "name" (hashed) or "0xHEX" per entry. Call before BuildMenu().
+    // Model list for the spawner, one model per entry: a name, the joaat of a known name ("0x" + up to 8 hex
+    // digits), the 64-bit key, or "name  0xKEY" (ModelNames::Resolve). Call before BuildMenu().
     void SetModelList(const std::vector<std::string>& entries) {
         models_.clear();
         Feature* m = Find("spawn.model");
         m->options.clear();
         for (const auto& e : entries) {
             if (e.empty() || e[0] == '#' || e[0] == ';') continue;
-            models_.push_back(ParseHashEntry(e));
-            m->options.push_back(e);
+            const ModelKey key = names_.Resolve(e);
+            const std::string name = e[0] == '0' ? names_.Name(key) : std::string();  // a bare hash shows its name
+            models_.push_back(key);
+            m->options.push_back(name.empty() ? e : name);
         }
         if (m->options.empty()) m->options.emplace_back("(list is empty)");
         m->i = 0;
+    }
+
+    // More model names than the built-in ped and vehicle tables: one name per entry (a name list file).
+    void AddModelNames(const std::vector<std::string>& names) {
+        for (const auto& n : names) names_.Add(n);
+    }
+    const ModelNames& Names() const { return names_; }
+
+    // Spawn by the joaat of the model's name, a few metres ahead of the player:
+    //     std::uint32_t model = 0xD7C0CDFF;  // cs_mandy
+    //     t.SpawnPedNearby(model);
+    // The joaat finds the name, the name gives the 64-bit key the game wants, and the request goes the same way
+    // as the menu's (script wrapper, pinned task, retries). False: unknown joaat, or the spawn feature is not usable.
+    bool SpawnPedNearby(std::uint32_t joaat) { return SpawnHash("spawn.ped", joaat); }
+    bool SpawnVehicleNearby(std::uint32_t joaat) { return SpawnHash("spawn.vehicle", joaat); }
+    bool SpawnObjectNearby(std::uint32_t joaat) { return SpawnHash("spawn.object", joaat); }
+    // The same by text: a name ("cs_mandy"), a joaat ("0xD7C0CDFF") or a 64-bit key. kind: spawn.ped / .vehicle / .object.
+    bool SpawnNearby(const std::string& kind, std::string_view model) { return SpawnModel(kind.c_str(), names_.Resolve(model)); }
+
+    // For test commands (the plugin's "call" lines): the nearest other entity of a kind within 100 m, the entity
+    // spawned last, and the player's position `ahead` metres along its forward vector. Script fiber only.
+    Ref NearestEntity(std::uint32_t kind) {
+        if (!Valid(ctx_.ped) || !exists_("GET_ENTITY_COORDS")) return {};
+        auto v = Nearby(ctx_, kind, 100.0f, true);
+        return v.empty() ? Ref{} : v.front();
+    }
+    Ref LastSpawned() const { return lastSpawned_; }
+    Vec3 PlayerPosition(float ahead) {
+        if (!Valid(ctx_.ped) || !exists_("GET_ENTITY_COORDS")) return {};
+        Vec3 p = A::GET_ENTITY_COORDS(ctx_.ped, true);
+        return ahead != 0.0f && exists_("GET_ENTITY_FORWARD_VECTOR") ? Add(p, Mul(A::GET_ENTITY_FORWARD_VECTOR(ctx_.ped), ahead)) : p;
     }
 
     // No-clip speed factor: -1 back, 0 stand, +1 forward. Set from the plugin's input handling.
@@ -2096,6 +2371,7 @@ private:
     };
     std::vector<Feature> features_;
     std::vector<ModelKey> models_;
+    ModelNames names_;
     Slot slots_[kSlots]{};
     Ctx ctx_;
     Exists exists_;

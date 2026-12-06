@@ -127,6 +127,7 @@ struct HostAbi {
     static int HudSubtitleClear() { return SHVI_E_UNSUPPORTED; }
     static int HudHelpShow(const char*, std::int32_t, std::uint64_t*) { return SHVI_E_UNSUPPORTED; }
     static int HudHelpClear(std::uint64_t) { return SHVI_E_UNSUPPORTED; }
+    static int ScriptOwnerTick() { return SHVI_OK; }  // no game scripts here: nothing to wait for
 };
 
 Host::Host(HostConfig cfg)
@@ -164,6 +165,7 @@ Host::Host(HostConfig cfg)
     api_.hud_subtitle_clear = &HostAbi::HudSubtitleClear;
     api_.hud_help_show = &HostAbi::HudHelpShow;
     api_.hud_help_clear = &HostAbi::HudHelpClear;
+    api_.script_owner_tick = &HostAbi::ScriptOwnerTick;
 }
 
 Host::~Host() {

@@ -330,7 +330,8 @@ TEST(invoker_has_mapped_and_abi_1_5) {
     CHECK(offsetof(shvi_api, script_function_call) == offsetof(shvi_api, native_exists) + sizeof(void*));  // 1.6 follows
     CHECK(offsetof(shvi_api, script_object_pin) == offsetof(shvi_api, script_function_call) + sizeof(void*));  // 1.7 follows
     CHECK(offsetof(shvi_api, hud_subtitle_show) == offsetof(shvi_api, script_object_unpin) + sizeof(void*));  // 1.8 follows
-    CHECK(SHVI_ABI_MINOR >= 8 && sizeof(shvi_api) == offsetof(shvi_api, hud_help_clear) + sizeof(void*));
+    CHECK(offsetof(shvi_api, script_owner_tick) == offsetof(shvi_api, hud_help_clear) + sizeof(void*));  // 1.9 follows
+    CHECK(SHVI_ABI_MINOR >= 9 && sizeof(shvi_api) == offsetof(shvi_api, script_owner_tick) + sizeof(void*));
     {
         shvi_api old{};
         old.size = offsetof(shvi_api, hud_subtitle_show);  // a 1.7 host
@@ -1952,4 +1953,75 @@ int main() {
     }
     printf("\n%zu tests, %d checks, %d failed\n", Tests().size(), g_checks, g_failed);
     return g_failed ? 1 : 0;
+}
+
+// ---- GTA VI native lock (games/gta6/vi_native_lock.h) and the invoker's fault recovery ----
+#include "games/gta6/vi_native_lock.h"
+
+namespace {
+namespace nl = shvi::gta6::native_lock;
+
+// A handler as the game builds it: prologue, lea reg,[rip+lock], mov rcx,reg, call acquire, call work,
+// epilogue, jmp release. All addresses are absolute; the code is placed at `va`.
+std::vector<std::uint8_t> LockHandler(std::uintptr_t va, std::uintptr_t lock, std::uintptr_t acquire, std::uintptr_t work,
+                                      std::uintptr_t release, bool r14 = false) {
+    std::vector<std::uint8_t> f = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x30};
+    auto rel = [&](std::uintptr_t target) {
+        std::int32_t d = static_cast<std::int32_t>(static_cast<std::intptr_t>(target) - static_cast<std::intptr_t>(va + f.size() + 4));
+        for (int i = 0; i < 4; ++i) f.push_back(static_cast<std::uint8_t>(static_cast<std::uint32_t>(d) >> (8 * i)));
+    };
+    if (r14) f.insert(f.end(), {0x4C, 0x8D, 0x35}); else f.insert(f.end(), {0x48, 0x8D, 0x3D});  // lea r14 / rdi, [rip+..]
+    rel(lock);
+    if (r14) f.insert(f.end(), {0x4C, 0x89, 0xF1}); else f.insert(f.end(), {0x48, 0x89, 0xF9});  // mov rcx, reg
+    f.push_back(0xE8); rel(acquire);
+    f.push_back(0xE8); rel(work);
+    f.insert(f.end(), {0x48, 0x89, 0xF9, 0x48, 0x83, 0xC4, 0x28, 0x5F, 0x5E});
+    f.push_back(0xE9); rel(release);
+    return f;
+}
+}  // namespace
+
+TEST(native_lock_is_read_from_handler_code) {
+    const std::uintptr_t lock = 0x14AAD44E0, acquire = 0x140004B40, release = 0x144D9DAB0;
+    std::vector<nl::Site> sites;
+    for (int i = 0; i < 6; ++i) {
+        const std::uintptr_t va = 0x143CD0000 + 0x400 * i;
+        auto f = LockHandler(va, lock, acquire, 0x143000000 + 0x1000 * i, release, i % 2 == 1);
+        auto s = nl::ParseHandler(f.data(), f.size(), va);
+        CHECK(s && s->lock == lock && s->acquire == acquire);
+        if (s) sites.push_back(*s);
+    }
+    nl::Lock l = nl::Agree(sites);
+    CHECK(l.Valid() && l.lock == lock && l.acquire == acquire && l.release == release);
+
+    CHECK(!nl::Agree({sites.begin(), sites.begin() + 3}).Valid());  // too few handlers to trust
+    auto odd = sites;
+    odd[2].lock += 8;                                              // one handler names another lock
+    CHECK(!nl::Agree(odd).Valid());
+    auto shared = sites;                                           // a second target as common as the release
+    for (auto& s : shared) s.targets.push_back(0x141234560);
+    CHECK(!nl::Agree(shared).Valid());
+
+    std::uint8_t plain[] = {0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x01, 0xC3};
+    CHECK(!nl::ParseHandler(plain, sizeof plain, 0x140001000));
+
+    // the lock's state: owner thread in the high dword of the first qword, recursion count at +16
+    std::uint8_t state[24] = {};
+    const std::uint32_t me = 0x1234, count = 2;
+    std::memcpy(state + 4, &me, 4);
+    std::memcpy(state + 16, &count, 4);
+    CHECK(nl::Depth(state, me) == 2 && nl::Depth(state, me + 1) == 0 && nl::Owner(state) == me);
+}
+
+namespace {
+std::uint32_t g_markValue = 7, g_restored = 0, g_marks = 0;
+}
+TEST(invoker_restores_after_a_fault_only) {
+    Invoker inv = MakeInvoker();
+    inv.SetFaultRecovery({[]() -> std::uint32_t { ++g_marks; return g_markValue; }, [](std::uint32_t m) { g_restored = m; }});
+    g_restored = 0; g_marks = 0;
+    CHECK(inv.Invoke<int>(1, 2, 3) == 5 && !inv.LastCallFailed());
+    CHECK(g_marks == 1 && g_restored == 0);                          // a good call marks, nothing to restore
+    CHECK(inv.Invoke<int>(5) == 0 && inv.LastCallFailed());          // native 5 faults (SEH caught)
+    CHECK(g_marks == 2 && g_restored == 7);
 }

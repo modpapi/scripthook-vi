@@ -9,6 +9,14 @@ name comes from a string in the game. The tool keeps a name only when it hashes 
 uses. The data is for the Xbox Series build 1.0.2.1 (ts 1794606036). The PS5 01.002.001 data and code
 are the same, but the PS5 exe strips most strings.
 
+`gen_trainer_models.py` is separate and needs no game files. It writes the trainer's model name table
+(`samples/trainer/trainer_models.inc`: joaat, 64-bit key, name) and two list files from a checkout of
+[ragetools/vi-data](https://github.com/ragetools/vi-data) and `ped_models.tsv`:
+
+```
+py tools/entity_names/gen_trainer_models.py --vi-data ../vi-data --rev <commit>
+```
+
 ## How names are found
 
 | step | input | what it gives |

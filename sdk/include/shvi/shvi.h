@@ -59,7 +59,7 @@ extern "C" {
 #endif
 
 #define SHVI_ABI_MAJOR 1
-#define SHVI_ABI_MINOR 8
+#define SHVI_ABI_MINOR 9
 
 #define SHVI_OK               0
 #define SHVI_E_INVALID_ARG   -1
@@ -135,7 +135,10 @@ typedef struct shvi_api {
        entities of `kind` (SHVI_ENTITY_*) and returns how many exist (may be
        more than max), or a negative SHVI_E_* status. A kind whose pool the
        profile has not located returns SHVI_E_UNSUPPORTED. Script callbacks
-       only, like native_call. Check SHVI_API_HAS(api, world_get_all). */
+       only, like native_call. Check SHVI_API_HAS(api, world_get_all).
+       An entry can be a null reference (both words 0): on GTA VI an entity
+       no script referenced yet needs an entry of a fixed engine pool, and
+       the core stops making new ones before that pool runs low. Skip nulls. */
     int       (*world_get_all)(uint32_t kind, shvi_entity_ref* out, int max);
     /* ScriptHookV's getScriptHandleBaseAddress: the engine object behind a
        reference, or NULL. Read-only use is the safe default. Script callbacks only. */
@@ -211,6 +214,20 @@ typedef struct shvi_api {
     int       (*hud_subtitle_clear)(void);
     int       (*hud_help_show)(const char* text, int32_t duration_ms, uint64_t* id);
     int       (*hud_help_clear)(uint64_t id);
+
+    /* --- ABI 1.9 ------------------------------------------------------- */
+    /* Some natives act for "the script that is running": they create or
+       delete what it owns, or read its state. On GTA VI: ped creation,
+       SET_ENTITY_AS_MISSION_ENTITY, DELETE_PED, DELETE_VEHICLE, PAUSE_CLOCK.
+       A tick borrows the game script that ran last, and not every script may
+       own entities: after one that may not, those natives fault or do nothing.
+       script_owner_tick: SHVI_OK when this tick follows a script that may own
+       entities (call those natives now), and on a game without the
+       distinction. Otherwise SHVI_E_NOT_READY, and the core runs one extra
+       tick after the next such script: ask again on the following ticks until
+       SHVI_OK (it can take a second or two). Script callbacks only.
+       Check SHVI_API_HAS(api, script_owner_tick). */
+    int       (*script_owner_tick)(void);
 } shvi_api;
 
 /* Plugin entry points (exported by the plugin with these exact C names). */

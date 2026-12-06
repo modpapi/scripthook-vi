@@ -58,8 +58,10 @@ std::uint64_t* Invoker::CallImpl(bool gated) {
         ++unresolved_;
         return ret_;
     }
+    const std::uint32_t mark = recovery_.mark ? recovery_.mark() : 0;
     if (!CallTargetSeh(&t, &ctx_, fixup_)) {
         ++faults_;
+        if (recovery_.restore) recovery_.restore(mark);
         std::memset(ret_, 0, sizeof(ret_));
         SHVI_LOG("invoker: native 0x%016llX faulted (bad arguments?)", hash_);
         return ret_;

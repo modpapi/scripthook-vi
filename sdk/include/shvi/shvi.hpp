@@ -156,5 +156,11 @@ inline int hud_help_clear(std::uint64_t id) {
     const shvi_api* a = api();
     return SHVI_API_HAS(a, hud_help_clear) ? a->hud_help_clear(id) : SHVI_E_UNSUPPORTED;
 }
+// ABI 1.9. SHVI_OK: natives that act for the running script work on this tick. SHVI_E_NOT_READY: ask again on
+// the next ticks (the core sends a tick where they do). A host without the function answers SHVI_OK: try anyway.
+inline int script_owner_tick() {
+    const shvi_api* a = api();
+    return SHVI_API_HAS(a, script_owner_tick) ? a->script_owner_tick() : SHVI_OK;
+}
 
 }  // namespace shvi

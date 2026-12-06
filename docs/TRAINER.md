@@ -15,6 +15,8 @@ tried behaved as expected. Most features are only analysed, not yet run.
 | `samples/trainer/trainer.hpp` | The logic: 181 features in 9 categories, availability, per-frame holds, menu building. Header-only; game calls only through `shvi/natives_full.hpp` |
 | `samples/trainer/trainer_main.cpp` | The plugin (`trainer.asi`): input, the frame loop, the model list file, drawing through `shvi/vi_ui.hpp` |
 | `samples/trainer/trainer_data.inc` | Generated: hash literals the shipped scripts pass to natives (weather types, weapons, ammo types, weapon collections, controls), named where a wordlist name hashes to the literal |
+| `samples/trainer/trainer_models.hpp`, `trainer_models.inc` | Model names: 1,135 ped and 327 vehicle models with the joaat and the 64-bit key of each name, and the lookup between them (§5, "Model names"). The `.inc` is generated |
+| `samples/trainer/trainer_names_objects.txt` | 26,531 object model names, a ready `shvi\trainer_names.txt` |
 | `tests/trainer_tests.cpp` | 17 tests against a fake host (ctest `trainer_logic`) |
 | `tests/trainer_summary.cpp` | Prints the feature counts below |
 
@@ -48,21 +50,24 @@ time, and SEH around every call.
 
 | Category | Features | Experimental |
 |---|---|---|
-| Player | 42 | 8 |
-| Weapons | 15 | 9 |
-| Vehicle | 34 | 10 |
-| Spawn | 11 | 9 |
-| Teleport | 18 | 4 |
+| Player | 48 | 15 |
+| Weapons | 16 | 7 |
+| Vehicle | 35 | 9 |
+| Spawn | 18 | 6 |
+| Teleport | 19 | 2 |
 | Time | 9 | 0 |
-| Weather | 7 | 3 |
-| World | 21 | 3 |
-| Misc | 10 | 0 |
-| **Total** | **181** | **46** |
+| Weather | 9 | 3 |
+| World | 23 | 4 |
+| Misc | 16 | 3 |
+| **Total** | **193** | **49** |
 
-Nine features are blocked outright (§5): every spawn and give feature. They either create nothing or fault in the engine.
+Ten features are blocked outright: they stay in the menu, are never run, and the label says why. Two are the
+give-weapon features (§5). The other eight were tried in the running game on 2026-12-06 and did nothing or did harm
+(see "Checked in the running game (2026-12-06)" below): max health, jump, launch upwards, the three special-ability
+ones, fill clip, pause game.
 
-By weakest native: 40 features rest on behaviour-checked names only, 92 on layout-corroborated names,
-2 on strictly inferred names, 32 on guide-only or loosely inferred names, and 1 on a name that
+By weakest native: 44 features rest on behaviour-checked names only, 108 on layout-corroborated names,
+2 on strictly inferred names, 38 on guide-only or loosely inferred names, and 1 on a name that
 contradicts the layout.
 
 - **Player:** invincible, heal, keep health full, restore / keep all vitals, set one vital, max health,
@@ -129,6 +134,71 @@ Nearby entities come from the host's pool walk (`world_get_all`), not from a nat
 `<seconds> <feature id> [on|off|number]`, counted from the first frame with a player ped. `misc.probe`
 logs what the getters return.
 
+### Checked in the running game (2026-12-06)
+
+One pass over every category, in free roam as Lucia (Xbox Series build 1.0.2.1 under Larp). Each feature was run
+from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot or an entity count.
+
+**Fixed in this pass**
+
+| Feature | What was wrong | Fix |
+|---|---|---|
+| Any native that faults | The handler holds the game's native lock when it faults, so every later native call hung | The core reads the lock from the handlers' code and releases it after a fault (`vi_native_lock.h`) |
+| Spawn ped, clone, ped copy | Created nothing when the tick's script could not own entities | The core puts the call off (`SHVI_E_NOT_READY`) and asks for a tick that follows such a script; the trainer tries again |
+| Delete vehicle, delete nearby / spawned peds and vehicles | `DELETE_PED` / `DELETE_VEHICLE` delete only what the calling script owns: nothing went | They run on an owner tick (ABI 1.9 `script_owner_tick`) after `SET_ENTITY_AS_MISSION_ENTITY`. 19 of 19 vehicles gone |
+| Pause clock | `PAUSE_CLOCK` faulted without an owning script | Runs on an owner tick |
+| Free camera | `CREATE_CAMERA` faulted for the same reason | Camera made and destroyed on an owner tick. The view moves, the field of view changes, and it returns on off |
+| Engine teleport (streamed) | With all six flags false the player fell under the map | Flags `(1,1,1,0,0,1)`, as most game scripts pass. Lands on the ground at the point |
+| Auto-walk | Walked towards heading 0 | Passes the ped's own heading. About 4.7 m in 5 s |
+| Log current character | Printed a hash | Prints the name (`player_lucia`) |
+| Move rate | Range went past what the engine accepts | Range 0.2 to 1.15 |
+| Entity lists (`world_get_all`) | Every call made new script references; the pool of 1,850 ran out and the game stopped (three crashes) | Looks up existing references first and keeps a quarter of the pool free; entries past that are null |
+
+**Confirmed working**
+
+- Player: wanted level set / clear / "disable wanted system" (stays 0 while on, 2 when off), heading (degrees in, radians read back).
+- Time: pause, scale, hold scale, sync, set hour. Weather: type, random, clear.
+- Vehicle: warp into nearest, boost, stop, launch, locks, open / close doors, burst / fix tyres, invisible, repair, auto-repair, invincible, no gravity, explode, delete (the driver was on foot afterwards).
+- Spawn: vehicle by name and by copy, ped by name and by copy, object copy, clone, collect vehicle models, delete spawned.
+- Teleport: forward, up, save / load, go to coordinates, no-clip.
+- World: kill nearby peds (health 150 to 0), explode and repair nearby vehicles (engine health 1.0, 0, 0.99), clear area (144 to 104 peds), density at 0 for 20 s (431 to 344 vehicles, 144 to 95 peds).
+- Misc: colour filter (screenshot), free camera, probe, counts.
+- Weapons: equip, collections, drop.
+
+**Blocked (never run; the label gives the reason)**
+
+| Feature | What the run showed |
+|---|---|
+| Pause game | `SET_GAME_PAUSED` stops the scripts the trainer runs on: nothing can switch it off again |
+| Jump | `TASK_JUMP` on the player's ped: `IS_PED_JUMPING` 0, no height change |
+| Launch upwards | Velocity and forces on the player's ped on foot are overridden: 0.8 m at most, with 18 or 40 m/s asked |
+| Max health | Stays at 200 with 150 or 300 asked |
+| Special ability charge / keep charged / disable | The amount and `IS_SPECIAL_ABILITY_ENABLED` did not change |
+| Fill clip | `SET_AMMO_IN_CLIP` takes an inventory item id, not a weapon hash: it faulted |
+
+**Ran without fault, no effect seen (experimental)**
+
+| Feature | What the run showed |
+|---|---|
+| Remove all ammo, set ammo, refill | The pistol type stayed at 100. Remove all ammo did empty it on 2026-11-26: it depends on the inventory |
+| Rain, wind | No getter shows the change |
+| Vehicle alarm, max speed | `IS_VEHICLE_ALARM_ACTIVATED` stayed 0; the estimated max speed did not change |
+| Launch nearby vehicles | The nearest parked vehicle did not move |
+| World gravity | A vehicle given 3 m/s upwards under "None" stayed within 0.6 m of the ground |
+| Restore / keep vitals, set one vital | The six vitals read -1 in free roam: nothing to set |
+| Story characters (bring, teleport to second) | 0 of 22 story characters have a handle in free roam |
+
+Ran without fault, effect not read back: vehicle lights, full beam, hazards, interior light, handbrake, seatbelt, clean, extinguish, own, break doors, flip (`IS_ENTITY_UPSIDEDOWN` 0 after it, as expected). Not run: burnout, power, steer bias, Jason's personal vehicle;
+camera shake; next radio station; flee; no cops / trains / boats; put out fires; explosion ahead (no damage at the
+default distance); waypoint teleport (no waypoint was set).
+
+Two things to know when testing:
+
+- Equipping a weapon once brought up the game's "autosave failed" dialog, which pauses the game (`GET_GAME_TIMER`
+  stops). Anything run after that reads as "no effect". Read the timer before and after a batch.
+- One crash (access violation in a game worker, 60 ms after no-clip on, after deleting ambient entities and one
+  under-the-map teleport) did not happen again in two replays. Cause not found.
+
 ## 4. Against the GTA V NativeTrainer
 
 `../ScriptHookV/SDK/samples/NativeTrainer` (and `ImguiTrainer`) is the reference feature list.
@@ -150,8 +220,8 @@ candidates. 73 have no counterpart; many of those are GTA V's text drawing and D
 | Get all weapons | ◐ | Give weapon collection (guide name, experimental). Giving single weapons is blocked (§5) |
 | No reload | ✅ | `SET_PED_INFINITE_AMMO_CLIP` |
 | Fire / explosive ammo, explosive melee, vehicle rockets | ❌ | No such natives identified; "Explosion ahead" exists |
-| Car spawner | ❌ | The creation native is found and its block decoded, but it cannot be called from a plugin yet (§5). Ped and object spawning through script wrappers is blocked too |
-| Wrap in spawned | ❌ | No spawner; "Enter nearest vehicle" exists |
+| Car spawner | ✅ | "Spawn vehicle" (listed model, or a copy of the current or nearest one), through a script wrapper the core builds (§5). Peds and objects spawn through the game's own wrappers |
+| Wrap in spawned | ◐ | Not automatic; "Enter nearest vehicle" after the spawn |
 | Paint random, mods | ❌ | Checked: no native in the `SetVehicleColour…` layout bracket takes colour values; none found elsewhere |
 | Fix, seat belt, invincible, strong wheels, speed boost | ✅ | Repair, never fall off, indestructible, boost |
 | Moon gravity | ◐ | Gravity level (experimental) |
@@ -244,7 +314,7 @@ Still blocked: **single-weapon give**. It calls its async native directly with a
 crashed in runs 8 and 9. It needs the game's own script wrapper in module `native` (as peds and objects use).
 We have not located that wrapper yet. `settings.runblocked on` in an autorun or command file re-enables it for a test run.
 
-**Vehicle spawning (opt-in, `SHVI_EXPERIMENTAL_VEHICLE=1`).** We found no script wrapper for
+**Vehicle spawning.** We found no script wrapper for
 `VI_CREATE_VEHICLE_ASYNC` (`0x4A80260`, 14 cells), so the core builds one. It copies the ped wrapper of
 program `0x48391B87` (`kPedOffset 0x18247`, 35 bytes, checked byte for byte), re-encodes two operands (the
 closed task type `0xAFA` and the vehicle native), and calls it through `script_function_call` with the
@@ -254,15 +324,48 @@ core falls back to the zero tail of the committed read-write view that ends the 
 table, at least 4 KiB from its last byte), checked again on every call. The core accepts only build
 `1794606036`, program `0x48391B87`, 13 arguments and 1 return. Anything else returns `SHVI_E_UNSUPPORTED`
 without calling a native. Confirmed in game (2026-11-27): "Spawn vehicle" and "Spawn a copy of the nearest
-vehicle" create the vehicle at the requested point.
+vehicle" create the vehicle at the requested point. The features were first behind an environment variable
+(`SHVI_EXPERIMENTAL_VEHICLE=1`) and showed as blocked without it; the switch is gone and they are ordinary
+menu items. Like peds and objects, a vehicle request that the engine refuses at once (task complete with no
+entity) is repeated on later ticks, up to 30 times.
 
-**Vehicle model list.** "Add nearby vehicle models to the list" (Spawn page) adds the key of every vehicle
-within 150 m that is not listed yet, and appends it to `shvi\trainer_models.txt`. A model list line may be
-`name`, `0x` + 16 hex digits, or a display name followed by the key (`sultan  0x…`). The trainer uses only
-the key, because names do not resolve to 64-bit keys. We recovered names for 197 of the 327 vehicle keys of
-the game's vehicle model table. We matched the `u32` at model info `+0x68` against the joaat of strings from
-game memory and from the decompressed `data.rpf` / `common.rpf` streams. The list is
-`samples/trainer/trainer_models_vehicles.txt`. Copy it to `shvi\trainer_models.txt` to use it.
+**Model names (2026-12-06).** A model has two hashes of the same lower-cased name. The joaat (32 bits) is what
+a script writer knows it by, and the model info keeps it at `+0x68`. The key (64 bits, the low half of
+MurmurHash3_x64_128) is what the creation natives take. Neither gives the other, so the trainer goes through
+the name: `trainer_models.inc` lists 1,135 ped and 327 vehicle models as `{joaat, key, name, display name,
+group}`. The names come from [ragetools/vi-data](https://github.com/ragetools/vi-data) (`peds.json`,
+`vehicles.json`, commit `83e3ab2`) and from `nativedb/db/1794606036/names/ped_models.tsv`.
+`tools/entity_names/gen_trainer_models.py` writes the table. The 327 vehicle names hash to exactly the 327 keys
+of the game's vehicle model table (we had names for 197 of them before). 863 of the ped names are in our own ped table; the other 272 come from vi-data only and are not checked against the game.
+
+With the table, a plugin spawns by joaat the way a GTA V script does:
+
+```cpp
+std::uint32_t model = 0xD7C0CDFF;  // cs_mandy
+t.SpawnPedNearby(model);           // also SpawnVehicleNearby, SpawnObjectNearby
+t.SpawnNearby("spawn.ped", "cs_mandy");  // or by text: a name, a joaat or a 64-bit key
+```
+
+The call finds the name, takes its key (`0x95460BFDB3907738`) and sends the same request as the menu (script
+wrapper, pinned task, retries; the feature's gating applies). An unknown joaat is refused and logged. The
+rest of the spawner uses the names too:
+
+- **Menu.** Spawn → "Peds by name" (one page per name prefix) and "Vehicles by name" (one page per vehicle
+  class, with the display name). Selecting a row spawns the model; the footer shows its name and joaat.
+- **Model list** (`shvi\trainer_models.txt`). A line may be a name (`cs_mandy`: the key is computed, so any
+  correct name works, listed or not), the joaat of a known name (`0xD7C0CDFF`), the key (`0x` + 16 hex
+  digits), or `name  0xKEY`. `samples/trainer/trainer_models_vehicles.txt` is a ready list of all vehicles.
+- **Name list** (`shvi\trainer_names.txt`, optional). One model name per line. These models are then known by
+  name and by joaat as well. `samples/trainer/trainer_names_objects.txt` holds the 26,531 object names of
+  vi-data's `objects.json`. They are not compiled in: the PS5 image has no room for them.
+- **Command and autorun files.** `spawn.ped cs_mandy`, `spawn.ped 0xD7C0CDFF`, `spawn.vehicle sultan`,
+  `spawn.object a_td_dcdoor_double_frame`.
+- **Log.** Spawn lines name the model: `cs_mandy (0x95460BFDB3907738)`.
+
+"Add nearby vehicle models to the list" (Spawn page) adds the model of every vehicle within 150 m that is not
+listed yet, and appends it to `shvi\trainer_models.txt` as `name  0xKEY`.
+
+Not run in game yet: this change was built and tested against the fake host only (ctest `trainer_logic`).
 
 What is known and reusable: the call path works. The ped native's cells are model, position (2), heading,
 three flags, one unused cell, a 12-byte block (2 cells), a flag, a pointer, and an int. A finished task holds
@@ -290,22 +393,51 @@ definition loaded. The others return no handle.
 A collection replaces what the ped carries, so this route cannot add weapons one by one. Single-weapon
 give stays blocked (§5).
 
+## 5a. VI-Patch, with natives (2026-12-06)
+
+[ZiZc3/VI-Patch](https://github.com/ZiZc3/VI-Patch) (commit `c6f5ac2`) is a set of patches for the PS5 build:
+machine code written over the game's code, plus code caves. A patch can be done with natives only where a
+native reaches the same state. We read every patch and moved the ones that have such a native into the
+trainer. They work on every platform the hook runs on, but they are **not run in game yet**: built and tested
+against the fake host only. All but the weather ones are experimental (assumed argument forms).
+
+| VI-Patch | Trainer | How, and what differs |
+|---|---|---|
+| Mandy / Vicky replaces Lucia | Player → "Play as Mandy / Vicky / Lucia" | The patch writes the model key `0x95460BFDB3907738` / `0x63073D1EE4A0783A` over Lucia's `0x6B13B6B43F959856`. Those are `cs_mandy`, `cs_vicki` and `player_story000_00` in our name table. The trainer passes the same key to `SET_PLAYER_MODEL`. Model only: the patch also re-dresses the ped after a load, the trainer does not |
+| Color filter | Misc → "Colour filter", "Colour filter strength", "Keep colour filter" | The patch writes the game's timecycle override slot. Its seven game presets are timecycle modifiers, named in vi-data's `timecycles.json` (Vice Neon = `MISSION_Prolgue_intro19`, Night Vision = `EquipmentNightVision_Dark`, ...). The trainer sets them with `SET_TRANSITION_TIMECYCLE_MODIFIER`. The patch's own four looks (Mexico, Bleach, Cold Blue, Matrix) are parameter lists written into game memory: not possible with a native |
+| Freecam | Misc → "Free camera", speed, field of view | The patch overwrites the camera frame in a code hook and hides the pad from the game. The trainer makes a script camera (`CREATE_CAMERA` with `default_scripted_camera`, `RENDER_SCRIPT_CAMS`), moves it with the look and move controls (and W/S), and freezes the player |
+| Third person FOV | Free camera field of view only | No native sets the gameplay camera's field of view; `SET_CAM_FOV` works on script cameras |
+| No Camera Shake | Misc → "No camera shake" | `STOP_GAMEPLAY_CAM_SHAKING` every frame. The patch returns from the shake functions, so it also covers shakes this native does not stop |
+| Weather fix | Weather → named types, "Weather cycle" | The patch repairs the game's season logic in code. The trainer cannot; it offers every weather type by name (all 14 script-set hashes now have one, and 10 more base types such as `RAIN` and `THUNDER` are listed) and a timer that sets a random weather |
+
+Not possible with natives (no native reaches that state; these stay code patches):
+
+| VI-Patch | Why |
+|---|---|
+| Unlock FPS, 60 FPS, 40 FPS, 120 Hz, 1080p, 720p, PS5 Pro presets, Ultrawide | Frame pacing, render resolution and projection are engine code and settings |
+| No Motion Blur, No Bloom, No Vignette, No Dark Edges, No depth of field, No lens flare | Post-processing code. The blur and depth-of-field natives we have take a script camera, so they only apply to the free camera |
+| First person | No native in the database switches the view mode (`IS_FIRST_PERSON_CAMERA_ACTIVE` only reads it) |
+| No clothing | The outfit natives (`_SET_PERSCHAR_OUTFIT`, `VI_REQUEST_PED_OUTFIT_ASYNC`) are not understood yet; the patch works on item sets from code |
+| Gore dead bodies, Dismemberment | Damage thresholds inside the damage code |
+| Gyro aim, Custom radio, Unlock hidden settings | Pad sensor input, an audio stream and menu rows the scripts never see |
+| Skip intro logos, Close game fix, Uncensored | Boot, shutdown and region code |
+
 ## 6. What is still missing, and why
 
 | Wanted | State |
 |---|---|
 | Vehicle colours, mods, plates, extras | Looked for: the natives sorted where `SetVehicleColour…` would be all take `(Vehicle, BOOL)`. No colour or mod setter found by signature anywhere in the vehicle code regions |
 | Armour as its own value | Not a separate native. Either one of the six vitals or not present in this build |
-| Single-weapon give | Blocked (§5). The script-function call path works; it needs the game's own script wrapper. Vehicle spawning works behind `SHVI_EXPERIMENTAL_VEHICLE=1` (§5) |
+| Single-weapon give | Blocked (§5). The script-function call path works; it needs the game's own script wrapper |
 | Explosive / fire ammo, super jump, abilities, cash, HUD toggles | No native identified |
-| Display names for weapons and models | Only hashes that scripts pass as literals are known. Vehicle model names (internal, not localized): 197 of 327 recovered (§5) |
+| Display names for weapons and models | Ped and vehicle models have names, and vehicles have display names (§5, "Model names"). Object names come from a list file. Weapons: only hashes that scripts pass as literals are known, and none of them is a weapon name of vi-data's `weapons.json` |
 
 ## 7. Assumptions to check on first run
 
 - Argument meanings where VI added parameters: `SET_ENTITY_COORDS` flags (`false ×4, -1.0f` as most
   scripts pass), `SET_WEATHER_TYPE` flags, `SET_VEHICLE_ON_GROUND_PROPERLY`, `SET_ENTITY_COLLISION`.
 - `DELETE_VEHICLE` / `DELETE_PED` take a script reference. The trainer passes the address of a 16-byte
-  reference.
+  reference. Checked 2026-12-06: they delete only what the calling script owns, so they run on an owner tick.
 - `SET_MAX_WANTED_LEVEL(5)` when "never wanted" is switched off.
 - No-clip uses GTA V's camera rotation order (2) and Euler convention.
 - Headings are radians in VI (seen in game). The spawner passes the raw heading on. The heading setter converts from degrees.

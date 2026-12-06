@@ -47,6 +47,8 @@ public:
     // disk. Profiles that keep their targets private return {}.
     virtual std::vector<scan::Target> ScanTargets() const { return {}; }
     virtual rage::VectorFixupFn VectorFixup() const { return rage::GenericVectorFixup; }
+    // What the invoker must undo after a native faults (Invoker::FaultRecovery). Valid once Resolve() returned Ok.
+    virtual Invoker::FaultRecovery NativeFaultRecovery() const { return {}; }
 
     // Arrange for tick() to be called once per frame on the game's script
     // thread, with a valid script context active.
@@ -87,6 +89,9 @@ public:
     virtual int ClearSubtitle() { return -4; }
     virtual int ShowHelp(const char* /*text*/, std::int32_t /*durationMs*/, std::uint64_t* /*id*/) { return -4; }
     virtual int ClearHelp(std::uint64_t /*id*/) { return -4; }
+    // ABI 1.9: 0 when this tick follows a script that may own entities (see shvi.h script_owner_tick); -2 after
+    // asking for a tick that does.
+    virtual int OwnerTick() { return 0; }
 
     // The game's WAIT function, if one is bound. Plugin calls to it are turned
     // into a fiber yield: calling the real one would put the borrowed game

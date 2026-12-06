@@ -1,4 +1,5 @@
-// Experimental VM wrapper for Xbox build 1794606036. No game code is modified.
+// The vehicle-creation VM wrapper for Xbox build 1794606036, built from the ped wrapper. No game code is
+// modified. (The names keep "experiment" from when it was opt-in; it was confirmed in game on 2026-11-27.)
 #pragma once
 #include "games/gta6/vi_script.h"
 #include <array>

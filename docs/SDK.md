@@ -158,8 +158,28 @@ fails to load, a script crashes, or an `--expect` text never appears in the log.
 - Natives: no PS5 native table exists yet. So `native_exists` is 0 for everything on PS5, and gated
   features stay hidden. The table comes from the PS5 NativeDB census, like the PC one.
 
+## Owner tick (ABI 1.9)
+
+Some natives act for the script that calls them: creating a camera, `PAUSE_CLOCK`, `DELETE_PED` / `DELETE_VEHICLE`
+(they delete only what that script owns, so take the entity with `SET_ENTITY_AS_MISSION_ENTITY` first). The tick
+runs after a game script, and not every one of those may own entities. Called from one that may not, these
+natives fault or do nothing.
+
+```cpp
+if (shvi::script_owner_tick() == SHVI_OK) {
+    // this tick follows a script that may own entities: call them now
+} else {
+    // SHVI_E_NOT_READY: the core will give such a tick soon (1 to 2 s, longer while loading). Ask again next tick
+}
+```
+
+Hosts without it report `SHVI_OK`. Async creation (`script_function_call` of the ped wrapper) returns
+`SHVI_E_NOT_READY` in the same case: call it again on a later tick.
+
+`world_get_all` may leave entries null when the game's script reference pool is nearly full. Skip them.
+
 ## ABI and versions
 
-`shvi.h` is append-only (ABI 1.8). We release the CLI and the SDK together. `shvi.json` pins
+`shvi.h` is append-only (ABI 1.9). We release the CLI and the SDK together. `shvi.json` pins
 `sdk.version`. On first use, `shvi` downloads that SDK release into `~/.shvi/sdk/<version>`.
 `--sdk <dir>` or `SHVI_SDK` points at a checkout instead.

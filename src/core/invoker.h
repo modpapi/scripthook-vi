@@ -55,6 +55,15 @@ public:
     void SetCrossmap(const Crossmap* m) { crossmap_ = m; }
     void SetDenylist(const Denylist* d) { denylist_ = d; }  // gated path only
 
+    // What a caught fault leaves behind in the game. `mark` runs before every call and its value goes to
+    // `restore` when the call faults (GTA VI: the native lock the unwound handler still holds). Plain
+    // function pointers: this sits on the path of every native call.
+    struct FaultRecovery {
+        std::uint32_t (*mark)() = nullptr;
+        void (*restore)(std::uint32_t mark) = nullptr;
+    };
+    void SetFaultRecovery(FaultRecovery r) { recovery_ = r; }
+
     // --- SHV-style API -------------------------------------------------
     void Begin(std::uint64_t hash);
     void Push64(std::uint64_t v);
@@ -119,6 +128,7 @@ private:
     Gate gate_;
     const Crossmap* crossmap_ = nullptr;
     const Denylist* denylist_ = nullptr;
+    FaultRecovery recovery_;
     std::unordered_map<std::uint64_t, NativeTarget> cache_;
 
     std::uint64_t hash_ = 0, requestedHash_ = 0;
