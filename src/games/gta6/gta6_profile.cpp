@@ -1519,8 +1519,13 @@ public:
         hud::t_helpText = nullptr;
         if (rc != SHVI_OK) return rc;
         if (hud::t_swapped != 1) {
-            SHVI_LOG("gta6: hud_help_show posted request %llu but the text was not replaced",
+            SHVI_LOG("gta6: hud_help_show posted request %llu but the text was not replaced; clearing it",
                      static_cast<unsigned long long>(ret[0]));
+            // The posted box shows the carrier label's own text and the plugin never gets its id: take it down.
+            if (ret[0] && hudMessageClear_) {
+                std::uint64_t clearArgs[2] = {static_cast<std::uint64_t>(hud::kHelpMessageType), ret[0]};
+                CallViNative(hudMessageClear_, clearArgs, 2);
+            }
             return SHVI_E_UNSUPPORTED;
         }
         *id = ret[0];
