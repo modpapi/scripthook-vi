@@ -55,8 +55,10 @@ add_library(shvi_core_lib STATIC
   src/core/denylist.cpp
   src/core/native_table.cpp
   src/core/trampoline.cpp
+  src/core/title_finder.cpp
   src/engine/draw.cpp)
 target_include_directories(shvi_core_lib PUBLIC src sdk/include)
+target_link_libraries(shvi_core_lib PUBLIC shell32)
 
 # ---------------------------------------------------------------- Dear ImGui (pinned) + D3D12 overlay (T7.1)
 FetchContent_Declare(imgui
@@ -87,7 +89,7 @@ add_library(shvi_core SHARED src/core/core_main.cpp)
 target_link_libraries(shvi_core PRIVATE shvi_profiles shvi_overlay)
 
 # ---------------------------------------------------------------- proxy loaders
-set(SHVI_PROXIES dinput8 version CACHE STRING "Proxy DLLs to build (see tools/pick_proxy)")
+set(SHVI_PROXIES dinput8 version xinput1_4 CACHE STRING "Proxy DLLs to build (see tools/pick_proxy)")
 foreach(p IN LISTS SHVI_PROXIES)
   add_library(shvi_proxy_${p} SHARED
     src/loader/proxy_main.cpp
@@ -150,6 +152,13 @@ install(FILES sdk/include/shvi/shvi.h sdk/include/shvi/shvi.hpp sdk/include/shvi
               sdk/include/shvi/vi_ui.hpp sdk/include/shvi/natives_vi.hpp DESTINATION sdk/include/shvi)
 # Native table (T2.3): the profile loads <game>\shvi\natives\<PE timestamp>.json.
 install(FILES crossmap/gta6_xbox_1.0.2.1.json DESTINATION game/shvi/natives RENAME 1794606036.json)
+# Runner layout: dist/runner/ goes next to a runner exe that maps the game itself (larp).
+if(TARGET shvi_proxy_xinput1_4)
+  install(TARGETS shvi_proxy_xinput1_4 RUNTIME DESTINATION runner)
+  install(TARGETS shvi_core RUNTIME DESTINATION runner/shvi)
+  install(TARGETS hello_engine menu_demo RUNTIME DESTINATION runner/shvi/plugins)
+  install(FILES crossmap/gta6_xbox_1.0.2.1.json DESTINATION runner/shvi/natives RENAME 1794606036.json)
+endif()
 
 # ---------------------------------------------------------------- NativeDB pipeline (Phase 4b)
 # Zydis + Zycore (pinned). The commits go into every manifest.json the tool writes.
@@ -219,6 +228,11 @@ add_test(NAME nativedb_bad_input COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:s
 add_executable(shvi_proxy_test tests/proxy_test.cpp)
 add_dependencies(shvi_proxy_test shvi_proxy_version)
 add_test(NAME proxy_version_forwards COMMAND shvi_proxy_test $<TARGET_FILE:shvi_proxy_version>)
+if(TARGET shvi_proxy_xinput1_4)
+  add_executable(shvi_proxy_xinput_test tests/proxy_xinput_test.cpp)
+  add_dependencies(shvi_proxy_xinput_test shvi_proxy_xinput1_4)
+  add_test(NAME proxy_xinput1_4_forwards COMMAND shvi_proxy_xinput_test $<TARGET_FILE:shvi_proxy_xinput1_4>)
+endif()
 
 # Optional: check the GTA VI signature set against a real exe that is NOT in this repo.
 #   cmake -B build -DSHVI_GTA6_XBOX_EXE=C:/path/to/game_scarlett_master.exe

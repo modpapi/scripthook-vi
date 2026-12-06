@@ -182,6 +182,36 @@ std::vector<std::string> ImageFile::ExportNames() const {
     return out;
 }
 
+std::vector<ImageFile::Export> ImageFile::Exports() const {
+    std::vector<Export> out;
+    auto dir = Directory(IMAGE_DIRECTORY_ENTRY_EXPORT);
+    if (!dir) return out;
+    auto off = RvaToOffset(dir->VirtualAddress);
+    if (!off || *off + sizeof(IMAGE_EXPORT_DIRECTORY) > data_.size()) return out;
+    IMAGE_EXPORT_DIRECTORY e;
+    std::memcpy(&e, data_.data() + *off, sizeof(e));
+    auto functions = RvaToOffset(e.AddressOfFunctions);
+    if (!functions) return out;
+    std::vector<std::string> names(e.NumberOfFunctions);
+    auto nameRvas = RvaToOffset(e.AddressOfNames);
+    auto nameOrdinals = RvaToOffset(e.AddressOfNameOrdinals);
+    for (DWORD i = 0; nameRvas && nameOrdinals && i < e.NumberOfNames; ++i) {
+        if (*nameRvas + (i + 1) * 4 > data_.size() || *nameOrdinals + (i + 1) * 2 > data_.size()) break;
+        std::uint32_t rva;
+        std::uint16_t index;
+        std::memcpy(&rva, data_.data() + *nameRvas + i * 4, 4);
+        std::memcpy(&index, data_.data() + *nameOrdinals + i * 2, 2);
+        if (index < names.size()) names[index] = StringAtRva(rva);
+    }
+    for (DWORD i = 0; i < e.NumberOfFunctions && *functions + (i + 1) * 4 <= data_.size(); ++i) {
+        std::uint32_t rva;
+        std::memcpy(&rva, data_.data() + *functions + i * 4, 4);
+        if (rva == 0) continue;
+        out.push_back({names[i], static_cast<std::uint16_t>(e.Base + i)});
+    }
+    return out;
+}
+
 }  // namespace shvi::pe
 
 // ---------------------------------------------------------------- MappedImage

@@ -9,6 +9,9 @@
 //   <game>\shvi\crossmap\<build>.txt   optional hash crossmap
 //   <game>\shvi\denylist.txt          optional natives plugins may never call
 //   <game>\shvi\plugins\*.asi          plugins (C ABI, shvi.h)
+//
+// Runner layout (a runner such as larp maps the game itself): the same files sit next to the
+// runner exe, with a proxy it imports (xinput1_4.dll for larp) in place of dinput8.dll.
 #include "callbacks.h"
 #include "crossmap.h"
 #include "denylist.h"
@@ -18,6 +21,7 @@
 #include "invoker.h"
 #include "log.h"
 #include "online_guard.h"
+#include "title_finder.h"
 #include "overlay_d3d12.h"
 #include "engine/draw.h"
 #include "shvi/shvi.h"
@@ -29,6 +33,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -479,7 +484,7 @@ std::string Narrow(const std::wstring& w) {
 }
 
 void LoadPlugins() {
-    std::wstring dir = g->host.exeDir + L"\\shvi\\plugins\\";
+    std::wstring dir = g->host.shviDir + L"\\plugins\\";
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((dir + L"*.asi").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) {
@@ -533,13 +538,13 @@ int FinishStart(std::unique_ptr<Core> core, pe::Module exe, ResolveResult rr, st
                                               prof->VectorFixup());
     Core* raw = core.get();
     core->invoker->SetGate([raw] { return raw->guard.Allowed(); });
-    std::wstring cm = host.exeDir + L"\\shvi\\crossmap\\" + std::to_wstring(prof->Build()) + L".txt";
+    std::wstring cm = host.shviDir + L"\\crossmap\\" + std::to_wstring(prof->Build()) + L".txt";
     if (core->crossmap.LoadFile(cm)) {
         core->invoker->SetCrossmap(&core->crossmap);
         SHVI_LOG("crossmap: %zu entries", core->crossmap.size());
     }
     std::size_t badDeny = 0;
-    if (core->denylist.LoadFile(host.exeDir + L"\\shvi\\denylist.txt", &badDeny)) {
+    if (core->denylist.LoadFile(host.shviDir + L"\\denylist.txt", &badDeny)) {
         core->invoker->SetDenylist(&core->denylist);
         SHVI_LOG("denylist: %zu natives denied (%zu bad lines)", core->denylist.size(), badDeny);
     }
@@ -558,17 +563,29 @@ int FinishStart(std::unique_ptr<Core> core, pe::Module exe, ResolveResult rr, st
     return SHVI_OK;
 }
 
-// hosted: the host (VIctory) calls us before title code runs, so Resolve runs once here and a
-// Retry finishes on a background thread instead of blocking the host.
-int Start(HostInfo hostIn, bool hosted) {
+// Proxy: the process image is the game. Hosted: the host (VIctory) calls us before title code
+// runs, so Resolve runs once here and a Retry finishes on a background thread instead of
+// blocking the host. Runner: a runner (larp) mapped the title itself and the log is open.
+enum class StartKind { Proxy, Hosted, Runner };
+
+const char* StartKindName(StartKind kind) {
+    switch (kind) {
+    case StartKind::Hosted: return "hosted";
+    case StartKind::Runner: return "runner";
+    default: return "proxy";
+    }
+}
+
+int Start(HostInfo hostIn, StartKind kind) {
+    const bool hosted = kind == StartKind::Hosted;
     auto core = std::make_unique<Core>();
     core->host = std::move(hostIn);
     HostInfo& host = core->host;
 
-    CreateDirectoryW((host.exeDir + L"\\shvi").c_str(), nullptr);
-    log::Init(host.exeDir + L"\\shvi\\shvi.log");
+    CreateDirectoryW(host.shviDir.c_str(), nullptr);
+    if (kind != StartKind::Runner) log::Init(host.shviDir + L"\\shvi.log");
     SHVI_LOG("ScriptHook VI core, ABI %d.%d. Host %s %s (%s start)", SHVI_ABI_MAJOR, SHVI_ABI_MINOR,
-             Narrow(host.exeName).c_str(), host.version.ToString().c_str(), hosted ? "hosted" : "proxy");
+             Narrow(host.exeName).c_str(), host.version.ToString().c_str(), StartKindName(kind));
 
     std::vector<std::unique_ptr<GameProfile>> profiles = CreateGta6Profiles();
     for (auto& p : profiles)
@@ -592,10 +609,10 @@ int Start(HostInfo hostIn, bool hosted) {
     // T7.1 overlay: generic DXGI hooks, in before the host creates its swap chain when we can.
     // A failure is logged and the hook runs on without drawing.
     // shvi\overlay.off: no DXGI hooks at all (to tell the overlay's effects apart from the host's).
-    if (GetFileAttributesW((host.exeDir + L"\\shvi\\overlay.off").c_str()) != INVALID_FILE_ATTRIBUTES) {
+    if (GetFileAttributesW((host.shviDir + L"\\overlay.off").c_str()) != INVALID_FILE_ATTRIBUTES) {
         SHVI_LOG("overlay: off (shvi\\overlay.off)");
     } else if (overlay::Install(&draw::List())) {
-        bool pattern = GetFileAttributesW((host.exeDir + L"\\shvi\\overlay_test.on").c_str()) != INVALID_FILE_ATTRIBUTES;
+        bool pattern = GetFileAttributesW((host.shviDir + L"\\overlay_test.on").c_str()) != INVALID_FILE_ATTRIBUTES;
         overlay::SetTestPattern(pattern);
         SHVI_LOG("overlay: installed%s", pattern ? "; test pattern on (shvi\\overlay_test.on)" : "");
     } else {
@@ -617,13 +634,74 @@ int Start(HostInfo hostIn, bool hosted) {
     return FinishStart(std::move(core), std::move(*exe), rr, std::move(scanLog));
 }
 
-int Start() {  // proxy path: the host exe is the process image
-    HostInfo host;
-    host.exe = GetModuleHandleW(nullptr);
+bool AnyProfileMatches(const std::wstring& exePath) {
+    HostInfo probe;
+    probe.exePath = exePath;
+    auto slash = exePath.find_last_of(L"\\/");
+    probe.exeName = slash == std::wstring::npos ? exePath : exePath.substr(slash + 1);
+    for (auto& p : CreateGta6Profiles())
+        if (p->Matches(probe)) return true;
+    return false;
+}
+
+std::wstring CoreDir() {
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&CoreDir), &self);
     wchar_t buf[MAX_PATH * 2];
-    GetModuleFileNameW(host.exe, buf, static_cast<DWORD>(std::size(buf)));
-    host = HostInfoFromTitle(host.exe, buf);
-    return Start(std::move(host), false);
+    DWORD n = GetModuleFileNameW(self, buf, static_cast<DWORD>(std::size(buf)));
+    std::wstring path(buf, n);
+    auto slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? std::wstring() : path.substr(0, slash);
+}
+
+// The process image is a runner such as larp. It names the title on its command line and maps
+// the title itself, so wait until that image is in memory with its imports bound.
+int StartInRunner(const std::wstring& runnerPath) {
+    constexpr DWORD kPollMs = 100;
+    constexpr DWORD kTimeoutMs = 10 * 60 * 1000;
+    std::wstring shviDir = CoreDir();
+    CreateDirectoryW(shviDir.c_str(), nullptr);
+    log::Init(shviDir + L"\\shvi.log");
+    SHVI_LOG("ScriptHook VI core, ABI %d.%d. Runner %s; looking for the title on its command line", SHVI_ABI_MAJOR,
+             SHVI_ABI_MINOR, Narrow(runnerPath).c_str());
+
+    std::optional<title::TitleFile> file;
+    for (const auto& arg : title::ExeArguments(GetCommandLineW())) {
+        if (!AnyProfileMatches(arg)) continue;
+        file = title::ReadTitleFile(arg);
+        if (file) break;
+        SHVI_LOG("title %s: cannot read its PE header", Narrow(arg).c_str());
+    }
+    if (!file) {
+        SHVI_LOG("no supported title on the command line; staying inert");
+        return SHVI_E_UNSUPPORTED;
+    }
+    SHVI_LOG("title %s (build %u); waiting for the runner to map it", Narrow(file->path).c_str(), file->timeDateStamp);
+
+    std::uintptr_t base = 0;
+    DWORD waited = 0;
+    for (; waited < kTimeoutMs; waited += kPollMs) {
+        base = title::FindRunningTitle(*file);
+        if (base) break;
+        Sleep(kPollMs);
+    }
+    if (!base) {
+        SHVI_LOG("title not found in memory after %lu s; staying inert", waited / 1000);
+        return SHVI_E_UNSUPPORTED;
+    }
+    SHVI_LOG("title mapped at %p with imports bound, after %lu ms", reinterpret_cast<void*>(base), waited);
+    HostInfo host = HostInfoFromTitle(reinterpret_cast<HMODULE>(base), file->path);
+    host.shviDir = shviDir;
+    return Start(std::move(host), StartKind::Runner);
+}
+
+int Start() {  // proxy path: the process image is the game, or a runner that maps it
+    HMODULE exe = GetModuleHandleW(nullptr);
+    wchar_t buf[MAX_PATH * 2];
+    GetModuleFileNameW(exe, buf, static_cast<DWORD>(std::size(buf)));
+    if (!AnyProfileMatches(buf)) return StartInRunner(buf);
+    return Start(HostInfoFromTitle(exe, buf), StartKind::Proxy);
 }
 
 // shvi_core_start and victory_on_title_mapped share one start per process.
@@ -666,7 +744,8 @@ extern "C" __declspec(dllexport) int __cdecl victory_on_title_mapped(const shvi:
     return shvi::StartOnce(
         [](const void* p) {
             auto* i = static_cast<const shvi::VictoryTitleInfo*>(p);
-            return shvi::Start(shvi::HostInfoFromTitle(static_cast<HMODULE>(i->image_base), i->exe_path), true);
+            return shvi::Start(shvi::HostInfoFromTitle(static_cast<HMODULE>(i->image_base), i->exe_path),
+                               shvi::StartKind::Hosted);
         },
         info);
 }

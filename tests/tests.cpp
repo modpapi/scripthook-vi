@@ -1562,6 +1562,11 @@ TEST(pe_image_file_imports_exports) {
     CHECK(di.Load(std::wstring(sys) + L"\\dinput8.dll", nullptr));
     auto dx = di.ExportNames();
     CHECK(std::find(dx.begin(), dx.end(), "DirectInput8Create") != dx.end());
+    pe::ImageFile xi;
+    CHECK(xi.Load(std::wstring(sys) + L"\\xinput1_4.dll", nullptr));
+    auto xe = xi.Exports();
+    CHECK(std::any_of(xe.begin(), xe.end(), [](const auto& x) { return x.name == "XInputGetState" && x.ordinal == 2; }));
+    CHECK(std::any_of(xe.begin(), xe.end(), [](const auto& x) { return x.name.empty() && x.ordinal == 100; }));
 }
 
 // ------------------------------------------------------------------ SDK (C++ wrapper over the C ABI)
