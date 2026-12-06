@@ -231,6 +231,7 @@ Legend: ✅ done and verified in game · 🧪 done, unit-tested, not yet confirm
 | Generated C++ wrappers `natives_full.hpp` | ✅ | 6,823 wrappers, `shvi::nativedb::<NS>::<NAME>` |
 | Sample trainer (`samples/trainer`) | ✅ / 🚧 | 181 features in 9 categories, sectioned menu with status badges; 176 usable, 44 still experimental; confirmed features are marked in the code with what the read-back showed |
 | Sample menu (`samples/menu_demo`), C sample (`samples/hello_engine`) | ✅ | `hello_engine` calls the game's string hash in game and matches the SDK |
+| Script contexts, script arrays, native tasks (ABI 1.9), sample `samples/script_tasks` | ✅ | Build 1794606036. `script_tasks` reads the worn kits, loads a model and fetches an outfit in game (3 of 3 checks) |
 | Script inventory (logs every linked program) | ✅ | |
 | Script function hooks (in-VM detours) | 📐 | `docs/SCRIPT_MODDING.md` |
 | .NET / Lua hosts | 📐 | `tick_register` (ABI 1.1) is the entry point |
@@ -274,8 +275,8 @@ Legend: ✅ done and verified in game · 🧪 done, unit-tested, not yet confirm
 ## Architecture
 
 ```
- plugins (.asi)            samples/trainer, samples/menu_demo, samples/hello_engine
-     │  C ABI  shvi.h (ABI 1.8)
+ plugins (.asi)            samples/trainer, samples/menu_demo, samples/hello_engine, samples/script_tasks
+     │  C ABI  shvi.h (ABI 1.9)
  ┌───┴──────────────────────────────────────────────────────────────────────────────┐
  │ src/core (generic)                                                               │
  │  loader/hosted start · scanner + PE mapper · invoker · fibers · online guard     │
@@ -485,7 +486,7 @@ crossmap/           default per-build native table
 hosts/victory/      host patch for VIctory-based compatibility layers
 tools/              shvi_scan, shvi_pick_proxy, shvi_nativedb, sim (shvi_sim), shvi-cli (bun), release
 .github/workflows/  ci.yml (win64 + sim + ps5 + CLI e2e), release.yml (SDK + CLI binaries on v* tags)
-samples/            hello_engine (C), menu_demo (C++), trainer (C++, 181 features)
+samples/            hello_engine (C), menu_demo (C++), script_tasks (C++, ABI 1.9), trainer (C++, 181 features)
 tests/              unit tests (no game), proxy forwarding, NativeDB, D3D12 overlay (WARP)
 assets/             README screenshots
 ```

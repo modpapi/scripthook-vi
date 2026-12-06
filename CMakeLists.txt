@@ -110,6 +110,8 @@ target_link_libraries(shvi_scan PRIVATE shvi_profiles)
 # Samples are built with the SDK's shvi_add_mod(), exactly like a mod made with the shvi CLI.
 shvi_add_mod(hello_engine SOURCES samples/hello_engine/hello_engine.c NO_INSTALL)
 shvi_add_mod(menu_demo SOURCES samples/menu_demo/menu_demo.cpp NO_INSTALL)
+# ABI 1.9: script contexts, script arrays and native tasks.
+shvi_add_mod(script_tasks SOURCES samples/script_tasks/script_tasks.cpp NO_INSTALL)
 # The trainer: mod-menu logic on the generated NativeDB wrappers (sdk/include/shvi/natives_full.hpp).
 shvi_add_mod(trainer SOURCES samples/trainer/trainer_main.cpp NO_INSTALL)
 
