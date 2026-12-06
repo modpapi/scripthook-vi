@@ -1533,11 +1533,14 @@ private:
         Choice(C::Weapons, "weapon.ammotype", "Ammo type", {}, kAmmoTypes, [](Ctx&, Feature&) {});
         // In game the native only raises the count and stops at the type's maximum: 0 -> 37 -> 60 took, 60 -> 10
         // did not, 250 gave 100. To lower, remove all ammo first.
-        Int(C::Weapons, "weapon.setammo", "Raise ammo of that type to", {"SET_PED_AMMO_BY_TYPE"}, 250, 0, 9999, 50,
+        // The engine takes rounds away only for four context keys (read in the code); with 0 a lower count is
+        // ignored. Raising passes 0, as checked. On 2026-12-06 (Lucia, free roam) no count moved either way.
+        Int(C::Weapons, "weapon.setammo", "Set ammo of that type to", {"SET_PED_AMMO_BY_TYPE", "GET_PED_AMMO_BY_TYPE"}, 250, 0, 9999, 50,
             [this](Ctx& c, Feature& f) {
+                constexpr std::uint32_t kRemoveContext = 0x518E7A1Cu;
                 Feature* t = Find("weapon.ammotype");
                 std::uint32_t h = t ? HashAt(kAmmoTypes, t->i) : 0;
-                if (h) A::SET_PED_AMMO_BY_TYPE(c.ped, h, f.i, 0);
+                if (h) A::SET_PED_AMMO_BY_TYPE(c.ped, h, f.i, f.i < A::GET_PED_AMMO_BY_TYPE(c.ped, h) ? kRemoveContext : 0u);
             })
             .checked = "2026-11-26: pistol ammo 0 -> 37 -> 60 by read-back; never lowers, capped at 100";
         Action(C::Weapons, "weapon.drop", "Drop current weapon", {"MAKE_PED_DROP_WEAPON"},
@@ -1672,10 +1675,12 @@ private:
               [](Ctx& c, Feature& f) {
                   if (c.inVehicle) A::SET_VEHICLE_CHEAT_POWER_INCREASE(c.veh, f.f);
               });
-        Float(C::Vehicle, "veh.maxspeed", "Top speed limit (m/s)", {"SET_VEHICLE_MAX_SPEED"}, 80.0f, 5.0f, 300.0f, 5.0f,
+        // SET_VEHICLE_MAX_SPEED left a boosted car at 19.9 m/s with a limit of 5; the entity limit holds it.
+        Float(C::Vehicle, "veh.maxspeed", "Top speed limit (m/s)", {"SET_ENTITY_MAX_SPEED"}, 80.0f, 5.0f, 300.0f, 5.0f,
               [](Ctx& c, Feature& f) {
-                  if (c.inVehicle) A::SET_VEHICLE_MAX_SPEED(c.veh, f.f);
-              });
+                  if (c.inVehicle) A::SET_ENTITY_MAX_SPEED(c.veh, f.f);
+              })
+            .checked = "2026-12-06: a car set to 20 m/s read 19.9 without a limit and 4.98 with a limit of 5";
         Float(C::Vehicle, "veh.steerbias", "Steering bias", {"SET_VEHICLE_STEER_BIAS"}, 0.0f, -1.0f, 1.0f, 0.1f,
               [](Ctx& c, Feature& f) {
                   if (c.inVehicle) A::SET_VEHICLE_STEER_BIAS(c.veh, f.f);
@@ -2016,7 +2021,7 @@ private:
         });
         Action(C::World, "world.launchvehicles", "Launch nearby vehicles", {"SET_ENTITY_VELOCITY", "GET_ENTITY_COORDS"}, [this](Ctx& c, Feature&) {
             for (const Ref& v : Nearby(c, SHVI_ENTITY_VEHICLE, Find("world.radius")->f, true)) A::SET_ENTITY_VELOCITY(v, V(0, 0, 25.0f));
-        });
+        }).checked = "2026-12-06: parked vehicles rose 13 m in 0.6 s; traffic driving on a road ignores it";
         Int(C::World, "world.explosiontype", "Explosion type", {}, 0, 0, 80, 1, [](Ctx&, Feature&) {});
         Action(C::World, "world.explosion", "Explosion ahead", {"ADD_EXPLOSION", "GET_ENTITY_COORDS", "GET_ENTITY_FORWARD_VECTOR"},
                [this](Ctx& c, Feature&) {
@@ -2267,6 +2272,8 @@ private:
         // Tried in the running game on 2026-12-06 (free roam, Lucia, each with a read-back) and found to do
         // nothing, or harm. They stay in the menu as blocked, with the reason, until someone finds the right call.
         static constexpr struct { const char* id; const char* why; } kTestedNoEffect[] = {
+            {"world.gravity", "the game stores the level and nothing reads it (one write, no reader in the code): falls were the same at every level"},
+            {"veh.alarm", "no alarm: the native found under this name only sets a generic flag of the vehicle, and IS_VEHICLE_ALARM_ACTIVATED stayed 0"},
             {"world.pause", "it stops the game scripts the trainer runs on, so nothing can switch it off again (the game stayed paused)"},
             {"player.jump", "no effect: the engine ignores a scripted jump task on the ped the player controls"},
             {"player.launch", "no real effect on foot: velocity and forces on the player's ped are overridden (a 0.8 m hop at most). Use Teleport > up"},
@@ -2278,7 +2285,7 @@ private:
         for (const auto& t : kTestedNoEffect)
             if (Feature* f = Find(t.id); f && !f->blocked) f->blocked = t.why;
         // Same pass: these ran without fault but the read-back showed no change. Experimental until one does.
-        for (const char* id : {"weapon.setammo", "weapon.refill", "veh.alarm", "veh.maxspeed", "world.launchvehicles", "world.gravity"})
+        for (const char* id : {"weapon.setammo", "weapon.refill", "veh.burnout"})
             if (Feature* f = Find(id); f && !f->checked) f->guess = true;
     }
 

@@ -52,19 +52,19 @@ time, and SEH around every call.
 |---|---|---|
 | Player | 48 | 15 |
 | Weapons | 16 | 7 |
-| Vehicle | 35 | 9 |
+| Vehicle | 35 | 8 |
 | Spawn | 18 | 6 |
 | Teleport | 19 | 2 |
 | Time | 9 | 0 |
 | Weather | 9 | 3 |
-| World | 23 | 4 |
+| World | 23 | 3 |
 | Misc | 16 | 3 |
-| **Total** | **193** | **49** |
+| **Total** | **193** | **47** |
 
-Ten features are blocked outright: they stay in the menu, are never run, and the label says why. Two are the
-give-weapon features (§5). The other eight were tried in the running game on 2026-12-06 and did nothing or did harm
+Twelve features are blocked outright: they stay in the menu, are never run, and the label says why. Two are the
+give-weapon features (§5). The other ten were tried in the running game on 2026-12-06 and did nothing or did harm
 (see "Checked in the running game (2026-12-06)" below): max health, jump, launch upwards, the three special-ability
-ones, fill clip, pause game.
+ones, fill clip, pause game, world gravity, vehicle alarm.
 
 By weakest native: 44 features rest on behaviour-checked names only, 108 on layout-corroborated names,
 2 on strictly inferred names, 38 on guide-only or loosely inferred names, and 1 on a name that
@@ -152,6 +152,7 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 | Auto-walk | Walked towards heading 0 | Passes the ped's own heading. About 4.7 m in 5 s |
 | Log current character | Printed a hash | Prints the name (`player_lucia`) |
 | Move rate | Range went past what the engine accepts | Range 0.2 to 1.15 |
+| Top speed limit | `SET_VEHICLE_MAX_SPEED` left a car at 19.9 m/s with a limit of 5 | Uses `SET_ENTITY_MAX_SPEED`: 4.98 m/s with a limit of 5 |
 | Entity lists (`world_get_all`) | Every call made new script references; the pool of 1,850 ran out and the game stopped (three crashes) | Looks up existing references first and keeps a quarter of the pool free; entries past that are null |
 
 **Confirmed working**
@@ -161,7 +162,7 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 - Vehicle: warp into nearest, boost, stop, launch, locks, open / close doors, burst / fix tyres, invisible, repair, auto-repair, invincible, no gravity, explode, delete (the driver was on foot afterwards).
 - Spawn: vehicle by name and by copy, ped by name and by copy, object copy, clone, collect vehicle models, delete spawned.
 - Teleport: forward, up, save / load, go to coordinates, no-clip.
-- World: kill nearby peds (health 150 to 0), explode and repair nearby vehicles (engine health 1.0, 0, 0.99), clear area (144 to 104 peds), density at 0 for 20 s (431 to 344 vehicles, 144 to 95 peds).
+- World: kill nearby peds (health 150 to 0), explode and repair nearby vehicles (engine health 1.0, 0, 0.99), launch nearby vehicles (parked ones rise 13 m in 0.6 s; traffic driving on a road ignores it), clear area (144 to 104 peds), density at 0 for 20 s (431 to 344 vehicles, 144 to 95 peds).
 - Misc: colour filter (screenshot), free camera, probe, counts.
 - Weapons: equip, collections, drop.
 
@@ -175,29 +176,36 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 | Max health | Stays at 200 with 150 or 300 asked |
 | Special ability charge / keep charged / disable | The amount and `IS_SPECIAL_ABILITY_ENABLED` did not change |
 | Fill clip | `SET_AMMO_IN_CLIP` takes an inventory item id, not a weapon hash: it faulted |
+| World gravity | `SET_GRAVITY_LEVEL` writes one global that nothing in the code reads. A car dropped from 24 m fell the same at level 0 and 3 |
+| Vehicle alarm | The native under this name sets a generic flag of the vehicle; `IS_VEHICLE_ALARM_ACTIVATED` stayed 0. No alarm native is known |
 
 **Ran without fault, no effect seen (experimental)**
 
 | Feature | What the run showed |
 |---|---|
-| Remove all ammo, set ammo, refill | The pistol type stayed at 100. Remove all ammo did empty it on 2026-11-26: it depends on the inventory |
+| Remove all ammo, set ammo, refill | No count moved (pistol 100, rifle 300), also when read in the same tick. The code takes rounds away only for four context keys; set ammo now passes one when lowering, and it still did not move here. Remove all ammo did empty the pistol on 2026-11-26, so it depends on the save |
 | Rain, wind | No getter shows the change |
-| Vehicle alarm, max speed | `IS_VEHICLE_ALARM_ACTIVATED` stayed 0; the estimated max speed did not change |
-| Launch nearby vehicles | The nearest parked vehicle did not move |
-| World gravity | A vehicle given 3 m/s upwards under "None" stayed within 0.6 m of the ground |
+| Burnout | `IS_VEHICLE_IN_BURNOUT` stayed 0 with the car standing still |
 | Restore / keep vitals, set one vital | The six vitals read -1 in free roam: nothing to set |
 | Story characters (bring, teleport to second) | 0 of 22 story characters have a handle in free roam |
 
-Ran without fault, effect not read back: vehicle lights, full beam, hazards, interior light, handbrake, seatbelt, clean, extinguish, own, break doors, flip (`IS_ENTITY_UPSIDEDOWN` 0 after it, as expected). Not run: burnout, power, steer bias, Jason's personal vehicle;
+Ran without fault, effect not read back: vehicle lights, full beam, hazards, interior light, handbrake, seatbelt,
+clean, extinguish, own, break doors, flip, engine on / off (no getter is bound), power boost, steering bias;
 camera shake; next radio station; flee; no cops / trains / boats; put out fires; explosion ahead (no damage at the
-default distance); waypoint teleport (no waypoint was set).
+default distance). Waypoint teleport said "no waypoint set", as it should with none on the map; no native sets one,
+so the move itself was not run. "Replace Jason's personal vehicle" refused as Lucia, as it should (it was checked as
+Jason in an earlier pass).
 
 Two things to know when testing:
 
 - Equipping a weapon once brought up the game's "autosave failed" dialog, which pauses the game (`GET_GAME_TIMER`
   stops). Anything run after that reads as "no effect". Read the timer before and after a batch.
-- One crash (access violation in a game worker, 60 ms after no-clip on, after deleting ambient entities and one
-  under-the-map teleport) did not happen again in two replays. Cause not found.
+- Two crashes with no cause found, neither repeated on replay: one 60 ms after no-clip on (after deleting ambient
+  entities and one under-the-map teleport), one 30 ms after a teleport up in a motorbike that had been boosted into
+  a wall with a speed limit set.
+- "Enter nearest vehicle" faulted once in `SET_PED_INTO_VEHICLE` (the nearest vehicle was a motorbike lying on its
+  side); the game went on. A boost on a motorbike throws the rider off.
+- A parked vehicle that is launched stops being the nearest one: read it back by its own handle.
 
 ## 4. Against the GTA V NativeTrainer
 
