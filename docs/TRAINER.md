@@ -51,7 +51,7 @@ time, and SEH around every call.
 | Category | Features | Experimental |
 |---|---|---|
 | Player | 48 | 15 |
-| Weapons | 16 | 6 |
+| Weapons | 16 | 4 |
 | Vehicle | 35 | 7 |
 | Spawn | 18 | 6 |
 | Teleport | 19 | 1 |
@@ -59,12 +59,11 @@ time, and SEH around every call.
 | Weather | 9 | 1 |
 | World | 23 | 3 |
 | Misc | 16 | 3 |
-| **Total** | **193** | **42** |
+| **Total** | **193** | **40** |
 
-Eight features are blocked outright: they stay in the menu, are never run, and the label says why. Two are the
-give-weapon features (§5). The other six were tried in the running game on 2026-12-06 and cannot work
-(see "Checked in the running game (2026-12-06)" below): max health, jump, disable special ability, world gravity,
-vehicle alarm, burnout.
+Six features are blocked outright: they stay in the menu, are never run, and the label says why. They were
+tried in the running game on 2026-12-06 and cannot work (see "Checked in the running game (2026-12-06)"
+below): max health, jump, disable special ability, world gravity, vehicle alarm, burnout.
 
 By weakest native: 45 features rest on behaviour-checked names only, 106 on layout-corroborated names,
 2 on strictly inferred names, 39 on guide-only or loosely inferred names, and 1 on a name that
@@ -110,7 +109,7 @@ Nearby entities come from the host's pool walk (`world_get_all`), not from a nat
 | Set wanted level | `VI_RAISE_PLAYER_WANTED_LEVEL(ped, level)` (`0x3E91DB0`) | Reaches the only script-side writer of the wanted score and level besides the clear native. It only raises, so the trainer clears first. No effect seen in game yet (below) |
 | Vitals | `VI_SET_PED_VITAL`, `VI_GET_PED_VITAL`, `VI_GET_PED_VITAL_MAX` | Six per-ped pools `{current, max}`; lowering one goes through the damage path. The game's own "restore" script sets all six to max, which is what "Restore all vitals" does. Which index is armour is not known |
 | Spawn vehicle / ped / object | `VI_CREATE_VEHICLE_ASYNC`, `VI_CREATE_PED_ASYNC`, `VI_CREATE_OBJECT_ASYNC` | Async creators found at the layout positions of `CreateVehicle`, `CreatePed`, `CreateObject`. Blocked: see §5 |
-| Give weapon | `VI_GIVE_ITEM_TO_PED_ASYNC` | 48-byte item block as scripts fill it (item hash, count, reason hash, flag). The native accepted it in game; blocked for the task type, see §5 |
+| Give weapon | `VI_GIVE_ITEM_TO_PED_ASYNC` | 48-byte item block as scripts fill it (item hash, count mode, count, reason hash, flag), through a script wrapper the core builds (§5). Checked in game |
 | Gravity level | `SET_GRAVITY_LEVEL` | Stores one int in a global; sits where `CommandSetGravityLevel` sorts |
 | Police ignore player | `SET_POLICE_IGNORE_PLAYER` (`0x3E90FF0`) | Flag 6 of the script-owned ped flag set; freeze = 0, invincible = 1, collision = 2, visible = 3, everyone ignores = 7 use the same two functions |
 
@@ -160,6 +159,7 @@ from `shvi\trainer_cmd.txt` and checked with a getter, a position, a screenshot 
 | Steering bias | Set once, it was gone the next frame | Applied every frame while not 0 |
 | Any repeated `SET_ENTITY_COORDS` (teleports, launch, no-clip) | The native waits with no time limit for the entity's update jobs (`0x14542C600`). On a plugin tick a pending job does not finish while the tick waits: the thread stayed in `WaitForSingleObject` and the game's watchdog ended the game 30 s later. About one teleport in fifty, and no-clip within seconds | The core looks at the entity's jobs first and leaves the call out while one is pending, keeps the move and makes it at the start of a later tick (dropped after 3 s; the log counts them). No hang since |
 | Teleports, launch upwards, no-clip | `SET_ENTITY_COORDS` with its first flag false ends the ped's tasks on each call. Repeated quickly, that faulted inside the game's task teardown (`0x143652E11`) and the game ended in its own update of the same tasks: at the third launch, seconds into a second no-clip session, and at the tenth teleport of two a second | Every move passes the first flag true (keep tasks). 90 teleports at two a second, 18 launches and 15 no-clip sessions without a fault |
+| Give weapon, give every listed weapon | Blocked: the native needs a task type of a script program, and the block's count mode held the count | The core builds a script wrapper that passes module `native`'s own type (§5), and the block is filled as scripts fill it: 3 to 12 listed weapons |
 | Refill ammo, keep ammo full | `_REFILL_AMMO_IN_CURRENT_PED_WEAPON` left the reserve where it was (296 of 300 after four shots) | Also raises every listed ammo type with `SET_PED_AMMO_BY_TYPE`, which stops at the type's maximum: 292 to 300 |
 | Set ammo | Read as "no effect" earlier the same day | The counts were already at their maximum. Below it, 296 to 300. It never lowers |
 | Rain, wind | `SET_RAIN` and `SET_WIND_SPEED` change nothing the getters show, set once or every frame | They pick the weather that has the level: rain 0 / 0.45 / 1.0 and wind 1.5 / 9.0 / 28.3 m/s for SUNNY / THUNDERSTORM / HURRICANE |
@@ -332,9 +332,23 @@ then sees the task complete at once with no entity, and retries on later ticks. 
 calls ("ped creation gates", "owner check"). The hook now runs `script_function_call` under heap 2 by default
 on this build (`shvi\script_heap.txt` = `auto`, `0`-`2` or `off` overrides).
 
-Still blocked: **single-weapon give**. It calls its async native directly with a built-in task type, which
-crashed in runs 8 and 9. It needs the game's own script wrapper in module `native` (as peds and objects use).
-We have not located that wrapper yet. `settings.runblocked on` in an autorun or command file re-enables it for a test run.
+**Single-weapon give (2026-12-06).** Called directly with a built-in task type it crashed in runs 8 and 9, and
+module `native` has no wrapper for `VI_GIVE_ITEM_TO_PED_ASYNC` (`0x4A87F20`, 10 cells: ped, the 48-byte block,
+cancellation token, task type). But that module's type table does hold the task type the game's own callers
+pass (token `0x8C4`, the same type hash as in `lib_C3607FD5`). So the core builds a second wrapper from pieces
+of the ped wrapper: enter with 9 arguments, push them, push type `0x8C4`, call the native, return. It runs for
+the sentinel offset `0xFFFFFF02` and sits in its own 64-byte slot next to the vehicle wrapper. The trainer pins
+the returned task for 5 s.
+
+The block, as the engine reads it (`0x14192DA80`): item hash `+0x10`, count mode `+0x18` (0 = count times the
+item's standard amount, 1 = count as given, 2 = the engine's own amount), count `+0x1C`, reason hash `+0x24`,
+flag `+0x28`. The trainer first filled the mode with the count and the count with -1; scripts pass mode 2 and
+count -1, and so does the trainer now for an amount of 1.
+
+In game: `HAS_PED_GOT_WEAPON` for `0x9B877501` went from 0 to 1 after "Give the weapon selected above", and
+"Give every listed weapon" took the player from 3 to 12 listed weapons. The engine refuses some hashes at once
+(the task comes back already complete, state 5; an accepted one is in state 3): 10 of the 22 hashes first
+listed, among them the three the player already had. The log says "accepted" or "refused at once" for each.
 
 **Vehicle spawning.** We found no script wrapper for
 `VI_CREATE_VEHICLE_ASYNC` (`0x4A80260`, 14 cells), so the core builds one. It copies the ped wrapper of
@@ -413,7 +427,7 @@ definition loaded. The others return no handle.
 **Weapons without the async native.** "Give weapon collection" and "Give the largest weapon collection"
 (Weapons page) use the synchronous `_GIVE_WEAPON_COLLECTION_TO_PED`. Confirmed in game (runs 47 and 50).
 A collection replaces what the ped carries, so this route cannot add weapons one by one. Single-weapon
-give stays blocked (§5).
+give does that (§5).
 
 ## 5a. VI-Patch, with natives (2026-12-06)
 
@@ -450,7 +464,7 @@ Not possible with natives (no native reaches that state; these stay code patches
 |---|---|
 | Vehicle colours, mods, plates, extras | Looked for: the natives sorted where `SetVehicleColour…` would be all take `(Vehicle, BOOL)`. No colour or mod setter found by signature anywhere in the vehicle code regions |
 | Armour as its own value | Not a separate native. Either one of the six vitals or not present in this build |
-| Single-weapon give | Blocked (§5). The script-function call path works; it needs the game's own script wrapper |
+| Single-weapon give | Works (§5) through a wrapper the core builds; the engine refuses some item hashes at once |
 | Explosive / fire ammo, super jump, abilities, cash, HUD toggles | No native identified |
 | Display names for weapons and models | Ped and vehicle models have names, and vehicles have display names (§5, "Model names"). Object names come from a list file. Weapons: only hashes that scripts pass as literals are known, and none of them is a weapon name of vi-data's `weapons.json` |
 

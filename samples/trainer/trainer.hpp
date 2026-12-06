@@ -145,7 +145,7 @@ inline bool ModelQuery(std::string_view native, ModelKey m) {
 inline constexpr std::int32_t kTaskTypeToken = static_cast<std::int32_t>(0x8000002Eu);
 // Argument forms: where a native takes flags whose meaning is not known, the trainer passes the form shipped
 // scripts use most (tally of literal call sites, 2026-11-25). SET_WEATHER_TYPE only worked in game in that form.
-inline constexpr const char* kAsyncBlocked = "needs a script-side Task<T>: crashed the game in runs 8 and 9";
+inline constexpr const char* kGiveChecked = "2026-12-06: give every listed weapon took the player from 3 to 12 listed weapons";
 // Creation through the script wrappers (runs 10-15): with every flag zero the wrapper returns a task and
 // nothing is created; with the flags a shipped script sets, the engine allocates a pooled object and
 // faults in the allocator (0x1406728F0), because the per-thread table it registers objects in (script
@@ -327,6 +327,7 @@ public:
         StepOwnerWork();
         StepFrameHolds();
         StepCollectionScan();
+        StepGivePins();
     }
 
     // Runs an action, or applies a toggle/value that the menu just changed.
@@ -666,22 +667,47 @@ private:
             if (mx > 0.0f) A::VI_SET_PED_VITAL(ped, mx, i);
         }
     }
-    // The 48-byte item block as scripts fill it: item hash +0x10, count +0x18, -1 +0x1C,
-    // reason 0xE4DF46D5 +0x24, flag +0x28. Then the cancellation token (none) and the Task type.
-    static void GiveItem(const Ref& ped, std::uint32_t item, int count) {
-        std::uint64_t b[6] = {};
-        b[2] = item;
-        b[3] = static_cast<std::uint32_t>(count) | (0xFFFFFFFFull << 32);
-        b[4] = 0xE4DF46D5ull << 32;
-        b[5] = 1;
-        std::uint64_t task = A::VI_GIVE_ITEM_TO_PED_ASYNC(ped, b[0], b[1], b[2], b[3], b[4], b[5], 0, kTaskTypeToken);
-        LogTask("item give", item, task);
-    }
-    // What an async native handed back: a task object, or 0 when the call did nothing (unbound, faulted, refused).
-    static void LogTask(const char* what, std::uint32_t key, std::uint64_t task) {
-        char m[128];
-        std::snprintf(m, sizeof(m), "trainer: %s 0x%08X -> task 0x%llX", what, key, static_cast<unsigned long long>(task));
+    // The 48-byte item block, as the engine reads it (0x14192DA80): item hash +0x10, count mode +0x18
+    // (0 = count times the item's standard amount, 1 = count as given, 2 = the engine's own amount, which is
+    // what scripts pass with count -1), count +0x1C, reason hash +0x24 (0xE4DF46D5 in scripts), flag +0x28.
+    // Then the cancellation token (none) and the Task type.
+    // The native builds its task from a type of the calling script program, so it is not called directly
+    // (runs 8 and 9 crashed the game). The core builds a wrapper in module "native" that passes that module's
+    // own type for it and runs it for this sentinel offset. The task is pinned for a few seconds: the native
+    // holds it weakly, and the request dies with a reclaimed task (as with entity creation).
+    static constexpr std::uint32_t kGiveItemWrapper = 0xFFFFFF02u;
+    struct GivePin { std::uint64_t pin = 0; std::uint32_t until = 0; std::uint64_t task = 0; };
+    std::vector<GivePin> givePins_;
+    void GiveItem(const Ref& ped, std::uint32_t item, int count) {
+        if (!callScript_ || !pinScript_ || !unpinScript_) { Log("trainer: item give needs script calls and task pins (ABI 1.7)"); return; }
+        std::uint64_t a[9] = {};
+        a[0] = ped.lo;
+        a[1] = ped.hi;
+        a[4] = item;
+        // One: exactly what scripts pass (the engine's own amount). More: that many times the standard amount.
+        a[5] = count <= 1 ? (2ull | (0xFFFFFFFFull << 32)) : (static_cast<std::uint64_t>(static_cast<std::uint32_t>(count)) << 32);
+        a[6] = 0xE4DF46D5ull << 32;
+        a[7] = 1;
+        std::uint64_t task = 0;
+        const int rc = callScript_(0x48391B87u, kGiveItemWrapper, a, 9, &task, 1);
+        // Task state 3 is a running request; 5 at return means the engine refused it at once (the ped cannot
+        // take this item, as with 10 of the 22 listed hashes in the 2026-12-06 run).
+        std::uint64_t q[4] = {};
+        const int state = rc == SHVI_OK && task && ReadWordsAt(task, q, 4) ? static_cast<int>((q[2] >> 16) & 0xFF) : -1;
+        char m[160];
+        std::snprintf(m, sizeof(m), "trainer: item give 0x%08X -> status %d, task 0x%llX, %s", item, rc, static_cast<unsigned long long>(task),
+                      state == 5 ? "refused at once" : state == 3 ? "accepted" : "state unknown");
         Log(m);
+        if (rc != SHVI_OK || !task) return;
+        std::uint64_t pin = 0;
+        if (pinScript_(task, &pin) == SHVI_OK && pin) givePins_.push_back({pin, ctx_.nowMs + 5000, task});
+    }
+    void StepGivePins() {
+        for (std::size_t i = 0; i < givePins_.size();) {
+            if (ctx_.nowMs < givePins_[i].until) { ++i; continue; }
+            unpinScript_(givePins_[i].pin);
+            givePins_.erase(givePins_.begin() + static_cast<std::ptrdiff_t>(i));
+        }
     }
     Vec3 Ahead(const Ctx& c) {
         return Add(A::GET_ENTITY_COORDS(c.ped, true), Mul(A::GET_ENTITY_FORWARD_VECTOR(c.ped), Find("spawn.distance")->f));
@@ -1559,15 +1585,15 @@ private:
             std::uint32_t h = HashAt(kWeapons, f.i);
             if (h) A::SET_CURRENT_PED_WEAPON(c.ped, h, true, 0, false, false, 4);
         });
-        Int(C::Weapons, "weapon.givecount", "Give: count", {}, 1, 1, 10, 1, [](Ctx&, Feature&) {});
-        Action(C::Weapons, "weapon.give", "Give the weapon selected above (async)", {"VI_GIVE_ITEM_TO_PED_ASYNC"}, [this](Ctx& c, Feature&) {
+        Int(C::Weapons, "weapon.givecount", "Give: amount (1 = the game's own, more = times the standard)", {}, 1, 1, 10, 1, [](Ctx&, Feature&) {});
+        { Feature& gf = Action(C::Weapons, "weapon.give", "Give the weapon selected above", {"VI_GIVE_ITEM_TO_PED_ASYNC"}, [this](Ctx& c, Feature&) {
             std::uint32_t h = HashAt(kWeapons, Find("weapon.equip")->i);
             if (h) GiveItem(c.ped, h, Find("weapon.givecount")->i);
-        }).blocked = kAsyncBlocked;
-        Action(C::Weapons, "weapon.giveall", "Give every listed weapon (async)", {"VI_GIVE_ITEM_TO_PED_ASYNC"}, [](Ctx& c, Feature&) {
+        }); gf.scriptCall = true; gf.checked = kGiveChecked; }
+        { Feature& gf = Action(C::Weapons, "weapon.giveall", "Give every listed weapon", {"VI_GIVE_ITEM_TO_PED_ASYNC"}, [this](Ctx& c, Feature&) {
             for (const auto& w : kWeapons)
                 if (w.hash) GiveItem(c.ped, w.hash, 1);
-        }).blocked = kAsyncBlocked;
+        }); gf.scriptCall = true; gf.checked = kGiveChecked; }
         Choice(C::Weapons, "weapon.ammotype", "Ammo type", {}, kAmmoTypes, [](Ctx&, Feature&) {});
         // In game the native only raises the count and stops at the type's maximum: 0 -> 37 -> 60 took, 60 -> 10
         // did not, 250 gave 100. To lower, remove all ammo first.

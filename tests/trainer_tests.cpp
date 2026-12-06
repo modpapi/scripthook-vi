@@ -428,17 +428,32 @@ void TestSetWantedAndVitals() {
 
 void TestAsyncFeaturesAreBlocked() {
     // Runs 8 and 9 (2026-11-25): the async natives need a script program's Task<T>; both built-in tokens
-    // took the game down. The item-give features stay registered, are never run, and say why. (Vehicles left
-    // this list once the core could build their script wrapper.)
+    // took the game down. So the item-give features never call the native themselves: they go through the
+    // wrapper the core builds in module "native" (sentinel 0xFFFFFF02), and pin the task it returns.
     Fixture fx;
+    static int calls, pins;
+    static std::vector<std::uint64_t> args;
+    calls = pins = 0; args.clear();
+    fx.t.SetScriptCall([] { return true; }, [](std::uint32_t prog, std::uint32_t off, const std::uint64_t* a, std::uint32_t n,
+                                             std::uint64_t* ret, std::uint32_t retc) {
+        CHECK(prog == 0x48391B87u && off == 0xFFFFFF02u && n == 9 && retc == 1);
+        args.assign(a, a + n); ++calls; *ret = 0x1234; return SHVI_OK;
+    });
+    fx.t.SetPin([](std::uint64_t task, std::uint64_t* pin) { CHECK(task == 0x1234); ++pins; *pin = 7; return SHVI_OK; },
+                [](std::uint64_t) { return SHVI_OK; });
+    fx.t.Refresh();
     for (const char* id : {"weapon.give", "weapon.giveall"}) {
         trainer::Feature* f = fx.t.Find(id);
-        CHECK(f && f->blocked && !f->available && !fx.t.Usable(*f));
-        CHECK(fx.t.Label(*f).rfind("[blocked] ", 0) == 0);
-        CHECK(!fx.t.Activate(*f));
+        CHECK(f && !f->blocked && f->checked && f->available && fx.t.Usable(*f));
+    }
+    CHECK(fx.t.Activate("weapon.give"));
+    CHECK(calls == 1 && pins == 1 && args.size() == 9);
+    if (args.size() == 9) {
+        CHECK(args[2] == 0 && args[3] == 0 && (args[4] & 0xFFFFFFFFu) != 0 && (args[4] >> 32) == 0);
+        CHECK(args[5] == (2ull | (0xFFFFFFFFull << 32)));  // the engine's own amount, as scripts pass it
+        CHECK(args[6] == (0xE4DF46D5ull << 32) && args[7] == 1 && args[8] == 0);
     }
     CHECK(Count("VI_GIVE_ITEM_TO_PED_ASYNC") == 0 && Count("VI_CREATE_VEHICLE_ASYNC") == 0);
-    CHECK(!g_log.empty() && g_log.back().rfind("blocked: ", 0) == 0);
     // the model list itself still works (the player-model feature uses it)
     fx.t.SetModelList({"# comment", "0x1234ABCD", "adder"});
     CHECK(fx.t.Find("spawn.model")->options.size() == 2);
@@ -622,7 +637,6 @@ void TestVehicleSpawnUsesScriptAndPinOnly() {
         CHECK(f && !f->blocked && f->checked && f->available && fx.t.Usable(*f));
         CHECK(fx.t.Label(*f).rfind("[blocked] ", 0) != 0);
     }
-    CHECK(fx.t.Find("weapon.give")->blocked && fx.t.Find("weapon.giveall")->blocked);
     fx.api.script_object_pin = nullptr;
     fx.api.script_object_unpin = nullptr;
     CHECK(fx.t.Activate("spawn.vehicle")); // No pin API: refuse before script call.

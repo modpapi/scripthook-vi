@@ -317,7 +317,8 @@ native.
 - **Giving weapons** goes through the inventory. `_GIVE_WEAPON_COLLECTION_TO_PED(ped, collection, 0x066532DD)`
   is the common call (610 sites; `0x066532DD` is `LoadOut`). A single item is
   `VI_GIVE_ITEM_TO_PED_ASYNC(ped, 48-byte block, cancellation token, task type)` (`0x4A87F20`, 231
-  sites): item hash `+0x10`, count `+0x18`, `-1` `+0x1C`, reason hash `0xE4DF46D5` `+0x24`, flag `+0x28`.
+  sites): item hash `+0x10`, count mode `+0x18` (0 = times the standard amount, 1 = as given, 2 = the engine's
+  own amount, which scripts pass), count `+0x1C` (`-1` with mode 2), reason hash `0xE4DF46D5` `+0x24`, flag `+0x28`.
 - **Wanted level** comes from a wanted score (player info `+24360`, level `+24364`). Scripts raise
   it with `VI_RAISE_PLAYER_WANTED_LEVEL(ped, level)` (`0x3E91DB0`). Nothing sets it downwards except the
   clear native.
