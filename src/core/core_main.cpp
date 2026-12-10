@@ -1,5 +1,5 @@
 // shvi_core.dll: wires the generic core to a game profile and exposes the
-// C ABI to plugins. Started by the proxy loader on its own thread (never
+// C ABI to plugins. Always started on a thread of its own or the host's (never
 // under the loader lock).
 //
 // Game folder layout:
@@ -14,6 +14,15 @@
 //
 // Runner layout (a runner such as larp maps the game itself): the same files sit next to the
 // runner exe, with a proxy it imports (xinput1_4.dll for larp) in place of dinput8.dll.
+//
+// Mods-folder layout (a layer that loads every DLL in its mods folder: VIctory and its forks,
+// darner, larp): only the core sits in the folder the layer scans; its files go one level down,
+// where the layer does not look. DllMain starts a thread that waits for the title image.
+//   <mods>\shvi_core.dll               this
+//   <mods>\shvi\shvi.log, shvi\plugins\*.asi, shvi\natives\, ...   as under <game>\shvi above
+//
+// Started by: the proxy loader (shvi_core_start), a patched VIctory (victory_on_title_mapped) or
+// the mods-folder thread; the first to claim StartOnce wins.
 #include "callbacks.h"
 #include "crash/crash_guard.h"
 #include "crossmap.h"
@@ -34,6 +43,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <cwctype>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -766,12 +776,15 @@ int FinishStart(std::unique_ptr<Core> core, pe::Module exe, ResolveResult rr, st
 // Proxy: the process image is the game. Hosted: the host (VIctory) calls us before title code
 // runs, so Resolve runs once here and a Retry finishes on a background thread instead of
 // blocking the host. Runner: a runner (larp) mapped the title itself and the log is open.
-enum class StartKind { Proxy, Hosted, Runner };
+// ModsFolder: a layer loaded us from its mods folder; like Runner, on our own thread, the log
+// open, and title code may already run.
+enum class StartKind { Proxy, Hosted, Runner, ModsFolder };
 
 const char* StartKindName(StartKind kind) {
     switch (kind) {
     case StartKind::Hosted: return "hosted";
     case StartKind::Runner: return "runner";
+    case StartKind::ModsFolder: return "mods-folder";
     default: return "proxy";
     }
 }
@@ -814,7 +827,7 @@ int Start(HostInfo hostIn, StartKind kind) {
     HostInfo& host = core->host;
 
     CreateDirectoryW(host.shviDir.c_str(), nullptr);
-    if (kind != StartKind::Runner) log::Init(host.shviDir + L"\\shvi.log");
+    if (kind == StartKind::Proxy || kind == StartKind::Hosted) log::Init(host.shviDir + L"\\shvi.log");
     SHVI_LOG("ScriptHook VI core, ABI %d.%d. Host %s %s (%s start)", SHVI_ABI_MAJOR, SHVI_ABI_MINOR,
              Narrow(host.exeName).c_str(), host.version.ToString().c_str(), StartKindName(kind));
     StartCrashReports(host, kind);
@@ -887,11 +900,12 @@ std::wstring CoreDir() {
     return slash == std::wstring::npos ? std::wstring() : path.substr(0, slash);
 }
 
-// Set when shvi_core_start or victory_on_title_mapped has taken the one start of this process.
+// Set when shvi_core_start, victory_on_title_mapped or the mods-folder thread has taken the one
+// start of this process.
 std::atomic<bool> g_startClaimed{false};
 
-// shvi_core_start and victory_on_title_mapped share one start per process. Nothing may wait
-// for a long time inside it: the other caller would block behind the wait.
+// shvi_core_start, victory_on_title_mapped and the mods-folder thread share one start per process.
+// Nothing may wait for a long time inside it: the other caller would block behind the wait.
 int StartOnce(int (*start)(const void*), const void* arg) {
     static std::once_flag once;
     static int rc = SHVI_E_NOT_READY;
@@ -976,6 +990,126 @@ int ProxyStart() {
         &host);
 }
 
+// ---- mods-folder start: an unpatched VIctory, a VIctory fork or darner loads every DLL in its
+// mods folder; nobody calls shvi_core_start or victory_on_title_mapped.
+
+// The Xbox build's CodeView record names this PDB, whatever the layer calls the module; VIctory
+// and its forks load the title as victory-image-<hash>.dll, darner as darner-image-<hash>.dll.
+// Under 64 MB: only the title's own DLLs (Bink, XCurl, ...) are loaded so far.
+title::GameImageRule ModsFolderImageRule() {
+    return {{"game_scarlett_master.pdb"}, {L"victory-image-", L"darner-image-"}, 64u << 20};
+}
+
+// <mods>\shvi_core.dll keeps its files in <mods>\shvi: the layer loads only files directly in the
+// mods folder, so the plugins in <mods>\shvi\plugins stay ours to load.
+std::wstring ModsShviDir() { return CoreDir() + L"\\shvi"; }
+
+// The title's path for the profile match and the log: the exe the layer's command line names
+// (VIctory: `victory.exe run <game>\game_scarlett_master.exe`), else the exe the image's PDB was
+// linked for. The module's own name is the layer's (victory-image-<hash>.dll) and no profile knows it.
+std::wstring TitlePathFor(const title::LoadedImage& img, const std::optional<title::TitleFile>& arg) {
+    if (arg) return arg->path;
+    std::wstring fromPdb = title::ExeNameFromPdb(img.pdbPath);
+    return fromPdb.empty() ? img.name : fromPdb;
+}
+
+// Waits until the layer has the title in memory. Runs outside StartOnce on our own thread, and
+// stops waiting once another start has claimed the process.
+int FindTitleInModsFolder(HostInfo* out) {
+    constexpr DWORD kPollMs = 100;
+    constexpr DWORD kSettleMs = 1000;
+    constexpr DWORD kTimeoutMs = 10 * 60 * 1000;
+    if (g_startClaimed.load(std::memory_order_acquire)) return SHVI_E_NOT_READY;
+    std::wstring shviDir = ModsShviDir();
+    CreateDirectoryW(shviDir.c_str(), nullptr);
+    log::Init(shviDir + L"\\shvi.log");
+    wchar_t buf[MAX_PATH * 2];
+    DWORD n = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
+    SHVI_LOG("ScriptHook VI core, ABI %d.%d. Loaded from a mods folder by %s; waiting for the title image",
+             SHVI_ABI_MAJOR, SHVI_ABI_MINOR, Narrow(std::wstring(buf, n)).c_str());
+
+    // A runner such as larp maps the title without the Windows loader, so no module shows it; it
+    // names the title on its command line, as for the runner start.
+    std::optional<title::TitleFile> file;
+    for (const auto& arg : title::ExeArguments(GetCommandLineW())) {
+        if (!AnyProfileMatches(arg)) continue;
+        if ((file = title::ReadTitleFile(arg))) break;
+    }
+    const title::GameImageRule rule = ModsFolderImageRule();
+    std::uintptr_t base = 0, seen = 0;
+    std::wstring path;
+    DWORD waited = 0, seenAt = 0;
+    for (; waited < kTimeoutMs; waited += kPollMs) {
+        if (g_startClaimed.load(std::memory_order_acquire)) {
+            SHVI_LOG("another start took over; no longer waiting for the title");
+            return SHVI_E_NOT_READY;
+        }
+        if (auto img = title::PickGameImage(title::LoadedImages(), rule)) {
+            // The loader lists a module while it still maps it: take the image once it stayed put.
+            if (img->base != seen) {
+                seen = img->base;
+                seenAt = waited;
+            } else if (waited - seenAt >= kSettleMs) {
+                base = seen;
+                path = TitlePathFor(*img, file);
+                SHVI_LOG("title image: module %s at %p, %u MB, PDB %s", Narrow(img->name).c_str(),
+                         reinterpret_cast<void*>(base), img->sizeOfImage >> 20,
+                         img->pdbPath.empty() ? "(none)" : img->pdbPath.c_str());
+                break;
+            }
+        } else if (file) {
+            base = title::FindRunningTitle(*file);
+            if (base) {
+                path = file->path;
+                SHVI_LOG("title %s mapped by the runner at %p with imports bound", Narrow(path).c_str(),
+                         reinterpret_cast<void*>(base));
+                break;
+            }
+        }
+        Sleep(kPollMs);
+    }
+    if (!base) {
+        SHVI_LOG("no title image (a module naming game_scarlett_master.pdb, or victory-image-* / darner-image-*, "
+                 "of 64 MB or more) after %lu s; staying inert", waited / 1000);
+        return SHVI_E_UNSUPPORTED;
+    }
+    SHVI_LOG("title found after %lu ms; starting as %s", waited, Narrow(path).c_str());
+    *out = HostInfoFromTitle(reinterpret_cast<HMODULE>(base), path);
+    out->shviDir = shviDir;
+    return SHVI_OK;
+}
+
+DWORD WINAPI ModsFolderThread(LPVOID) {
+    // Layers keep their mods loaded, but a FreeLibrary must never pull this code from under us.
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                       reinterpret_cast<LPCWSTR>(&ModsFolderThread), &self);
+    HostInfo host;
+    if (FindTitleInModsFolder(&host) != SHVI_OK) return 0;
+    // On a lost race StartOnce hands back the winner's result.
+    return static_cast<DWORD>(StartOnce(
+        [](const void* p) { return Start(*static_cast<const HostInfo*>(p), StartKind::ModsFolder); }, &host));
+}
+
+// From DllMain: does a mods folder load us? The proxy loader (and the runner layout) load
+// <dir>\shvi\shvi_core.dll and call shvi_core_start; a patched VIctory loads the DLLs named in
+// VICTORY_LOAD_DLLS and calls victory_on_title_mapped. Then the start comes from them.
+bool LoadedFromModsFolder(HINSTANCE self) {
+    wchar_t buf[MAX_PATH * 2];
+    DWORD n = GetModuleFileNameW(self, buf, static_cast<DWORD>(std::size(buf)));
+    if (n == 0 || n >= std::size(buf)) return false;
+    std::wstring dir = ParentDir(std::wstring(buf, n));
+    auto slash = dir.find_last_of(L"\\/");
+    if (_wcsicmp(dir.c_str() + (slash == std::wstring::npos ? 0 : slash + 1), L"shvi") == 0) return false;
+    if (DWORD len = GetEnvironmentVariableW(L"VICTORY_LOAD_DLLS", nullptr, 0)) {
+        std::wstring list(len, L'\0');
+        list.resize(GetEnvironmentVariableW(L"VICTORY_LOAD_DLLS", list.data(), len));
+        for (auto& c : list) c = static_cast<wchar_t>(std::towlower(c));
+        if (list.find(L"shvi_core.dll") != std::wstring::npos) return false;
+    }
+    return true;
+}
+
 }  // namespace
 // Called by the profile on the game's script tick thread, never while a tick callback or a
 // script fiber runs on it (the invoker's Begin/Push/Call state is not reentrant).
@@ -1016,4 +1150,13 @@ extern "C" __declspec(dllexport) int __cdecl victory_on_title_mapped(const shvi:
 
 extern "C" __declspec(dllexport) const shvi_api* shvi_get_api(std::uint32_t abiMajor) {
     return abiMajor == SHVI_ABI_MAJOR ? &shvi::g_api : nullptr;
+}
+
+// Mods-folder start: a layer that loads every DLL in its mods folder calls nothing of ours, so
+// a thread waits for the title. Never wait here, under the loader lock.
+BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH && shvi::LoadedFromModsFolder(inst)) {
+        if (HANDLE t = CreateThread(nullptr, 0, &shvi::ModsFolderThread, nullptr, 0, nullptr)) CloseHandle(t);
+    }
+    return TRUE;
 }
