@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs the shvi CLI (a single binary) into ~/.shvi/bin and the matching ScriptHook VI SDK.
 #   curl -fsSL https://github.com/modpapi/scripthook-vi/releases/latest/download/install.sh | bash
-#   ... | bash -s -- --version 0.2.0          a specific release
+#   ... | bash -s -- --version 0.1.0          a specific release
 # Env: SHVI_REPO (owner/name), SHVI_HOME (default ~/.shvi).
 set -euo pipefail
 

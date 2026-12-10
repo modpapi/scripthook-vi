@@ -32,3 +32,16 @@ These rules apply to the contributions that we accept. They do not add condition
 - Support story mode and offline use only.
 - Do not add game files, decompiled game code or encryption keys.
 - Do not add code that bypasses anti-cheat or DRM systems.
+
+## Release a version
+
+Releases are made by CI when a version bump reaches `main`:
+
+1. In a pull request, set the new version in both `project(scripthook_vi VERSION x.y.z)` in `CMakeLists.txt`
+   and `"version"` in `tools/shvi-cli/package.json`. The two must match.
+2. Add a `## [x.y.z] - <date>` section at the top of `CHANGELOG.md`. It becomes the release notes.
+3. Merge. `.github/workflows/release.yml` runs CI, builds the player zips, the SDK and the CLI, tags
+   `vx.y.z` on the merge commit and publishes the release.
+
+A push to `main` whose version already has a release publishes nothing. To rebuild the assets of a
+release, run the release workflow by hand on `main`.

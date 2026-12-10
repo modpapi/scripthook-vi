@@ -1,6 +1,6 @@
 # Installs the shvi CLI (a single exe) into ~\.shvi\bin and the matching ScriptHook VI SDK.
 #   irm https://github.com/modpapi/scripthook-vi/releases/latest/download/install.ps1 | iex
-#   & ([scriptblock]::Create((irm <url>/install.ps1))) -Version 0.2.0      a specific release
+#   & ([scriptblock]::Create((irm <url>/install.ps1))) -Version 0.1.0      a specific release
 # Env: SHVI_REPO (owner/name), SHVI_HOME (default ~\.shvi).
 param([string]$Version = "")
 $ErrorActionPreference = "Stop"

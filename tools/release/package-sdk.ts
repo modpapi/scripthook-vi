@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Assembles the ScriptHook VI SDK release: dist/shvi-sdk-<version>.tar.gz and .zip.
 //
-//   bun tools/release/package-sdk.ts --version 0.2.0 [--win64-runtime <cmake install prefix>]
+//   bun tools/release/package-sdk.ts --version 0.1.0 [--win64-runtime <cmake install prefix>]
 //                                    [--ps5-loader <shvi_loader.elf>] [--out dist]
 //
 // The SDK is the subset of this repo a mod build needs (headers, CMake, the portable engine, the PS5

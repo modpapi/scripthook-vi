@@ -1,33 +1,80 @@
-# On a v* tag: run CI, then publish the SDK (tar.gz + zip, with the prebuilt PC runtime and the PS5
-# loader), the shvi CLI as single binaries for Windows / Linux / macOS, and the install scripts.
+# Publishes a GitHub release when main carries a version that has no release yet.
+#
+# The version lives in two places that must agree: project(VERSION) in CMakeLists.txt and
+# tools/shvi-cli/package.json. Bump both in the pull request, add a "## [x.y.z]" section to
+# CHANGELOG.md, and merge: this workflow then runs CI, builds every package, tags v<x.y.z> on the merge
+# commit and publishes the release with that changelog section as its notes. A push to main whose
+# version is already released does nothing. Pushing a v* tag by hand, or running the workflow by hand,
+# (re)publishes that version.
+#
+# Assets: player zips (mods folder, game folder, runner, PS5), the SDK (tar.gz + zip, with the prebuilt
+# PC runtime and the PS5 loader), the shvi CLI for Windows / Linux / macOS, the install scripts, and
+# SHA256SUMS.txt.
 name: release
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      release: ${{ steps.v.outputs.release }}
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version, and whether it is released yet
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cli="$(jq -r .version tools/shvi-cli/package.json)"
+          cmake="$(sed -nE 's/^project\(scripthook_vi VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)"
+          if [ "$cli" != "$cmake" ]; then
+            echo "::error::tools/shvi-cli/package.json says $cli, CMakeLists.txt says $cmake" >&2; exit 1
+          fi
+          version="$cli"; tag="v$version"
+          if [ "${{ github.ref_type }}" = tag ] && [ "${{ github.ref_name }}" != "$tag" ]; then
+            echo "::error::tag ${{ github.ref_name }} != version $version" >&2; exit 1
+          fi
+          if ! grep -qF "## [$version]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## [$version]' section" >&2; exit 1
+          fi
+          release=true
+          if [ "${{ github.event_name }}" = push ] && [ "${{ github.ref_type }}" = branch ] \
+             && gh release view "$tag" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            release=false
+            echo "$tag is already released; nothing to do"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
   ci:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
     uses: ./.github/workflows/ci.yml
 
   package:
-    needs: ci
+    needs: [plan, ci]
     runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-      - name: Version from the tag must match the CLI
-        id: v
-        run: |
-          tag="${{ github.ref_name }}"
-          version="${tag#v}"
-          cli="$(jq -r .version tools/shvi-cli/package.json)"
-          if [ "$version" != "$cli" ]; then echo "tag $tag != tools/shvi-cli/package.json $cli" >&2; exit 1; fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           name: win64-runtime
@@ -36,17 +83,15 @@ jobs:
         with:
           name: ps5-elfs
           path: artifacts/ps5
+      - name: Player packages
+        run: bash tools/release/package-players.sh --version "$VERSION" --win64 artifacts/win64 --ps5 artifacts/ps5 --out dist
       - name: SDK archives
         run: |
-          bun tools/release/package-sdk.ts --version "${{ steps.v.outputs.version }}" \
+          bun tools/release/package-sdk.ts --version "$VERSION" \
             --win64-runtime artifacts/win64 --ps5-loader artifacts/ps5/shvi_loader.elf --out dist
-      - name: Sample mods as player packages
-        run: |
-          mkdir -p dist/samples
-          cd artifacts/ps5 && zip -q "../../dist/samples/samples-ps5-${{ steps.v.outputs.version }}.zip" *.elf && cd ../..
-          cd artifacts/win64/game && zip -qr "../../../dist/samples/samples-pc-${{ steps.v.outputs.version }}.zip" shvi/plugins && cd ../../..
       - name: CLI binaries
         run: |
+          mkdir -p dist/cli
           for t in windows-x64 linux-x64 darwin-x64 darwin-arm64; do
             ext=""; [ "$t" = windows-x64 ] && ext=".exe"
             bun build tools/shvi-cli/src/cli.ts --compile --minify --target="bun-$t" --outfile "dist/cli/shvi-$t$ext"
@@ -55,16 +100,42 @@ jobs:
       - name: Checksums
         run: |
           cd dist
-          sha256sum shvi-sdk-*.tar.gz shvi-sdk-*.zip cli/* samples/* > SHA256SUMS.txt
+          sha256sum scripthook-vi-*.zip shvi-sdk-*.tar.gz shvi-sdk-*.zip cli/* | sed 's#  cli/#  #' > SHA256SUMS.txt
           cat SHA256SUMS.txt
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk -v h="## [$VERSION]" '
+            index($0, h) == 1 { on = 1; next }
+            on && index($0, "## [") == 1 { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          {
+            echo
+            echo "## Install"
+            echo
+            echo "Download the zip for your setup and follow \`INSTALL.txt\` inside it, or the"
+            echo "[install guide](https://github.com/${{ github.repository }}/blob/$TAG/README.md#install)."
+            echo
+            echo "| Zip | For |"
+            echo "|---|---|"
+            echo "| \`scripthook-vi-$VERSION-mods-folder.zip\` | Xbox exe 1.0.2.1 under an unpatched VIctory, a VIctory fork, darner or larp (recommended) |"
+            echo "| \`scripthook-vi-$VERSION-game-folder.zip\` | VIctory with \`load_host_dlls.patch\`; the future PC build |"
+            echo "| \`scripthook-vi-$VERSION-runner.zip\` | Next to a runner exe that maps the game itself |"
+            echo "| \`scripthook-vi-$VERSION-ps5.zip\` | Jailbroken PS5, game 01.002.001 |"
+            echo "| \`shvi-sdk-$VERSION.zip\` / \`.tar.gz\`, \`shvi-*\` | SDK and CLI for mod authors |"
+            echo
+            echo "Story mode only. Stay offline. You need your own legal copy of the game."
+          } >> notes.md
+          cat notes.md
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="${{ steps.v.outputs.tag }}"
-          files=(dist/shvi-sdk-*.tar.gz dist/shvi-sdk-*.zip dist/cli/* dist/samples/* dist/SHA256SUMS.txt)
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "${files[@]}" --clobber
+          files=(dist/scripthook-vi-*.zip dist/shvi-sdk-*.tar.gz dist/shvi-sdk-*.zip dist/cli/* dist/SHA256SUMS.txt)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+            gh release edit "$TAG" --notes-file notes.md
           else
-            gh release create "$tag" "${files[@]}" --title "ScriptHook VI $tag" --generate-notes --prerelease
+            gh release create "$TAG" "${files[@]}" --target "$GITHUB_SHA" \
+              --title "ScriptHook VI $TAG" --notes-file notes.md --latest
           fi
