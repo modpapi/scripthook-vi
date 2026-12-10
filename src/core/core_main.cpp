@@ -413,6 +413,15 @@ int ApiScriptContextLeave() {
     return g->profile->LeaveScriptContext();
 }
 
+// ABI 1.11 (stubs until each is implemented).
+int ApiInputBlock(std::uint32_t /*flags*/) { return SHVI_E_UNSUPPORTED; }
+int ApiNotify(const char* /*utf8*/, std::int32_t /*durationMs*/) { return SHVI_E_UNSUPPORTED; }
+int ApiTextureLoad(void* /*module*/, const char* /*utf8Path*/, std::uint32_t* id) {
+    if (id) *id = 0;
+    return SHVI_E_UNSUPPORTED;
+}
+int ApiDrawImage(std::uint32_t, float, float, float, float, std::uint32_t) { return SHVI_E_UNSUPPORTED; }
+
 // ABI 1.4: each plugin registration is its own overlay callback (a trampoline with
 // {fn, user} as its user pointer), so a faulting plugin is dropped alone. Entries
 // are never freed: a present in flight on this thread may still hold one.
@@ -506,6 +515,7 @@ const shvi_api g_api = {
     ApiScriptContextEnter, ApiScriptContextLeave,                              // 1.9
     ApiScriptNativeTask, ApiScriptTaskIsCompleted,                             // 1.9
     ApiScriptOwnerTick,                                                        // 1.10
+    ApiInputBlock, ApiNotify, ApiTextureLoad, ApiDrawImage,                    // 1.11
 };
 
 // ------------------------------------------------------------------ startup

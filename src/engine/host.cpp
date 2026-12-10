@@ -134,6 +134,11 @@ struct HostAbi {
     }
     static int ScriptTaskIsCompleted(std::uint64_t, std::int32_t*) { return SHVI_E_UNSUPPORTED; }
     static int ScriptOwnerTick() { return SHVI_OK; }  // no game scripts here: nothing to wait for
+    // ABI 1.11: no screen or input here.
+    static int InputBlock(std::uint32_t) { return SHVI_E_UNSUPPORTED; }
+    static int Notify(const char*, std::int32_t) { return SHVI_E_UNSUPPORTED; }
+    static int TextureLoad(void*, const char*, std::uint32_t*) { return SHVI_E_UNSUPPORTED; }
+    static int DrawImage(std::uint32_t, float, float, float, float, std::uint32_t) { return SHVI_E_UNSUPPORTED; }
 };
 
 Host::Host(HostConfig cfg)
@@ -176,6 +181,10 @@ Host::Host(HostConfig cfg)
     api_.script_native_task = &HostAbi::ScriptNativeTask;
     api_.script_task_is_completed = &HostAbi::ScriptTaskIsCompleted;
     api_.script_owner_tick = &HostAbi::ScriptOwnerTick;
+    api_.input_block = &HostAbi::InputBlock;
+    api_.notify = &HostAbi::Notify;
+    api_.texture_load = &HostAbi::TextureLoad;
+    api_.draw_image = &HostAbi::DrawImage;
 }
 
 Host::~Host() {

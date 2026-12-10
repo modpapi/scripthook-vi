@@ -299,5 +299,22 @@ inline int script_owner_tick() {
     const shvi_api* a = api();
     return SHVI_API_HAS(a, script_owner_tick) ? a->script_owner_tick() : SHVI_OK;
 }
+// ABI 1.11. Each answers SHVI_E_UNSUPPORTED on a host without the function.
+inline int input_block(std::uint32_t flags) {
+    const shvi_api* a = api();
+    return SHVI_API_HAS(a, input_block) ? a->input_block(flags) : SHVI_E_UNSUPPORTED;
+}
+inline int notify(const char* utf8, std::int32_t duration_ms = 0) {
+    const shvi_api* a = api();
+    return SHVI_API_HAS(a, notify) ? a->notify(utf8, duration_ms) : SHVI_E_UNSUPPORTED;
+}
+inline int texture_load(const char* utf8_path, std::uint32_t* id) {
+    const shvi_api* a = api();
+    return SHVI_API_HAS(a, texture_load) ? a->texture_load(SHVI_THIS_MODULE, utf8_path, id) : SHVI_E_UNSUPPORTED;
+}
+inline int draw_image(std::uint32_t id, float x, float y, float w, float h, std::uint32_t rgba = 0xFFFFFFFFu) {
+    const shvi_api* a = api();
+    return SHVI_API_HAS(a, draw_image) ? a->draw_image(id, x, y, w, h, rgba) : SHVI_E_UNSUPPORTED;
+}
 
 }  // namespace shvi

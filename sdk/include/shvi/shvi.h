@@ -59,7 +59,7 @@ extern "C" {
 #endif
 
 #define SHVI_ABI_MAJOR 1
-#define SHVI_ABI_MINOR 10
+#define SHVI_ABI_MINOR 11
 
 #define SHVI_OK               0
 #define SHVI_E_INVALID_ARG   -1
@@ -67,6 +67,10 @@ extern "C" {
 #define SHVI_E_BLOCKED       -3 /* online guard latched */
 #define SHVI_E_UNSUPPORTED   -4
 #define SHVI_E_ABI_MISMATCH  -5
+
+/* ABI 1.11 input_block flags */
+#define SHVI_INPUT_BLOCK_KEYBOARD 0x1u
+#define SHVI_INPUT_BLOCK_PAD_NAV  0x2u
 
 typedef void (*shvi_script_fn)(void* user);
 typedef void (*shvi_keyboard_fn)(uint32_t vk, int is_down, void* user);
@@ -265,6 +269,29 @@ typedef struct shvi_api {
        SHVI_OK (it can take a second or two). Script callbacks only.
        Check SHVI_API_HAS(api, script_owner_tick). */
     int       (*script_owner_tick)(void);
+    /* --- ABI 1.11 ------------------------------------------------------ */
+    /* Keeps input from the game for this frame only: call it on every tick
+       the menu is open. flags: SHVI_INPUT_BLOCK_KEYBOARD (every key the game
+       reads), SHVI_INPUT_BLOCK_PAD_NAV (the pad's d-pad, A and B; the sticks
+       still reach the game). The plugin's own keyboard callbacks still get
+       every key. A block lapses on its own when ticks stop (pause, loading).
+       SHVI_E_UNSUPPORTED where the host can't block (input it never sees).
+       Check SHVI_API_HAS(api, input_block). */
+    int       (*input_block)(uint32_t flags);
+    /* Shows a short message in a corner of the screen for duration_ms
+       (<= 0: the host's default, about 4.5 s); a few stay on screen, the
+       oldest goes first. UTF-8. Any thread. Check SHVI_API_HAS(api, notify). */
+    int       (*notify)(const char* utf8, int32_t duration_ms);
+    /* Loads a PNG, JPEG or BMP image for draw_image. module: SHVI_THIS_MODULE
+       (the texture belongs to it: freed when it is unloaded). A relative path
+       is relative to the plugin's own folder. *id receives the texture id. Any thread; the image is decoded
+       later, by the renderer. Check SHVI_API_HAS(api, texture_load). */
+    int       (*texture_load)(void* module, const char* utf8_path, uint32_t* id);
+    /* Draws a texture this frame, like UI_DRAW_RECT: x, y, w, h are 0..1 of
+       the screen, top-left; h <= 0 keeps the image's aspect ratio. rgba
+       tints it (0xFFFFFFFF: as is; the low byte is the opacity).
+       Script and tick callbacks only. Check SHVI_API_HAS(api, draw_image). */
+    int       (*draw_image)(uint32_t id, float x, float y, float w, float h, uint32_t rgba);
 } shvi_api;
 
 /* Plugin entry points (exported by the plugin with these exact C names). */

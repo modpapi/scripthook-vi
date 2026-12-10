@@ -353,7 +353,11 @@ TEST(invoker_has_mapped_and_abi_1_5) {
     CHECK(offsetof(shvi_api, script_object_pin) == offsetof(shvi_api, script_function_call) + sizeof(void*));  // 1.7 follows
     CHECK(offsetof(shvi_api, hud_subtitle_show) == offsetof(shvi_api, script_object_unpin) + sizeof(void*));  // 1.8 follows
     CHECK(offsetof(shvi_api, script_owner_tick) == offsetof(shvi_api, script_task_is_completed) + sizeof(void*));  // 1.10 follows
-    CHECK(SHVI_ABI_MINOR >= 10 && sizeof(shvi_api) == offsetof(shvi_api, script_owner_tick) + sizeof(void*));
+    CHECK(offsetof(shvi_api, input_block) == offsetof(shvi_api, script_owner_tick) + sizeof(void*));  // 1.11 follows
+    CHECK(offsetof(shvi_api, notify) == offsetof(shvi_api, input_block) + sizeof(void*));
+    CHECK(offsetof(shvi_api, texture_load) == offsetof(shvi_api, notify) + sizeof(void*));
+    CHECK(offsetof(shvi_api, draw_image) == offsetof(shvi_api, texture_load) + sizeof(void*));
+    CHECK(SHVI_ABI_MINOR >= 11 && sizeof(shvi_api) == offsetof(shvi_api, draw_image) + sizeof(void*));
     CHECK(offsetof(shvi_api, script_context_enter) == offsetof(shvi_api, hud_help_clear) + sizeof(void*));  // 1.9 follows
     CHECK(offsetof(shvi_api, script_native_task) == offsetof(shvi_api, script_context_leave) + sizeof(void*));  // also 1.9
     CHECK(offsetof(shvi_api, script_task_is_completed) == offsetof(shvi_api, script_native_task) + sizeof(void*));
