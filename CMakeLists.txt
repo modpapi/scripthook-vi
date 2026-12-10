@@ -60,6 +60,7 @@ add_library(shvi_core_lib STATIC
   src/core/trampoline.cpp
   src/core/title_finder.cpp
   src/core/hot_reload.cpp
+  src/core/input_block.cpp
   src/engine/draw.cpp)
 target_include_directories(shvi_core_lib PUBLIC src sdk/include)
 target_link_libraries(shvi_core_lib PUBLIC shell32 minhook)

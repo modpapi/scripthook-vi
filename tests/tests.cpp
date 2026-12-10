@@ -29,6 +29,7 @@
 #include "engine/draw.h"
 #include "core/host_info.h"
 #include "core/hot_reload.h"
+#include "core/input_block.h"
 #include "core/title_finder.h"
 #include "shvi/natives_vi.hpp"
 #include "shvi/vi_ui.hpp"
@@ -709,6 +710,61 @@ TEST(hot_reload_module_name_truncates_like_windows) {
     char a[4];
     CHECK(reload::CopyModuleName(std::string("abcdef"), a, 4) == 4 && std::string(a) == "abc");
     CHECK(reload::CopyModuleName(std::string("abc"), a, 0) == 0);
+}
+
+// ------------------------------------------------------------------ input_block (ABI 1.11)
+TEST(input_block_collects_a_tick_and_holds_it_until_the_next) {
+    input::BlockState s;
+    const std::uint64_t t = 1'000'000;
+    s.Request(SHVI_INPUT_BLOCK_KEYBOARD);
+    CHECK(!s.Blocks(input::kBlockKeyboard, t));  // nothing until the tick ends
+    s.Request(SHVI_INPUT_BLOCK_PAD_NAV);
+    s.Request(0x80);  // unknown bits are dropped
+    CHECK(s.Pending() == (SHVI_INPUT_BLOCK_KEYBOARD | SHVI_INPUT_BLOCK_PAD_NAV));
+    s.Publish(t);
+    CHECK(s.Pending() == 0);
+    CHECK(s.Blocks(input::kBlockKeyboard, t) && s.Blocks(input::kBlockPadNav, t + 16));
+    s.Request(SHVI_INPUT_BLOCK_PAD_NAV);  // next tick: only the pad
+    s.Publish(t + 16);
+    CHECK(!s.Blocks(input::kBlockKeyboard, t + 20) && s.Blocks(input::kBlockPadNav, t + 20));
+    s.Publish(t + 33);  // a tick where nobody asked: the block ends
+    CHECK(!s.Blocks(input::kBlockPadNav, t + 34));
+}
+
+TEST(input_block_lapses_when_ticks_stop) {
+    input::BlockState s;
+    const std::uint64_t t = 5'000;
+    s.Request(input::kBlockAll);
+    s.Publish(t);
+    CHECK(s.Blocks(input::kBlockKeyboard, t + input::BlockState::kLapseMs - 1));
+    CHECK(!s.Blocks(input::kBlockKeyboard, t + input::BlockState::kLapseMs));  // no tick for 500 ms: lapsed
+    CHECK(!s.Blocks(input::kBlockPadNav, t + 60'000));
+    CHECK(!s.Blocks(input::kBlockKeyboard, t - 1));  // a clock behind the publish never blocks
+    s.Request(input::kBlockKeyboard);
+    s.Publish(t + 70'000);  // ticks resume and the plugin asks again
+    CHECK(s.Blocks(input::kBlockKeyboard, t + 70'001));
+    s.Request(input::kBlockKeyboard);
+    s.Clear();  // gate closed or guard latched: off at once, and the pending request is gone
+    CHECK(!s.Blocks(input::kBlockKeyboard, t + 70'002) && s.Pending() == 0);
+}
+
+// The real hooks in this process: no keys or pads to press here, so only that they go in and that
+// callers still get answers with a block on and off.
+TEST(input_block_hooks_install_and_pass_through) {
+    using StateFn = DWORD(WINAPI*)(DWORD, void*);
+    CHECK(input::Install() == input::kBlockAll);
+    CHECK(input::Install() == input::Supported());  // once only
+    auto key = reinterpret_cast<const std::uint8_t*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetAsyncKeyState"));
+    CHECK(key && key[0] == 0xE9);  // MinHook's jump
+    auto pad = reinterpret_cast<StateFn>(GetProcAddress(GetModuleHandleW(L"xinput1_4.dll"), "XInputGetState"));
+    unsigned char st[64] = {};
+    input::State().Request(input::kBlockAll);
+    input::State().Publish(GetTickCount64());
+    CHECK(GetAsyncKeyState(VK_F24) == 0);
+    DWORD rc = pad ? pad(0, st) : 1;
+    CHECK(rc == ERROR_SUCCESS || rc == ERROR_DEVICE_NOT_CONNECTED);
+    input::State().Clear();
+    CHECK(GetAsyncKeyState(VK_F24) == 0);
 }
 
 // ------------------------------------------------------------------ denylist
@@ -2389,4 +2445,102 @@ TEST(invoker_restores_after_a_fault_only) {
     CHECK(g_marks == 1 && g_restored == 0);                          // a good call marks, nothing to restore
     CHECK(inv.Invoke<int>(5) == 0 && inv.LastCallFailed());          // native 5 faults (SEH caught)
     CHECK(g_marks == 2 && g_restored == 7);
+}
+
+// ---- fault cut-off: a native that faults kFaultCutoff plugin calls in a row is not called again ----
+namespace {
+bool g_flakyFaults = false;
+int g_flakyCalls = 0;
+void Flaky(rage::NativeCallContext* c) {
+    ++g_flakyCalls;
+    if (g_flakyFaults) *static_cast<volatile int*>(nullptr) = 1;
+    *static_cast<std::uint64_t*>(c->ret) = 7;
+}
+Invoker MakeFlakyInvoker() {
+    return Invoker([](std::uint64_t h) -> rage::NativeHandler { return h == 6 ? Flaky : h == 1 ? fake::Add : nullptr; });
+}
+}  // namespace
+
+TEST(invoker_cuts_off_a_native_after_three_faults_in_a_row) {
+    Invoker inv = MakeFlakyInvoker();
+    g_flakyCalls = 0;
+    g_flakyFaults = true;
+    for (int i = 0; i < Invoker::kFaultCutoff; ++i) CHECK(inv.Invoke<int>(6) == 0 && inv.LastCallFailed());
+    CHECK(g_flakyCalls == Invoker::kFaultCutoff && inv.FaultCount() == 3 && inv.IsCutOff(6));
+    g_flakyFaults = false;  // would work now, but it is cut off for the session
+    CHECK(inv.Invoke<int>(6) == 0 && inv.LastCallFailed());
+    CHECK(g_flakyCalls == Invoker::kFaultCutoff && inv.CutOffCount() == 1 && inv.FaultCount() == 3);
+    CHECK(inv.Invoke<int>(1, 2, 3) == 5 && !inv.IsCutOff(1));  // other natives unaffected
+}
+
+TEST(invoker_fault_run_resets_on_success) {
+    Invoker inv = MakeFlakyInvoker();
+    g_flakyCalls = 0;
+    for (int round = 0; round < 3; ++round) {  // two faults, then a good call: never three in a row
+        g_flakyFaults = true;
+        inv.Invoke<int>(6);
+        inv.Invoke<int>(6);
+        g_flakyFaults = false;
+        CHECK(inv.Invoke<int>(6) == 7 && !inv.LastCallFailed());
+    }
+    CHECK(!inv.IsCutOff(6) && inv.FaultCount() == 6 && inv.CutOffCount() == 0 && g_flakyCalls == 9);
+}
+
+TEST(invoker_cut_off_ignores_the_guards_unchecked_probes) {
+    Invoker inv = MakeFlakyInvoker();
+    g_flakyCalls = 0;
+    g_flakyFaults = true;
+    for (int i = 0; i < 5; ++i) CHECK(inv.InvokeUnchecked<int>(6) == 0);  // probe faults don't count
+    CHECK(!inv.IsCutOff(6) && inv.FaultCount() == 5 && g_flakyCalls == 5);
+    for (int i = 0; i < Invoker::kFaultCutoff; ++i) inv.Invoke<int>(6);
+    CHECK(inv.IsCutOff(6));
+    g_flakyFaults = false;
+    CHECK(inv.InvokeUnchecked<int>(6) == 7 && !inv.LastCallFailed());  // probes still reach it
+    CHECK(inv.Invoke<int>(6) == 0 && inv.CutOffCount() == 1);
+}
+
+TEST(invoker_cut_off_keeps_fault_recovery_and_skips_it_once_cut) {
+    Invoker inv = MakeFlakyInvoker();
+    inv.SetFaultRecovery({[]() -> std::uint32_t { ++g_marks; return g_markValue; }, [](std::uint32_t m) { g_restored = m; }});
+    g_marks = 0;
+    g_flakyFaults = true;
+    int restores = 0;
+    for (int i = 0; i < Invoker::kFaultCutoff; ++i) {
+        g_restored = 0;
+        inv.Invoke<int>(6);
+        restores += g_restored == 7 ? 1 : 0;
+    }
+    CHECK(restores == Invoker::kFaultCutoff && g_marks == 3);  // every counted fault still restores the lock
+    g_restored = 0;
+    inv.Invoke<int>(6);
+    CHECK(g_marks == 3 && g_restored == 0);  // a cut-off call never reaches the game: nothing to mark or restore
+    g_flakyFaults = false;
+}
+
+TEST(invoker_cut_off_follows_the_crossmap_and_logs_once) {
+    wchar_t dir[MAX_PATH];
+    GetTempPathW(MAX_PATH, dir);
+    const std::wstring path = std::wstring(dir) + L"shvi_invoker_cutoff_test.log";
+    DeleteFileW(path.c_str());
+    shvi::log::Init(path);
+    Crossmap cm;
+    CHECK(cm.Parse("0xCCCC 0x6\n") == 1);
+    Invoker inv = MakeFlakyInvoker();
+    inv.SetCrossmap(&cm);
+    g_flakyFaults = true;
+    inv.Invoke<int>(0xCCCC);
+    inv.Invoke<int>(6);  // old and new hash share one run
+    inv.Invoke<int>(0xCCCC);
+    for (int i = 0; i < 4; ++i) inv.Invoke<int>(6);
+    g_flakyFaults = false;
+    CHECK(inv.IsCutOff(0xCCCC) && inv.IsCutOff(6) && inv.FaultCount() == 3 && inv.CutOffCount() == 4);
+    std::string text;
+    if (FILE* f = _wfsopen(path.c_str(), L"r", _SH_DENYNO)) {
+        char buf[1024];
+        while (std::fgets(buf, sizeof(buf), f)) text += buf;
+        std::fclose(f);
+    }
+    const char* line = "native 0x0000000000000006 faulted 3 calls in a row: cut off";
+    auto first = text.find(line);
+    CHECK(first != std::string::npos && text.find(line, first + 1) == std::string::npos);
 }

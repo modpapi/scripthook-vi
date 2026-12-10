@@ -79,7 +79,10 @@ void ScriptMain(void*) {
     for (;;) {
         ++st.frames;
         for (ui::Action a; (a = g_input.Pop()) != ui::Action::None;) menu.Handle(a);
-        if (menu.IsOpen()) vi::DisableMenuControls();
+        if (menu.IsOpen()) {  // keep the menu keys and the pad's d-pad/A/B from the game too
+            vi::DisableMenuControls();
+            shvi::input_block(SHVI_INPUT_BLOCK_KEYBOARD | SHVI_INPUT_BLOCK_PAD_NAV);
+        }
 
         if (st.showStatus) {
             char text[96];

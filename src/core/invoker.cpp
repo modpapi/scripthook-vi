@@ -89,6 +89,13 @@ std::uint64_t* Invoker::CallImpl(bool gated) {
         ++unresolved_;
         return ret_;
     }
+    // Only plugin calls count: the guard's own probes are never cut off. Element references stay
+    // valid across inserts, and nothing below inserts (calls are not reentrant).
+    int* run = gated ? &faultRun_[hash_] : nullptr;
+    if (run && *run >= kFaultCutoff) {
+        ++cutOff_;
+        return ret_;
+    }
     const std::uint32_t mark = recovery_.mark ? recovery_.mark() : 0;
     FaultInfo fault;
     if (!CallTargetSeh(&t, &ctx_, fixup_, &fault)) {
@@ -99,8 +106,12 @@ std::uint64_t* Invoker::CallImpl(bool gated) {
         DescribeAddress(fault.address, where, sizeof(where));
         SHVI_LOG("invoker: native 0x%016llX faulted: exception 0x%08lX at %s, data address 0x%llX", hash_, fault.code,
                  where, static_cast<unsigned long long>(fault.target));
+        if (run && ++*run == kFaultCutoff)
+            SHVI_LOG("invoker: native 0x%016llX faulted %d calls in a row: cut off, not called again this session",
+                     hash_, kFaultCutoff);
         return ret_;
     }
+    if (run) *run = 0;
     lastFailed_ = false;
     return ret_;
 }

@@ -13,6 +13,10 @@
 //     the return slots read as zero.
 //   * InvokeUnchecked<R> - for the guard's own probes (e.g.
 //     NETWORK_IS_SESSION_STARTED), which must run while the gate is closed.
+//
+// Fault cut-off (public path only): a caught fault still leaves the game mid-call, and
+// hundreds of them make it assert. A native that faults kFaultCutoff calls in a row is not
+// called again this session; its calls return zeros. A call that returns resets the run.
 #pragma once
 #include "crossmap.h"
 #include "denylist.h"
@@ -47,6 +51,7 @@ public:
     using Resolver = std::function<NativeTarget(std::uint64_t hash)>;
     using Gate = std::function<bool()>;
     static constexpr int kMaxArgs = 32;
+    static constexpr int kFaultCutoff = 3;
 
     Invoker(Resolver resolver, rage::VectorFixupFn fixup = rage::GenericVectorFixup)
         : resolver_(std::move(resolver)), fixup_(fixup ? fixup : rage::GenericVectorFixup) {}
@@ -79,6 +84,12 @@ public:
     std::size_t UnresolvedCount() const { return unresolved_; }
     std::size_t FaultCount() const { return faults_; }
     std::size_t DeniedCount() const { return denied_; }
+    std::size_t CutOffCount() const { return cutOff_; }  // calls refused because the native was cut off
+    bool IsCutOff(std::uint64_t hash) const {
+        std::uint64_t h = crossmap_ ? crossmap_->Map(hash) : hash;
+        auto it = faultRun_.find(h);
+        return it != faultRun_.end() && it->second >= kFaultCutoff;
+    }
     bool Has(std::uint64_t hash) { return Lookup(hash).Valid(); }
     // As Begin() resolves it: through the crossmap first. Quiet (no "not registered" log line).
     bool HasMapped(std::uint64_t hash) {
@@ -130,13 +141,14 @@ private:
     const Denylist* denylist_ = nullptr;
     FaultRecovery recovery_;
     std::unordered_map<std::uint64_t, NativeTarget> cache_;
+    std::unordered_map<std::uint64_t, int> faultRun_;  // faults in a row per native (public path)
 
     std::uint64_t hash_ = 0, requestedHash_ = 0;
     alignas(16) std::uint64_t args_[kMaxArgs] = {};
     alignas(16) std::uint64_t ret_[4] = {};  // 3 slots for a Vector3 return
     rage::NativeCallContext ctx_ = {};
     bool lastFailed_ = false;
-    std::size_t unresolved_ = 0, faults_ = 0, denied_ = 0;
+    std::size_t unresolved_ = 0, faults_ = 0, denied_ = 0, cutOff_ = 0;
 };
 
 }  // namespace shvi
