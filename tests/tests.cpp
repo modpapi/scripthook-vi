@@ -28,6 +28,7 @@
 #include "core/trampoline.h"
 #include "engine/draw.h"
 #include "core/host_info.h"
+#include "core/hot_reload.h"
 #include "core/title_finder.h"
 #include "shvi/natives_vi.hpp"
 #include "shvi/vi_ui.hpp"
@@ -617,6 +618,93 @@ TEST(keyboard_dispatch_passes_vk_and_state) {
     keys.Run(std::uint32_t{'K'}, 1);
     keys.Run(std::uint32_t{'K'}, 0);
     CHECK((log == std::vector<std::uint32_t>{'K' * 2 + 1, 'K' * 2}));
+}
+
+TEST(callback_list_wait_idle_waits_out_a_run_in_progress) {
+    CallbackList<std::uint32_t, int> keys;
+    static std::atomic<int> entered{0}, release{0};
+    entered = 0;
+    release = 0;
+    int owner = 0;
+    keys.Add(&owner, [](std::uint32_t, int, void*) {
+        entered = 1;
+        while (!release.load()) Sleep(1);
+    }, nullptr);
+    CHECK(keys.WaitIdle(0));  // nothing running
+    std::thread window([&] { keys.Run(std::uint32_t{'K'}, 1); });
+    while (!entered.load()) Sleep(1);
+    keys.RemoveOwner(&owner);
+    CHECK(!keys.WaitIdle(30));  // the snapshot taken before the removal is still being called
+    release = 1;
+    CHECK(keys.WaitIdle(5000));
+    window.join();
+    CHECK(keys.Size() == 0);
+}
+
+// ------------------------------------------------------------------ hot reload
+namespace {
+reload::DirEntry Ent(const wchar_t* name, std::uint64_t size, std::uint64_t t) { return {name, {size, t}}; }
+}  // namespace
+
+TEST(hot_reload_watcher_reports_settled_changes_until_committed) {
+    using K = reload::Watcher::Kind;
+    reload::Watcher w(750);
+    w.Prime({Ent(L"a.asi", 10, 1), Ent(L"b.asi", 20, 1)});
+    CHECK(w.Update({Ent(L"a.asi", 10, 1), Ent(L"b.asi", 20, 1)}, 1000).empty());
+
+    // a.asi is rebuilt: first seen at 1000, still being written at 1500, settled from 1500.
+    CHECK(w.Update({Ent(L"A.ASI", 5, 2), Ent(L"b.asi", 20, 1)}, 1000).empty());
+    CHECK(w.Update({Ent(L"a.asi", 11, 3), Ent(L"b.asi", 20, 1)}, 1500).empty());
+    CHECK(w.Update({Ent(L"a.asi", 11, 3), Ent(L"b.asi", 20, 1)}, 2000).empty());
+    auto c = w.Update({Ent(L"a.asi", 11, 3), Ent(L"b.asi", 20, 1)}, 2250);
+    CHECK(c.size() == 1 && c[0].kind == K::Changed && c[0].name == L"a.asi" && c[0].stamp.size == 11);
+    // Not committed (say the copy failed): reported again.
+    CHECK(w.Update({Ent(L"a.asi", 11, 3), Ent(L"b.asi", 20, 1)}, 2750).size() == 1);
+    w.Commit(L"a.asi", reload::FileStamp{11, 3});
+    CHECK(w.Update({Ent(L"a.asi", 11, 3), Ent(L"b.asi", 20, 1)}, 3000).empty());
+
+    // A new file and a deleted one.
+    w.Update({Ent(L"a.asi", 11, 3), Ent(L"c.asi", 7, 4)}, 4000);
+    c = w.Update({Ent(L"a.asi", 11, 3), Ent(L"c.asi", 7, 4)}, 4750);
+    CHECK(c.size() == 2);
+    bool added = false, removed = false;
+    for (auto& x : c) {
+        added |= x.kind == K::Added && x.name == L"c.asi";
+        removed |= x.kind == K::Removed && x.name == L"b.asi";
+    }
+    CHECK(added && removed);
+    w.Commit(L"c.asi", reload::FileStamp{7, 4});
+    w.Commit(L"b.asi", std::nullopt);
+    CHECK(w.Update({Ent(L"a.asi", 11, 3), Ent(L"c.asi", 7, 4)}, 5000).empty());
+
+    // A file that comes back as it was before it settled away is no change.
+    w.Update({Ent(L"c.asi", 7, 4)}, 6000);
+    CHECK(w.Update({Ent(L"a.asi", 11, 3), Ent(L"c.asi", 7, 4)}, 6200).empty());
+    CHECK(w.Update({Ent(L"a.asi", 11, 3), Ent(L"c.asi", 7, 4)}, 9000).empty());
+}
+
+TEST(hot_reload_redirects_only_paths_in_a_copy_folder) {
+    const std::wstring root = L"C:\\Temp\\shvi-plugins", src = L"D:\\Game\\shvi\\plugins";
+    auto r = reload::RedirectPath(L"C:\\Temp\\shvi-plugins\\1234-7\\trainer.asi", root, src);
+    CHECK(r && *r == L"D:\\Game\\shvi\\plugins\\trainer.asi");
+    r = reload::RedirectPath(L"c:\\temp\\SHVI-PLUGINS\\1-1\\x.asi", root, src);
+    CHECK(r && *r == L"D:\\Game\\shvi\\plugins\\x.asi");
+    CHECK(!reload::RedirectPath(L"C:\\Temp\\shvi-plugins-other\\1-1\\x.asi", root, src));
+    CHECK(!reload::RedirectPath(L"C:\\Temp\\shvi-plugins\\x.asi", root, src));        // no copy folder
+    CHECK(!reload::RedirectPath(L"C:\\Temp\\shvi-plugins\\1-1\\sub\\x.asi", root, src));
+    CHECK(!reload::RedirectPath(L"C:\\Windows\\System32\\kernel32.dll", root, src));
+    CHECK(!reload::RedirectPath(L"C:\\Temp\\shvi-plugins\\1-1\\x.asi", L"", src));
+}
+
+TEST(hot_reload_module_name_truncates_like_windows) {
+    wchar_t w[8];
+    SetLastError(0);
+    CHECK(reload::CopyModuleName(std::wstring(L"C:\\a.asi"), w, 8) == 8);  // 8 chars do not fit in 8
+    CHECK(GetLastError() == ERROR_INSUFFICIENT_BUFFER && std::wstring(w) == L"C:\\a.as");
+    CHECK(reload::CopyModuleName(std::wstring(L"C:\\a.as"), w, 8) == 7 && std::wstring(w) == L"C:\\a.as");
+    char a[4];
+    CHECK(reload::CopyModuleName(std::string("abcdef"), a, 4) == 4 && std::string(a) == "abc");
+    CHECK(reload::CopyModuleName(std::string("abc"), a, 0) == 0);
 }
 
 // ------------------------------------------------------------------ denylist
@@ -1508,6 +1596,22 @@ TEST(fiber_kill_all) {
     s.KillAll();
     s.Tick();
     CHECK(n == 1 && s.Live() == 0);
+}
+
+TEST(fiber_drop_owner_now_frees_only_that_owner_at_once) {
+    FiberScheduler s([] { return std::uint64_t{0}; });
+    int a = 0, b = 0, ownerA = 0, ownerB = 0;
+    auto loop = [](void* u) { for (;;) { ++*static_cast<int*>(u); FiberScheduler::Wait(0); } };
+    s.Add(&ownerA, loop, &a);
+    s.Add(&ownerB, loop, &b);
+    s.Tick();
+    s.Add(&ownerA, loop, &a);  // still pending: dropped too
+    s.RemoveOwner(&ownerA);    // a queued removal for the same owner is dropped with it
+    CHECK(s.DropOwnerNow(&ownerA) == 2);
+    CHECK(s.Live() == 1);
+    s.Tick();
+    CHECK(a == 1 && b == 2);
+    CHECK(s.DropOwnerNow(&ownerA) == 0);
 }
 
 // ------------------------------------------------------------------ guard

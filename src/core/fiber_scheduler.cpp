@@ -61,6 +61,24 @@ void FiberScheduler::RemoveOwner(void* owner) {
     removals_.push_back(owner);
 }
 
+std::size_t FiberScheduler::DropOwnerNow(void* owner) {
+    if (InScript()) return 0;  // a fiber can't free itself or a sibling's stack it may be called from
+    std::size_t n = 0;
+    {
+        std::lock_guard lock(mutex_);
+        n += std::erase_if(pending_, [owner](const std::unique_ptr<Script>& s) { return s->owner == owner; });
+        std::erase(removals_, owner);
+    }
+    for (auto& s : scripts_)
+        if (s->owner == owner) {
+            if (s->fiber) DeleteFiber(s->fiber);
+            s->fiber = nullptr;
+            ++n;
+        }
+    std::erase_if(scripts_, [owner](const std::unique_ptr<Script>& s) { return s->owner == owner; });
+    return n;
+}
+
 void FiberScheduler::KillAll() {
     std::lock_guard lock(mutex_);
     killAll_ = true;

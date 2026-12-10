@@ -30,6 +30,10 @@ public:
     int Add(void* owner, ScriptFn fn, void* user, std::size_t stackSize = 0);
     // Thread-safe; the owner's fibers stop and are freed on the next Tick().
     void RemoveOwner(void* owner);
+    // Game thread only, outside every script fiber: the owner's scripts (running and pending) stop
+    // and their fibers are freed now, not on the next Tick, so the owner's image can be unloaded
+    // right after. A fiber is freed where it waits: its stack is not unwound. Returns how many.
+    std::size_t DropOwnerNow(void* owner);
     // Stop everything (online guard latch). Thread-safe.
     void KillAll();
 

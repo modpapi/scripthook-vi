@@ -10,6 +10,7 @@
 //   <game>\shvi\denylist.txt          optional natives plugins may never call
 //   <game>\shvi\plugins\*.asi          plugins (C ABI, shvi.h)
 //   <game>\shvi\shvi_crash.exe         crash report helper; reports go to shvi\crashes\
+//   <game>\shvi\hot_reload.on          optional: plugins load from copies and reload when rebuilt
 //
 // Runner layout (a runner such as larp maps the game itself): the same files sit next to the
 // runner exe, with a proxy it imports (xinput1_4.dll for larp) in place of dinput8.dll.
@@ -20,6 +21,7 @@
 #include "fiber_scheduler.h"
 #include "game_profile.h"
 #include "host_info.h"
+#include "hot_reload.h"
 #include "invoker.h"
 #include "log.h"
 #include "online_guard.h"
@@ -44,6 +46,23 @@ namespace shvi {
 void RunBenchmarkPostPhysicsCallback();
 namespace {
 
+// A plugin file in shvi\plugins and the module loaded for it.
+struct PluginRecord {
+    std::wstring name;          // file name, e.g. trainer.asi
+    std::wstring copy;          // the copy it was loaded from (hot reload), else empty
+    HMODULE module = nullptr;   // null: not loaded (failed, or skipped)
+    int rc = SHVI_E_NOT_READY;  // shvi_plugin_load's result
+};
+
+// shvi\hot_reload.on: plugins load from copies and reload when their file changes (ReloadChangedPlugins).
+struct HotReload {
+    bool on = false;
+    std::unique_ptr<reload::ShadowStore> store;
+    reload::Watcher watcher;
+    std::uint64_t nextScanMs = 0;
+    static constexpr std::uint64_t kScanEveryMs = 500;
+};
+
 struct Core {
     HostInfo host;
     std::unique_ptr<GameProfile> profile;
@@ -59,7 +78,8 @@ struct Core {
     std::atomic<LONG_PTR> origWndProc{0};
     bool windowAnsi = false;
     std::vector<std::wstring_view> antiCheat;
-    std::vector<HMODULE> plugins;
+    std::vector<PluginRecord> plugins;
+    HotReload hot;
     std::uint64_t waitHash = 0;
     std::string gameName;
     // native_init/push/call state for the WAIT interception
@@ -143,6 +163,8 @@ void OverlayOffForLatch() {
     overlay::SetEnabled(false);
 }
 
+void ReloadChangedPlugins();  // hot reload, below
+
 void OnTick() {  // game script thread, once per frame
     if (!g || g->guard.Latched()) return;
 
@@ -161,6 +183,8 @@ void OnTick() {  // game script thread, once per frame
         OverlayOffForLatch();  // the guard just latched: the menu vanishes, the overlay goes inert
         return;
     }
+    // Before any plugin code runs this tick: no fiber, tick callback or draw item is in use here.
+    if (g->hot.on) ReloadChangedPlugins();
     bool open = g->ready.Update(g->profile->GameReady(), g->guard.Allowed());
     if (g->ready.Changed())
         SHVI_LOG("game-ready gate %s", open ? "open: plugins run" : "closed: plugins paused");
@@ -492,37 +516,190 @@ std::string Narrow(const std::wstring& w) {
     return s;
 }
 
+std::wstring PluginsDir() { return g->host.shviDir + L"\\plugins"; }
+
+// No C++ objects in these two: __try can't coexist with unwinding in one frame.
+bool SehPluginLoad(shvi_plugin_load_fn load, int* rc, DWORD* code) {
+    __try {
+        *rc = load(&g_api);
+        return true;
+    } __except (*code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool SehPluginUnload(shvi_plugin_unload_fn unload, DWORD* code) {
+    __try {
+        unload();
+        return true;
+    } __except (*code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Hot reload: a fresh copy of shvi\plugins\<name>, or empty when the copy could not be made (the
+// file is probably still being written: try again later).
+std::wstring CopyPlugin(const std::wstring& name) {
+    std::string error;
+    std::wstring copy = g->hot.store->Copy(PluginsDir() + L"\\" + name, &error);
+    if (copy.empty()) SHVI_LOG("plugin %s: %s; not loaded yet", Narrow(name).c_str(), error.c_str());
+    return copy;
+}
+
+// Loads shvi\plugins\<name>, or the copy made of it by CopyPlugin, and calls its shvi_plugin_load.
+PluginRecord LoadPlugin(const std::wstring& name, const std::wstring& copy) {
+    PluginRecord r;
+    r.name = name;
+    r.copy = copy;
+    const std::string n = Narrow(name);
+    std::wstring path = PluginsDir() + L"\\" + name;
+    DWORD flags = LOAD_WITH_ALTERED_SEARCH_PATH;
+    if (!copy.empty()) {
+        path = copy;
+        // DLLs the plugin depends on still come from shvi\plugins (AddDllDirectory in StartHotReload).
+        flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+    }
+    HMODULE m = LoadLibraryExW(path.c_str(), nullptr, flags);
+    if (!m) {
+        SHVI_LOG("plugin %s: LoadLibrary failed (%lu)", n.c_str(), GetLastError());
+        if (!r.copy.empty()) g->hot.store->Discard(r.copy);
+        r.copy.clear();
+        return r;
+    }
+    auto load = reinterpret_cast<shvi_plugin_load_fn>(GetProcAddress(m, "shvi_plugin_load"));
+    if (!load) {
+        SHVI_LOG("plugin %s: no shvi_plugin_load export, skipped", n.c_str());
+        FreeLibrary(m);
+        if (!r.copy.empty()) g->hot.store->Discard(r.copy);
+        r.copy.clear();
+        return r;
+    }
+    r.module = m;
+    DWORD code = 0;
+    if (!SehPluginLoad(load, &r.rc, &code)) {
+        SHVI_LOG("plugin %s: shvi_plugin_load faulted (0x%08lX)", n.c_str(), static_cast<unsigned long>(code));
+        r.rc = SHVI_E_INVALID_ARG;
+    } else {
+        SHVI_LOG("plugin %s: load returned %d%s", n.c_str(), r.rc, r.copy.empty() ? "" : " (from a copy)");
+    }
+    // A plugin that failed stays loaded (it may have started threads), with nothing registered.
+    if (r.rc != SHVI_OK) ApiModuleUnregister(m);
+    return r;
+}
+
+// Game thread, between ticks (no plugin code runs on it). Stops everything the plugin registered,
+// then unloads it. false: the module was kept loaded (a keyboard callback did not return).
+bool UnloadPlugin(PluginRecord& r) {
+    const std::string n = Narrow(r.name);
+    if (!r.module) return true;
+    if (r.rc == SHVI_OK) {
+        // The plugin's own cleanup first: it ends its threads and releases what it holds.
+        if (auto unload = reinterpret_cast<shvi_plugin_unload_fn>(GetProcAddress(r.module, "shvi_plugin_unload"))) {
+            DWORD code = 0;
+            if (!SehPluginUnload(unload, &code))
+                SHVI_LOG("plugin %s: shvi_plugin_unload faulted (0x%08lX)", n.c_str(), static_cast<unsigned long>(code));
+        }
+    }
+    ApiModuleUnregister(r.module);  // tick, keyboard and present callbacks (presents wait for a frame in flight)
+    std::size_t fibers = g->scheduler.DropOwnerNow(r.module);
+    if (!g->keys.WaitIdle(1000)) {
+        // A keyboard callback is still running on the window thread: unloading now could pull its code away.
+        SHVI_LOG("plugin %s: a keyboard callback did not return; the old module stays loaded", n.c_str());
+        r.module = nullptr;
+        return false;
+    }
+    FreeLibrary(r.module);
+    // A plugin that loaded itself again (LoadLibrary on its own path) is not gone yet: say so.
+    HMODULE still = nullptr;
+    if (!r.copy.empty() && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, r.copy.c_str(), &still))
+        SHVI_LOG("plugin %s: still loaded after FreeLibrary (it holds a reference to itself)", n.c_str());
+    else if (g->hot.on)
+        g->hot.store->Discard(r.copy);
+    SHVI_LOG("plugin %s: unloaded (%zu script%s stopped)", n.c_str(), fibers, fibers == 1 ? "" : "s");
+    r.module = nullptr;
+    r.copy.clear();
+    return true;
+}
+
 void LoadPlugins() {
-    std::wstring dir = g->host.shviDir + L"\\plugins\\";
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW((dir + L"*.asi").c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) {
-        SHVI_LOG("no plugins in %s", Narrow(dir).c_str());
+    auto files = reload::ListDir(PluginsDir(), L".asi");
+    if (files.empty()) {
+        SHVI_LOG("no plugins in %s", Narrow(PluginsDir()).c_str());
+        if (g->hot.on) g->hot.watcher.Prime(files);
         return;
     }
-    do {
-        std::wstring path = dir + fd.cFileName;
-        HMODULE m = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-        if (!m) {
-            SHVI_LOG("plugin %s: LoadLibrary failed (%lu)", Narrow(fd.cFileName).c_str(), GetLastError());
+    std::vector<reload::DirEntry> loaded;  // the watcher's baseline: a file not in it is tried again
+    for (auto& f : files) {
+        std::wstring copy;
+        if (g->hot.on && (copy = CopyPlugin(f.name)).empty()) continue;
+        g->plugins.push_back(LoadPlugin(f.name, copy));
+        loaded.push_back(f);
+    }
+    if (g->hot.on) g->hot.watcher.Prime(loaded);
+}
+
+PluginRecord* FindPlugin(const std::wstring& name) {
+    for (auto& p : g->plugins)
+        if (_wcsicmp(p.name.c_str(), name.c_str()) == 0) return &p;
+    return nullptr;
+}
+
+// Hot reload (game thread, once per tick; scans the folder every kScanEveryMs): a plugin whose file
+// was rebuilt is unloaded and loaded again from a fresh copy, a new file is loaded, a deleted one is
+// unloaded. Only after the file has stayed the same for the watcher's settle time.
+void ReloadChangedPlugins() {
+    std::uint64_t now = GetTickCount64();
+    if (now < g->hot.nextScanMs) return;
+    g->hot.nextScanMs = now + HotReload::kScanEveryMs;
+    for (const auto& c : g->hot.watcher.Update(reload::ListDir(PluginsDir(), L".asi"), now)) {
+        const std::string n = Narrow(c.name);
+        PluginRecord* old = FindPlugin(c.name);
+        if (c.kind == reload::Watcher::Kind::Removed) {
+            SHVI_LOG("hot reload: %s was deleted", n.c_str());
+            if (old && UnloadPlugin(*old)) std::erase_if(g->plugins, [&](const PluginRecord& p) { return &p == old; });
+            g->hot.watcher.Commit(c.name, std::nullopt);
             continue;
         }
-        auto load = reinterpret_cast<shvi_plugin_load_fn>(GetProcAddress(m, "shvi_plugin_load"));
-        if (!load) {
-            SHVI_LOG("plugin %s: no shvi_plugin_load export, skipped",
-                     Narrow(fd.cFileName).c_str());
-            FreeLibrary(m);
+        // Copy first: while the new file can't be read yet, the old plugin keeps running.
+        std::wstring copy = CopyPlugin(c.name);
+        if (copy.empty()) continue;  // the next scan tries again
+        SHVI_LOG("hot reload: %s %s", n.c_str(), c.kind == reload::Watcher::Kind::Added ? "is new" : "changed");
+        g->hot.watcher.Commit(c.name, c.stamp);  // done or failed for good: not again until it changes again
+        if (old && old->module && !UnloadPlugin(*old)) {
+            g->hot.store->Discard(copy);
             continue;
         }
-        int rc = load(&g_api);
-        SHVI_LOG("plugin %s: load returned %d", Narrow(fd.cFileName).c_str(), rc);
-        if (rc != SHVI_OK) {
-            g->scheduler.RemoveOwner(m);
-            continue;  // kept loaded: it may have started threads; unloading is phase 2 (hot reload)
-        }
-        g->plugins.push_back(m);
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
+        PluginRecord fresh = LoadPlugin(c.name, copy);
+        if (old) *old = std::move(fresh);
+        else g->plugins.push_back(std::move(fresh));
+    }
+}
+
+// Before LoadPlugins. Off unless shvi\hot_reload.on exists.
+void StartHotReload() {
+    if (GetFileAttributesW((g->host.shviDir + L"\\hot_reload.on").c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    wchar_t temp[MAX_PATH + 1];
+    DWORD n = GetTempPathW(static_cast<DWORD>(std::size(temp)), temp);
+    if (n == 0 || n > MAX_PATH) {
+        SHVI_LOG("hot reload: no temp folder; off");
+        return;
+    }
+    wchar_t longTemp[MAX_PATH * 2];
+    DWORD ln = GetLongPathNameW(temp, longTemp, static_cast<DWORD>(std::size(longTemp)));
+    std::wstring root = (ln && ln < std::size(longTemp) ? std::wstring(longTemp, ln) : std::wstring(temp, n));
+    if (!root.empty() && (root.back() == L'\\' || root.back() == L'/')) root.pop_back();
+    root += L"\\shvi-plugins";
+    std::string error;
+    if (!reload::InstallModuleNameHook(root, PluginsDir(), &error)) {
+        // Without it a plugin would see its copy's path and miss the files beside its .asi.
+        SHVI_LOG("hot reload: GetModuleFileName not hooked (%s); off", error.c_str());
+        return;
+    }
+    g->hot.store = std::make_unique<reload::ShadowStore>(root);
+    g->hot.store->SweepStale();
+    AddDllDirectory(PluginsDir().c_str());
+    g->hot.on = true;
+    SHVI_LOG("hot reload: on; plugins load from copies in %s and reload when their file changes",
+             Narrow(root).c_str());
 }
 
 // Everything after the first Resolve: more tries while the code is still packed, then the
@@ -561,6 +738,7 @@ int FinishStart(std::unique_ptr<Core> core, pe::Module exe, ResolveResult rr, st
     core->waitHash = prof->WaitNativeHash();
 
     g = core.release();  // lives for the process
+    StartHotReload();
     LoadPlugins();
     g_postPhysicsHook.store(&RunBenchmarkPostPhysicsCallback, std::memory_order_release);
     if (!g->profile->InstallTick(&OnTick)) {
@@ -569,7 +747,9 @@ int FinishStart(std::unique_ptr<Core> core, pe::Module exe, ResolveResult rr, st
         g->guard.Latch("tick hook failed");
         return SHVI_E_UNSUPPORTED;
     }
-    SHVI_LOG("ready: %zu plugin(s); scripts start after %d offline ticks", g->plugins.size(), OnlineGuard::kArmTicks);
+    std::size_t running = 0;
+    for (auto& p : g->plugins) running += p.module && p.rc == SHVI_OK;
+    SHVI_LOG("ready: %zu plugin(s); scripts start after %d offline ticks", running, OnlineGuard::kArmTicks);
     return SHVI_OK;
 }
 

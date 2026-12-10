@@ -274,6 +274,9 @@ typedef struct shvi_api {
 #  define SHVI_PLUGIN_EXPORT __attribute__((visibility("default")))
 #endif
 typedef int  (*shvi_plugin_load_fn)(const shvi_api* api);
+/* Optional. Called before the host unloads the plugin (hot reload on PC: shvi\hot_reload.on). Stop the
+   threads you started and release what you hold here: your script fibers are freed where they wait,
+   without unwinding their stacks. Natives can't be called from it. */
 typedef void (*shvi_plugin_unload_fn)(void);
 
 /* Helpers -------------------------------------------------------------- */

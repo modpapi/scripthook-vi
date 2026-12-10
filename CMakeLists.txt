@@ -59,9 +59,10 @@ add_library(shvi_core_lib STATIC
   src/core/native_table.cpp
   src/core/trampoline.cpp
   src/core/title_finder.cpp
+  src/core/hot_reload.cpp
   src/engine/draw.cpp)
 target_include_directories(shvi_core_lib PUBLIC src sdk/include)
-target_link_libraries(shvi_core_lib PUBLIC shell32)
+target_link_libraries(shvi_core_lib PUBLIC shell32 minhook)
 
 # ---------------------------------------------------------------- Dear ImGui (pinned) + D3D12 overlay (T7.1)
 FetchContent_Declare(imgui
@@ -256,6 +257,12 @@ if(TARGET shvi_proxy_xinput1_4)
   add_dependencies(shvi_proxy_xinput_test shvi_proxy_xinput1_4)
   add_test(NAME proxy_xinput1_4_forwards COMMAND shvi_proxy_xinput_test $<TARGET_FILE:shvi_proxy_xinput1_4>)
 endif()
+
+# Plugin hot reload: a built plugin loaded from shadow copies, with its own path reported back.
+add_executable(shvi_hot_reload_test tests/hot_reload_test.cpp)
+target_link_libraries(shvi_hot_reload_test PRIVATE shvi_core_lib)
+add_dependencies(shvi_hot_reload_test hello_engine)
+add_test(NAME hot_reload_copies COMMAND shvi_hot_reload_test $<TARGET_FILE:hello_engine>)
 
 # Optional: check the GTA VI signature set against a real exe that is NOT in this repo.
 #   cmake -B build -DSHVI_GTA6_XBOX_EXE=C:/path/to/game_scarlett_master.exe

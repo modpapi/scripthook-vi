@@ -5,7 +5,9 @@
 //                                       game window's WndProc thread
 //
 // Thread-safe: Add/RemoveOwner/Run may come from different threads. Run calls a
-// snapshot without holding the lock, so a callback may register more callbacks.
+// snapshot without holding the lock, so a callback may register more callbacks;
+// so after RemoveOwner a Run that took its snapshot earlier may still be calling
+// into the owner. WaitIdle waits that out (before the owner's image is unloaded).
 // Each call is SEH-guarded; a callback that faults is dropped (the same crash
 // isolation the fiber scheduler gives scripts) instead of taking the game down.
 #pragma once
@@ -37,6 +39,11 @@ public:
     }
 
     void Run(A... a) {
+        struct InFlight {
+            std::atomic<int>& n;
+            explicit InFlight(std::atomic<int>& c) : n(c) { n.fetch_add(1); }
+            ~InFlight() { n.fetch_sub(1); }
+        } inFlight(running_);  // counted before the snapshot is taken: see WaitIdle
         std::vector<Entry> snapshot;
         {
             std::lock_guard lock(mu_);
@@ -61,6 +68,18 @@ public:
     }
     std::size_t FaultCount() const { return faults_; }
 
+    // After RemoveOwner: true once no Run is in progress, so none still holds a snapshot with the
+    // removed entries (a Run that starts later takes its snapshot after the removal). Call it from a
+    // thread that is not itself inside Run. False after timeoutMs (a callback is stuck).
+    bool WaitIdle(DWORD timeoutMs) const {
+        ULONGLONG until = GetTickCount64() + timeoutMs;
+        while (running_.load() != 0) {
+            if (GetTickCount64() >= until) return false;
+            Sleep(1);
+        }
+        return true;
+    }
+
 private:
     struct Entry {
         void* owner;
@@ -83,6 +102,7 @@ private:
     std::vector<Entry> entries_;
     std::uint64_t next_ = 1;
     std::atomic<std::size_t> faults_{0};
+    std::atomic<int> running_{0};
 };
 
 struct KeyEvent {

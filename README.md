@@ -336,6 +336,7 @@ You need your own legal copy of the Xbox build. You also need a build of the lay
    `<game>\shvi\shvi_core.dll`, `<game>\shvi\plugins\*.asi`, `<game>\shvi\natives\1794606036.json`.
    For the trainer's full feature set use `nativedb\db\1794606036\native_table_full.json` as that json.
 3. Optional: an empty `<game>\shvi\overlay_test.on` draws a magenta rect every frame (proves the overlay).
+   An empty `<game>\shvi\hot_reload.on` turns on [hot reload](#hot-reload) for plugin development.
 4. Start the layer with the hook:
 
    ```powershell
@@ -414,6 +415,31 @@ GTA VI natives have no name hashes, so the host binds names from the per-build t
 `shvi_engine_hash("NAME")` / `shvi::sdk::EngineHash("NAME")` = `0x5649 << 48 | atStringHash(name)`.
 An unbound name returns zeros. `native_exists` (ABI 1.5) tells a plugin what is available.
 `samples/trainer` shows the full pattern: it gates by availability and name confidence, and holds per frame.
+
+### Hot reload
+
+For plugin development on Windows, create an empty `<game>\shvi\hot_reload.on`. Then:
+
+- Plugins load from copies in `%TEMP%\shvi-plugins\<pid>-<n>\` (with their `.pdb`), so the files in
+  `shvi\plugins` stay free: build straight into that folder while the game runs.
+- About a second after an `.asi` changes, the core reloads that plugin alone, on the game thread
+  between ticks. A new `.asi` is loaded and a deleted one is unloaded. `shvi.log` logs each step.
+- `GetModuleFileName` still gives a plugin its path in `shvi\plugins` (so `shvi_mod_path` finds the files
+  beside the `.asi`), also inside its `DllMain`.
+
+The unload of a plugin:
+
+1. calls its optional `shvi_plugin_unload` export;
+2. removes its scripts, tick, keyboard and present callbacks;
+3. frees its script fibers at once;
+4. waits for a keyboard callback that is still running on the window thread;
+5. calls `FreeLibrary`.
+
+A script fiber is freed where it waits: destructors of objects on its stack don't run. So put cleanup in
+`shvi_plugin_unload`, and there stop every thread the plugin started, and release what it holds
+(D3D resources from `present_register`, script object pins, entities it should not leave behind).
+Dependent DLLs are searched in `shvi\plugins`, the process exe's folder and System32 (not `PATH`).
+Without `hot_reload.on` nothing changes: plugins load in place and stay loaded.
 
 ## NativeDB
 
