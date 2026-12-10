@@ -16,8 +16,9 @@ jailbroken console. There is no GTA VI PC build yet.
 - Fail-closed online guard: plugins run only in story mode, and the guard latches off for the session on
   an online session or a loaded anti-cheat client.
 - D3D12 overlay (Dear ImGui) for menus, text, rectangles and images.
-- Four ways to start: a layer's mods folder (unpatched VIctory, its forks, darner, larp; new),
-  `VICTORY_LOAD_DLLS` with `hosts/victory/load_host_dlls.patch`, an `xinput1_4.dll` proxy next to a runner,
+- The core is `ScriptHookVI.dll` (PC) and `ScriptHookVI.elf` (PS5).
+- Four ways to start: an `xinput1_4.dll` proxy beside `larp.exe` (larp imports it), a layer's mods folder
+  (unpatched VIctory, its forks, darner; new), `VICTORY_LOAD_DLLS` with `hosts/victory/load_host_dlls.patch`,
   and a `dinput8.dll` proxy for the future PC build.
 - Hot reload of plugins (`shvi\hot_reload.on`): edit, rebuild, and the plugin reloads in the running game.
 - In-game native console and native call tracer (`shvi\console.on`).
@@ -45,7 +46,7 @@ jailbroken console. There is no GTA VI PC build yet.
 
 ### PS5
 
-- `shvi_run.elf` starts the runtime inside the game: script tick, pad hook (L1+R3 opens the menu) and the
+- `ScriptHookVI.elf` starts the runtime inside the game: script tick, pad hook (L1+R3 opens the menu) and the
   GPU menu overlay. Mods are PS5 images built by the CLI. The online guard is not connected on PS5.
 
 ### Known limits

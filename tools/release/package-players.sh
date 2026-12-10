@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds the player packages of a release from the CI artifacts:
-#   scripthook-vi-<v>-mods-folder.zip   cmake install prefix's mods/    (unpatched VIctory, forks, darner, larp)
+#   scripthook-vi-<v>-mods-folder.zip   cmake install prefix's mods/    (unpatched VIctory, forks, darner)
 #   scripthook-vi-<v>-game-folder.zip   cmake install prefix's game/    (patched VIctory, PC build)
-#   scripthook-vi-<v>-runner.zip        cmake install prefix's runner/  (runner exe that maps the game)
-#   scripthook-vi-<v>-ps5.zip           shvi_run.elf, shvi_loader.elf and the sample mod images
+#   scripthook-vi-<v>-runner.zip        cmake install prefix's runner/  (beside larp.exe or another runner exe)
+#   scripthook-vi-<v>-ps5.zip           ScriptHookVI.elf and the sample mod images
 # Each zip also holds INSTALL.txt, LICENSE and extras/native_table_full.json.
 #
 #   tools/release/package-players.sh --version 0.1.0 --win64 <install prefix> --ps5 <dir of .elf> --out dist
@@ -64,12 +64,12 @@ fi
 if [ -n "$PS5" ]; then
   d="$STAGE/ps5"
   mkdir -p "$d/mods"
-  for f in shvi_run.elf shvi_loader.elf; do
+  for f in ScriptHookVI.elf; do
     [ -f "$PS5/$f" ] || { echo "$PS5/$f missing" >&2; exit 1; }
     cp "$PS5/$f" "$d/$f"
   done
   for f in "$PS5"/*.elf; do
-    case "$(basename "$f")" in shvi_*) ;; *) cp "$f" "$d/mods/" ;; esac
+    case "$(basename "$f")" in shvi_*|ScriptHookVI.elf) ;; *) cp "$f" "$d/mods/" ;; esac
   done
   common "$d"
   pack ps5 "$d"

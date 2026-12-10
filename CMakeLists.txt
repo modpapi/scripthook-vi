@@ -105,6 +105,8 @@ target_link_libraries(shvi_crash PRIVATE dbghelp psapi shell32)
 add_library(shvi_core SHARED src/core/core_main.cpp)
 target_link_libraries(shvi_core PRIVATE shvi_profiles shvi_overlay shvi_crash_guard)
 add_dependencies(shvi_core shvi_crash)
+# Players see ScriptHookVI.dll; the target keeps its short name.
+set_target_properties(shvi_core PROPERTIES OUTPUT_NAME ScriptHookVI)
 target_link_options(shvi_core PRIVATE "${SHVI_RELEASE_PDB_LINK}")
 target_link_options(shvi_crash PRIVATE "${SHVI_RELEASE_PDB_LINK}")
 
@@ -163,7 +165,7 @@ endif()
 
 # ---------------------------------------------------------------- install = game folder layout
 # cmake --install build --config Release --prefix dist
-#   dist/game/dinput8.dll, dist/game/shvi/shvi_core.dll, dist/game/shvi/plugins/hello_engine.asi
+#   dist/game/dinput8.dll, dist/game/shvi/ScriptHookVI.dll, dist/game/shvi/plugins/hello_engine.asi
 install(TARGETS shvi_proxy_dinput8 RUNTIME DESTINATION game)
 install(TARGETS shvi_core shvi_crash RUNTIME DESTINATION game/shvi)
 install(FILES $<TARGET_PDB_FILE:shvi_core> $<TARGET_PDB_FILE:shvi_crash> DESTINATION game/shvi OPTIONAL)
@@ -179,12 +181,12 @@ if(TARGET shvi_proxy_xinput1_4)
   install(TARGETS shvi_proxy_xinput1_4 RUNTIME DESTINATION runner)
   install(TARGETS shvi_core shvi_crash RUNTIME DESTINATION runner/shvi)
   install(FILES $<TARGET_PDB_FILE:shvi_core> $<TARGET_PDB_FILE:shvi_crash> DESTINATION runner/shvi OPTIONAL)
-  install(TARGETS hello_engine menu_demo RUNTIME DESTINATION runner/shvi/plugins)
-  install(FILES $<TARGET_PDB_FILE:hello_engine> $<TARGET_PDB_FILE:menu_demo> DESTINATION runner/shvi/plugins OPTIONAL)
+  install(TARGETS hello_engine menu_demo trainer RUNTIME DESTINATION runner/shvi/plugins)
+  install(FILES $<TARGET_PDB_FILE:hello_engine> $<TARGET_PDB_FILE:menu_demo> $<TARGET_PDB_FILE:trainer> DESTINATION runner/shvi/plugins OPTIONAL)
   install(FILES crossmap/gta6_xbox_1.0.2.1.json DESTINATION runner/shvi/natives RENAME 1794606036.json)
 endif()
 # Mods-folder layout: dist/mods/* goes into the mods folder of a layer that loads every DLL there
-# (VIctory: %LOCALAPPDATA%\victory\mods). Only shvi_core.dll sits in it; the rest in mods/shvi.
+# (VIctory: %LOCALAPPDATA%\victory\mods). Only ScriptHookVI.dll sits in it; the rest in mods/shvi.
 install(TARGETS shvi_core RUNTIME DESTINATION mods)
 install(FILES $<TARGET_PDB_FILE:shvi_core> DESTINATION mods OPTIONAL)
 install(TARGETS shvi_crash RUNTIME DESTINATION mods/shvi)

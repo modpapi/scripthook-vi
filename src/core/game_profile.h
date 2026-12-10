@@ -25,7 +25,7 @@ extern std::atomic<void (*)()> g_postPhysicsHook;
 struct HostInfo {
     HMODULE exe = nullptr;
     std::wstring exePath, exeName, exeDir;
-    std::wstring shviDir;  // shvi_core.dll config, plugins and log
+    std::wstring shviDir;  // ScriptHookVI.dll config, plugins and log
     pe::FileVersion version;
 };
 

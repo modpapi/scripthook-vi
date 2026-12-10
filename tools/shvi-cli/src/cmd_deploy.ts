@@ -1,6 +1,6 @@
 // shvi deploy: put a built mod where it runs.
 //   pc:  copy <id>.asi into <game>/shvi/plugins/                      (--game <folder>)
-//   ps5: FTP the mod image to /data/shvi/mods/, then send shvi_loader.elf to the ELF loader
+//   ps5: FTP the mod image to /data/shvi/mods/, then send ScriptHookVI.elf to the ELF loader
 //        (--host <console ip>); --dry-run sends the mod image itself instead (runs outside the game).
 // Every console action is confirmed first unless --yes.
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -35,10 +35,10 @@ export async function cmdDeploy(a: Args): Promise<void> {
   if (!host) throw new CliError("shvi deploy ps5 --host <console ip> [--ftp-port 2121] [--loader-port 9021] [--dry-run]");
   const ftpPort = Number(a.opt("ftp-port") ?? 2121);
   const loaderPort = Number(a.opt("loader-port") ?? 9021);
-  const { mod, loader } = artifacts(ctx, "ps5");
-  for (const f of [mod!, loader!]) if (!existsSync(f)) throw new CliError(`${f} not built (shvi build --target ps5)`);
+  const { mod, run } = artifacts(ctx, "ps5");
+  for (const f of [mod!, run!]) if (!existsSync(f)) throw new CliError(`${f} not built (shvi build --target ps5)`);
   const dry = a.flag("dry-run");
-  const send = dry ? mod! : loader!;
+  const send = dry ? mod! : run!;
 
   log.info(`${c.bold("PS5 deploy")} to ${host}:
   1. FTP ${basename(mod!)} -> /data/shvi/mods/ (port ${ftpPort})${dry ? c.dim("  (skipped: dry run)") : ""}

@@ -14,7 +14,7 @@ ELF   := $(BUILD)/shvi_loader.elf
 JIT   := $(BUILD)/shvi_jit_selftest.elf
 PRE   := $(BUILD)/shvi_preflight.elf
 MAP   := $(BUILD)/shvi_mapstart.elf
-RUN   := $(BUILD)/shvi_run.elf
+RUN   := $(BUILD)/ScriptHookVI.elf
 PROBE := $(BUILD)/shvi_probetramp.elf
 
 CFLAGS := -Wall -Wextra -g -O2

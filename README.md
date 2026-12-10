@@ -65,7 +65,7 @@ Date of this status: 2026-12-02. The project is pre-alpha.
 | Platform | State |
 |---|---|
 | **Xbox Series exe 1.0.2.1 on Windows** (VIctory-based layer) | The hook, the overlay and the sample trainer operate in story mode |
-| **PS5**, game version 01.002.001, jailbroken console | `shvi_run.elf` starts the runtime in the game. The pad hook, the script tick and the menu operate. 177 of 182 trainer features were available in the hardware test. The online guard is not connected on PS5: stay offline |
+| **PS5**, game version 01.002.001, jailbroken console | `ScriptHookVI.elf` starts the runtime in the game. The pad hook, the script tick and the menu operate. 177 of 182 trainer features were available in the hardware test. The online guard is not connected on PS5: stay offline |
 | **Simulator** | Builds and tests run in CI |
 | **PC** | There is no GTA VI PC build yet |
 
@@ -83,9 +83,9 @@ Download one zip from the [latest release](https://github.com/modpapi/scripthook
 
 | You run GTA VI… | Download | Section |
 |---|---|---|
-| Xbox exe 1.0.2.1 under VIctory, a VIctory fork (cool_fox, p1nkman-VI…), darner or larp, **without patching the layer** | `scripthook-vi-<version>-mods-folder.zip` | [Mods folder](#a-mods-folder-recommended) (recommended) |
-| Xbox exe 1.0.2.1 under a VIctory build with `hosts/victory/load_host_dlls.patch` | `scripthook-vi-<version>-game-folder.zip` | [Patched VIctory](#b-patched-victory-victory_load_dlls) |
-| Xbox exe under a runner exe that maps the game itself | `scripthook-vi-<version>-runner.zip` | [Runner](#c-runner) |
+| Xbox exe 1.0.2.1 under **larp (LarpCity)** | `scripthook-vi-<version>-runner.zip` | [larp](#a-larp-larpcity) |
+| Xbox exe 1.0.2.1 under VIctory, a VIctory fork (cool_fox, p1nkman-VI…) or darner, **without patching the layer** | `scripthook-vi-<version>-mods-folder.zip` | [Mods folder](#b-mods-folder-victory-and-darner) |
+| Xbox exe 1.0.2.1 under a VIctory build with `hosts/victory/load_host_dlls.patch` | `scripthook-vi-<version>-game-folder.zip` | [Patched VIctory](#c-patched-victory-victory_load_dlls) |
 | PS5, game 01.002.001, jailbroken console with an ELF loader | `scripthook-vi-<version>-ps5.zip` | [PS5](#d-ps5) |
 
 Every zip has an `INSTALL.txt` with these steps, the licence, and `extras/native_table_full.json`
@@ -95,7 +95,32 @@ Every zip has an `INSTALL.txt` with these steps, the licence, and `extras/native
 Check your game build first. On the Xbox exe, right-click `game_scarlett_master.exe` → Properties → Details:
 the file version must be **1.0.2.1**. ScriptHook VI stays inert on other builds and says so in its log.
 
-### A. Mods folder (recommended)
+### A. larp (LarpCity)
+
+larp loads `xinput1_4.dll` from beside `larp.exe`, so ScriptHook VI goes there. Nothing needs patching.
+
+1. Copy **the contents of the zip's `runner\` folder** into `Larp\bin\`, beside `larp.exe`. You should end
+   up with:
+
+   ```
+   Larp\bin\larp.exe
+   Larp\bin\xinput1_4.dll                  starts ScriptHook VI, then forwards to Windows' own xinput1_4.dll
+   Larp\bin\shvi\ScriptHookVI.dll
+   Larp\bin\shvi\shvi_crash.exe
+   Larp\bin\shvi\natives\1794606036.json
+   Larp\bin\shvi\plugins\trainer.asi       plugins: the core loads every .asi here
+   Larp\bin\shvi\plugins\menu_demo.asi
+   Larp\bin\shvi\plugins\hello_engine.asi
+   ```
+
+2. Start the game with `series-x.cmd` or `series-s.cmd` as usual.
+3. Press **F4** in the game window for the trainer. Arrows or numpad move, Enter selects, Backspace goes back.
+
+The log is `Larp\bin\shvi\shvi.log`; its first line ends in `(runner start)`. larp's UPDATE zip keeps these
+files; in a new FULL folder, copy them again. Other runner exes that map the game themselves and import
+`xinput1_4.dll` take the same files beside the exe.
+
+### B. Mods folder (VIctory and darner)
 
 The layer loads every DLL in its mods folder, so nothing needs patching.
 
@@ -105,12 +130,11 @@ The layer loads every DLL in its mods folder, so nothing needs patching.
    |---|---|
    | VIctory and its forks | `%LOCALAPPDATA%\victory\mods` |
    | darner | `%DARNER_HOME%\mods`, else `%LOCALAPPDATA%\darner\mods` |
-   | larp | its mods folder, see the larp README |
 
 2. Copy **the contents of the zip's `mods\` folder** into it. You should end up with:
 
    ```
-   <mods>\shvi_core.dll                    the only DLL the layer loads
+   <mods>\ScriptHookVI.dll                 the only DLL the layer loads
    <mods>\shvi\shvi_crash.exe              writes crash reports
    <mods>\shvi\natives\1794606036.json     the native table
    <mods>\shvi\plugins\trainer.asi         plugins: the core loads every .asi here
@@ -118,27 +142,23 @@ The layer loads every DLL in its mods folder, so nothing needs patching.
    <mods>\shvi\plugins\hello_engine.asi
    ```
 
-   Do not put `shvi_core.dll` inside the `shvi` folder: there it waits for a proxy loader and never starts.
+   Do not put `ScriptHookVI.dll` inside the `shvi` folder: there it waits for a proxy loader and never starts.
 
 3. Start the game under the layer as you normally do.
-4. Press **F4** in the game window for the trainer. Arrows or numpad move, Enter selects, Backspace goes back.
+4. Press **F4** in the game window for the trainer.
 
-### B. Patched VIctory (`VICTORY_LOAD_DLLS`)
+### C. Patched VIctory (`VICTORY_LOAD_DLLS`)
 
 1. Copy the zip's `game\shvi\` folder next to `game_scarlett_master.exe`. (`game\dinput8.dll` is for the PC
    build; the layer does not need it.)
 2. Start the layer with the hook:
 
    ```powershell
-   $env:VICTORY_LOAD_DLLS = "<game>\shvi\shvi_core.dll"
+   $env:VICTORY_LOAD_DLLS = "<game>\shvi\ScriptHookVI.dll"
    .\victory.exe run "<game>\game_scarlett_master.exe" --console series-s --execute
    ```
 
 3. Press **F4** for the trainer.
-
-### C. Runner
-
-Copy the zip's `runner\*` (`xinput1_4.dll` and the `shvi` folder) next to the runner exe, and start it.
 
 ### D. PS5
 
@@ -147,20 +167,21 @@ Ask yourself before every console action: this runs code inside the game process
 1. FTP one mod image, for example `mods/trainer.elf`, to `/data/shvi/mods/` on the console. Keep only one
    `.elf` in that folder.
 2. Start GTA VI in story mode. Stay offline and off PSN.
-3. Send `shvi_run.elf` to the ELF loader: `nc -q0 <ps5-ip> 9021 < shvi_run.elf`. Send it once per game start.
+3. Send `ScriptHookVI.elf` to the ELF loader: `nc -q0 <ps5-ip> 9021 < ScriptHookVI.elf`. Send it once per game start.
 4. Press **L1+R3** for the menu. D-pad moves, Cross selects, Circle goes back.
 
 The online guard is not connected on PS5 yet. More in the [PS5 platform README](platforms/ps5/README.md).
 
 ### Check that it works
 
-ScriptHook VI writes `shvi.log` in its `shvi` folder (`<mods>\shvi\shvi.log` or
-`<game>\shvi\shvi.log`). A good start logs the start kind (`(mods-folder start)` or `(hosted start)`), the
+ScriptHook VI writes `shvi.log` in its `shvi` folder (`Larp\bin\shvi\shvi.log`, `<mods>\shvi\shvi.log` or
+`<game>\shvi\shvi.log`). A good start logs the start kind (`(runner start)`, `(mods-folder start)` or
+`(hosted start)`), the
 scan report, the DXGI hooks and one line per plugin. If the menu does not open:
 
 | Log says | Fix |
 |---|---|
-| no `shvi.log` at all | The core was not loaded: check the folder from step A.1, or `VICTORY_LOAD_DLLS` |
+| no `shvi.log` at all | The core was not loaded: check where you copied the files (step A.1 or B.2), or `VICTORY_LOAD_DLLS` |
 | `required signatures missing … staying inert` | Your game build is not 1.0.2.1 |
 | `title not found … staying inert` | The layer did not map the game where the core looks for it: open an issue with the log |
 | `online guard LATCHED: …` | The game left story mode or an anti-cheat client loaded. Restart the game in story mode, offline |
@@ -193,7 +214,7 @@ Put the plugin's `.asi` in `shvi\plugins\` and restart (or turn on hot reload).
 
 ### Uninstall
 
-Delete `shvi_core.dll` (or `dinput8.dll` / `xinput1_4.dll`) and the `shvi` folder.
+Delete `ScriptHookVI.dll` (or `dinput8.dll` / `xinput1_4.dll`) and the `shvi` folder.
 
 ### For mod authors: the SDK and CLI
 
@@ -313,7 +334,7 @@ work to D3D12. The fork used for the current runs is **cool_fox** by codec-d (sn
 ```
  victory.exe ─ maps game_scarlett_master.exe
      │
-     ├─ VICTORY_LOAD_DLLS=…\shvi\shvi_core.dll      (hosts/victory/load_host_dlls.patch)
+     ├─ VICTORY_LOAD_DLLS=…\shvi\ScriptHookVI.dll      (hosts/victory/load_host_dlls.patch)
      │       └─ shvi_core!victory_on_title_mapped(image base, size, exe path)   ← "hosted start"
      │             scan the mapped image → install tick detour, DXGI hooks, guard
      │
@@ -476,7 +497,7 @@ You need your own legal copy of the Xbox build. You also need a build of the lay
 
 1. Download `scripthook-vi-<version>-game-folder.zip` ([Install](#install)), or build and install ScriptHook VI (above).
 2. Copy `dist\game\shvi\` next to `game_scarlett_master.exe`:
-   `<game>\shvi\shvi_core.dll`, `<game>\shvi\plugins\*.asi`, `<game>\shvi\natives\1794606036.json`.
+   `<game>\shvi\ScriptHookVI.dll`, `<game>\shvi\plugins\*.asi`, `<game>\shvi\natives\1794606036.json`.
    For the trainer's full feature set use `nativedb\db\1794606036\native_table_full.json` as that json.
 3. Optional: an empty `<game>\shvi\overlay_test.on` draws a magenta rect every frame (proves the overlay).
    An empty `<game>\shvi\hot_reload.on` turns on [hot reload](#hot-reload) for plugin development.
@@ -485,7 +506,7 @@ You need your own legal copy of the Xbox build. You also need a build of the lay
 4. Start the layer with the hook:
 
    ```powershell
-   $env:VICTORY_LOAD_DLLS = "<game>\shvi\shvi_core.dll"
+   $env:VICTORY_LOAD_DLLS = "<game>\shvi\ScriptHookVI.dll"
    .\target\diag\victory.exe run "<game>\game_scarlett_master.exe" --console series-s --execute
    ```
 
@@ -499,15 +520,15 @@ the game and can hang the GPU.
 ### Under an unpatched VIctory, VIctory fork or darner
 
 No host patch needed. These layers load every DLL in their mods folder: `%LOCALAPPDATA%\victory\mods` for
-VIctory and its forks, `%DARNER_HOME%\mods` (else `%LOCALAPPDATA%\darner\mods`) for darner. larp's mods
-folders work too.
+VIctory and its forks, `%DARNER_HOME%\mods` (else `%LOCALAPPDATA%\darner\mods`) for darner. For larp, see
+[larp](#a-larp-larpcity): it has no mods folder.
 
 1. Download `scripthook-vi-<version>-mods-folder.zip` ([Install](#install)), or build and install
    ScriptHook VI (above): `dist\mods\` holds this layout.
 2. Copy `dist\mods\*` into the layer's mods folder (make it if it isn't there):
 
    ```
-   <mods>\shvi_core.dll                      the only file the layer loads
+   <mods>\ScriptHookVI.dll                      the only file the layer loads
    <mods>\shvi\shvi.log
    <mods>\shvi\shvi_crash.exe
    <mods>\shvi\natives\1794606036.json
@@ -521,12 +542,12 @@ The core starts a thread when the layer loads it, waits for the title image (the
 debug record names `game_scarlett_master.pdb`, or named `victory-image-*` / `darner-image-*`, at least
 64 MB) and starts from there. `<mods>\shvi\shvi.log` shows `(mods-folder start)` and the module it found.
 The title may already be running by then; the hook copes, as it does for the runner start. Keep
-`shvi_core.dll` out of a folder named `shvi` here: there the core waits for the proxy loader to start it.
-The same holds when `VICTORY_LOAD_DLLS` names `shvi_core.dll` (the hosted start above).
+`ScriptHookVI.dll` out of a folder named `shvi` here: there the core waits for the proxy loader to start it.
+The same holds when `VICTORY_LOAD_DLLS` names `ScriptHookVI.dll` (the hosted start above).
 
 ### On the PC build (when it exists)
 
-Copy `dist/game/*` into the game folder (`dinput8.dll`, `shvi\shvi_core.dll`, `shvi\plugins\*.asi`). Start
+Copy `dist/game/*` into the game folder (`dinput8.dll`, `shvi\ScriptHookVI.dll`, `shvi\plugins\*.asi`). Start
 story mode offline, and read `shvi\shvi.log`. Until a PC profile exists, the hook stays inert and reports
 which target is missing.
 

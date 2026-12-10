@@ -497,7 +497,7 @@ std::string Versions(HANDLE process, const Shared& shared, const std::wstring& e
         out += "\n";
     }
     for (const Module& m : modules) {
-        if (_wcsicmp(m.name.c_str(), L"shvi_core.dll") != 0) continue;
+        if (_wcsicmp(m.name.c_str(), L"ScriptHookVI.dll") != 0) continue;
         out += "Core:    ScriptHook VI";
         if (shared.coreVersion[0]) out += " " + Narrow(shared.coreVersion);
         if (std::uint32_t built = RemoteTimestamp(process, m.base)) out += ", built " + UtcText(built);

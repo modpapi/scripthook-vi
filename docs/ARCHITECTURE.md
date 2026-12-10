@@ -33,7 +33,7 @@ online features. When protection or an online session is present, the hook stays
  │     runtime dumper → per-build dump → matcher → crossmap/<build>.txt + DB        │
  ├──────────────────────────────────────────────────────────────────────────────────┤
  │  A  LOADER   proxy DLL picked from the exe's imports (dinput8/version/…)         │
- │              → loader thread → shvi\shvi_core.dll                                │
+ │              → loader thread → shvi\ScriptHookVI.dll                                │
  └──────────────────────────────────────────────────────────────────────────────────┘
                           game process (GTA VI PC exe)
 ```
@@ -71,8 +71,8 @@ come last, because Steam, RTSS, ReShade and other tools hook them too. `--emit <
 
 **What the proxy does.** All 64 export stubs are one MASM `jmp [table+N*8]` each, so a proxy is just data (the
 names list plus a `.def`). `DllMain` loads the real DLL **by absolute System32 path** and fills the table. It
-starts one loader thread and returns. The loader thread loads `shvi\shvi_core.dll` and calls
-`shvi_core_start()`. Nothing heavy happens under the loader lock. If `shvi_core.dll` is absent, the proxy is a
+starts one loader thread and returns. The loader thread loads `shvi\ScriptHookVI.dll` and calls
+`shvi_core_start()`. Nothing heavy happens under the loader lock. If `ScriptHookVI.dll` is absent, the proxy is a
 pure pass-through. `tests/proxy_test.cpp` checks the forwarding end to end.
 
 The core, not the loader, decides whether to act. It checks the exe name and version against the profiles and

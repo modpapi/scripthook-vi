@@ -3,7 +3,7 @@
 //
 // DllMain:   load the real DLL from System32 (absolute path, never ourselves),
 //            fill the stub table, start one loader thread.
-// Thread:    LoadLibrary("<exe dir>\shvi\shvi_core.dll") and call shvi_core_start.
+// Thread:    LoadLibrary("<exe dir>\shvi\ScriptHookVI.dll") and call shvi_core_start.
 //            The exe is the game, or a runner (larp) that maps the game itself.
 //            Runs after the loader lock is released, so the core may load
 //            plugins and wait for the game to unpack.
@@ -59,12 +59,12 @@ DWORD WINAPI LoaderThread(LPVOID self) {
     if (!n) return 1;
     for (DWORD i = n; i > 0; --i)
         if (path[i - 1] == L'\\' || path[i - 1] == L'/') { path[i] = 0; break; }
-    lstrcatW(path, L"shvi\\shvi_core.dll");
+    lstrcatW(path, L"shvi\\ScriptHookVI.dll");
     if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return 0;  // not installed: be a plain proxy
 
     HMODULE core = LoadLibraryExW(path, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!core) {
-        OutputDebugStringW(L"[shvi] failed to load shvi\\shvi_core.dll\n");
+        OutputDebugStringW(L"[shvi] failed to load shvi\\ScriptHookVI.dll\n");
         return 1;
     }
     using StartFn = int (*)();

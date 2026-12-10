@@ -24,7 +24,7 @@ ${c.bold("Build and test")}                      (run inside a mod folder, or --
 
 ${c.bold("Run it")}
   deploy pc  --game <game folder>               copy the .asi into <game>/shvi/plugins
-  deploy ps5 --host <ip> [--dry-run] [--yes]    FTP the image, send shvi_loader.elf to elfldr :9021
+  deploy ps5 --host <ip> [--dry-run] [--yes]    FTP the image, send ScriptHookVI.elf to elfldr :9021
 
 ${c.bold("Setup")}
   doctor [--install-ps5-sdk]                    check cmake, MSVC, WSL, ps5-payload-sdk, SDK

@@ -1,10 +1,10 @@
-// shvi_core.dll: wires the generic core to a game profile and exposes the
+// ScriptHookVI.dll: wires the generic core to a game profile and exposes the
 // C ABI to plugins. Always started on a thread of its own or the host's (never
 // under the loader lock).
 //
 // Game folder layout:
 //   <game>\dinput8.dll                 proxy loader (or another proxy, see pick_proxy)
-//   <game>\shvi\shvi_core.dll          this
+//   <game>\shvi\ScriptHookVI.dll          this
 //   <game>\shvi\shvi.log
 //   <game>\shvi\crossmap\<build>.txt   optional hash crossmap
 //   <game>\shvi\denylist.txt          optional natives plugins may never call
@@ -20,7 +20,7 @@
 // Mods-folder layout (a layer that loads every DLL in its mods folder: VIctory and its forks,
 // darner, larp): only the core sits in the folder the layer scans; its files go one level down,
 // where the layer does not look. DllMain starts a thread that waits for the title image.
-//   <mods>\shvi_core.dll               this
+//   <mods>\ScriptHookVI.dll               this
 //   <mods>\shvi\shvi.log, shvi\plugins\*.asi, shvi\natives\, ...   as under <game>\shvi above
 //
 // Started by: the proxy loader (shvi_core_start), a patched VIctory (victory_on_title_mapped) or
@@ -1145,7 +1145,7 @@ title::GameImageRule ModsFolderImageRule() {
     return {{"game_scarlett_master.pdb"}, {L"victory-image-", L"darner-image-"}, 64u << 20};
 }
 
-// <mods>\shvi_core.dll keeps its files in <mods>\shvi: the layer loads only files directly in the
+// <mods>\ScriptHookVI.dll keeps its files in <mods>\shvi: the layer loads only files directly in the
 // mods folder, so the plugins in <mods>\shvi\plugins stay ours to load.
 std::wstring ModsShviDir() { return CoreDir() + L"\\shvi"; }
 
@@ -1237,7 +1237,7 @@ DWORD WINAPI ModsFolderThread(LPVOID) {
 }
 
 // From DllMain: does a mods folder load us? The proxy loader (and the runner layout) load
-// <dir>\shvi\shvi_core.dll and call shvi_core_start; a patched VIctory loads the DLLs named in
+// <dir>\shvi\ScriptHookVI.dll and call shvi_core_start; a patched VIctory loads the DLLs named in
 // VICTORY_LOAD_DLLS and calls victory_on_title_mapped. Then the start comes from them.
 bool LoadedFromModsFolder(HINSTANCE self) {
     wchar_t buf[MAX_PATH * 2];
@@ -1250,7 +1250,10 @@ bool LoadedFromModsFolder(HINSTANCE self) {
         std::wstring list(len, L'\0');
         list.resize(GetEnvironmentVariableW(L"VICTORY_LOAD_DLLS", list.data(), len));
         for (auto& c : list) c = static_cast<wchar_t>(std::towlower(c));
-        if (list.find(L"shvi_core.dll") != std::wstring::npos) return false;
+        std::wstring name(buf, n);  // our own file name (ScriptHookVI.dll), whatever it is called
+        name.erase(0, name.find_last_of(L"\\/") + 1);
+        for (auto& c : name) c = static_cast<wchar_t>(std::towlower(c));
+        if (list.find(name) != std::wstring::npos) return false;
     }
     return true;
 }

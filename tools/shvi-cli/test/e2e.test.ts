@@ -60,6 +60,7 @@ describe.skipIf(!enabled)("e2e", () => {
             expect(existsSync(join(dir, "dist", `${id}-0.1.0-ps5.zip`))).toBe(true);
             expect(existsSync(join(dir, "build", "ps5", `${id}.elf`))).toBe(true);
             expect(existsSync(join(dir, "build", "ps5", "shvi_loader.elf"))).toBe(true);
+            expect(existsSync(join(dir, "build", "ps5", "ScriptHookVI.elf"))).toBe(true);
           }
         } finally {
           rmSync(root, { recursive: true, force: true });

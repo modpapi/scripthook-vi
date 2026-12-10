@@ -180,19 +180,27 @@ function(shvi_add_mod name)
   endif()
 endfunction()
 
-# shvi_add_ps5_loader(): builds shvi_loader.elf, the payload sent to the console's ELF loader
-# (elfldr, port 9021). It finds the game process and injects (platforms/ps5/payload).
+# shvi_add_ps5_loader(): builds the payloads sent to the console's ELF loader (elfldr, port 9021)
+# from platforms/ps5/payload:
+#   ScriptHookVI.elf  finds the game, maps the mod image from /data/shvi/mods/, starts the runtime in
+#                     the game and installs the in-game hooks (what players send)
+#   shvi_loader.elf   the same code in its injection-test mode (development)
 function(shvi_add_ps5_loader)
   if(NOT SHVI_PLATFORM STREQUAL "ps5" OR TARGET shvi_loader)
     return()
   endif()
   set(P ${SHVI_ROOT}/platforms/ps5/payload)
-  add_executable(shvi_loader ${P}/main.c ${P}/proc.c ${P}/proc_select.c ${P}/inject.c ${P}/detour.c
-                 ${P}/elfmap.c ${P}/dynsym.c ${P}/imgmap.c ${P}/profile.c ${P}/hooks.c ${P}/notify.c
-                 ${P}/target.c ${P}/scan.c ${P}/resolve.c ${P}/targets_ps5.c
-                 # the native handler-id check and sweep (resolve.c), shared with the runtime
-                 ${SHVI_ROOT}/platforms/ps5/runtime/native_call.c)
+  set(srcs ${P}/main.c ${P}/proc.c ${P}/proc_select.c ${P}/inject.c ${P}/detour.c
+           ${P}/elfmap.c ${P}/dynsym.c ${P}/imgmap.c ${P}/profile.c ${P}/hooks.c ${P}/notify.c
+           ${P}/target.c ${P}/scan.c ${P}/resolve.c ${P}/targets_ps5.c
+           # the native handler-id check and sweep (resolve.c), shared with the runtime
+           ${SHVI_ROOT}/platforms/ps5/runtime/native_call.c)
+  add_executable(shvi_loader ${srcs})
+  add_executable(shvi_run ${srcs})
+  target_compile_definitions(shvi_run PRIVATE SHVI_FORCE_RUN)
   set_target_properties(shvi_loader PROPERTIES SUFFIX ".elf" C_STANDARD 11)
+  set_target_properties(shvi_run PROPERTIES OUTPUT_NAME ScriptHookVI SUFFIX ".elf" C_STANDARD 11)
   target_compile_options(shvi_loader PRIVATE -Wall -Wextra -O2)
-  install(TARGETS shvi_loader RUNTIME DESTINATION ps5)
+  target_compile_options(shvi_run PRIVATE -Wall -Wextra -O2)
+  install(TARGETS shvi_loader shvi_run RUNTIME DESTINATION ps5)
 endfunction()

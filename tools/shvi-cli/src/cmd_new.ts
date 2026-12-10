@@ -22,7 +22,7 @@ import { VERSION } from "./version";
 
 const TARGET_CHOICES = [
   { value: "pc" as Target, label: "PC", hint: "Windows .asi, loaded by ScriptHook VI" },
-  { value: "ps5" as Target, label: "PS5", hint: "self-contained .elf mod image + shvi_loader.elf (ELF loader payload)" },
+  { value: "ps5" as Target, label: "PS5", hint: "self-contained .elf mod image + ScriptHookVI.elf (ELF loader payload)" },
 ];
 const LANGUAGE_CHOICES = [
   { value: "cpp" as Language, label: "C++20", hint: "menus, typed natives, the full SDK (recommended)" },

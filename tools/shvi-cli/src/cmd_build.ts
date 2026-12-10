@@ -49,7 +49,7 @@ function buildDirFor(ctx: Ctx, t: BuildTarget): string {
 export function artifacts(ctx: Ctx, t: BuildTarget) {
   const id = ctx.project.manifest.id;
   const b = buildDirFor(ctx, t);
-  if (t === "ps5") return { mod: join(b, `${id}.elf`), loader: join(b, "shvi_loader.elf") };
+  if (t === "ps5") return { mod: join(b, `${id}.elf`), run: join(b, "ScriptHookVI.elf") };
   // pc, and sim on Windows, are the same MSVC build (.asi); sim elsewhere is a .so.
   const ext = t === "sim" && !isWindows ? ".so" : ".asi";
   const sim = isWindows ? join(b, ctx.config, "shvi_sim.exe") : join(b, "shvi_sim");
@@ -130,7 +130,7 @@ const PC_README = (id: string, v: string) => `${id} ${v} for GTA VI (PC), a Scri
 
 Install: copy the "shvi" folder of this zip into your game folder, so that
   <game>/shvi/plugins/${id}.asi
-exists. ScriptHook VI itself must be installed (dinput8.dll + shvi/shvi_core.dll).
+exists. ScriptHook VI itself must be installed (dinput8.dll + shvi/ScriptHookVI.dll).
 Story mode / offline only. F4 opens the menu (if the mod has one).
 `;
 const PS5_README = (id: string, v: string) => `${id} ${v} for GTA VI (PS5), a ScriptHook VI mod
@@ -138,7 +138,8 @@ const PS5_README = (id: string, v: string) => `${id} ${v} for GTA VI (PS5), a Sc
 Needs a console that runs homebrew with an ELF loader (elfldr, port 9021) and an FTP server.
 1. Copy data/shvi/mods/${id}.elf to /data/shvi/mods/ on the console (FTP).
 2. Start GTA VI in story mode, offline.
-3. Send shvi_loader.elf to the ELF loader (port 9021), e.g.  nc -q0 <console ip> 9021 < shvi_loader.elf
+3. Send ScriptHookVI.elf to the ELF loader (port 9021), e.g.  nc -q0 <console ip> 9021 < ScriptHookVI.elf
+   (once per game start: it starts the mod inside the game)
    or let the CLI do 1-3:  shvi deploy --host <console ip>
 Dry run (no game): send ${id}.elf itself to the ELF loader; it runs a few seconds and reports.
 Controls: L1 + R3 opens the menu; d-pad moves, Cross selects, Circle goes back.
@@ -158,14 +159,14 @@ export async function cmdPackage(a: Args): Promise<void> {
     if (t === "pc") {
       entries.push({ name: `shvi/plugins/${m.id}.asi`, data: readFileSync(out.mod!) });
       if (a.flag("with-runtime")) {
-        // The ScriptHook VI core for players who do not have it: dinput8.dll, shvi/shvi_core.dll, shvi/natives/.
+        // The ScriptHook VI core for players who do not have it: dinput8.dll, shvi/ScriptHookVI.dll, shvi/natives/.
         const rt = join(ctx.sdk, "runtime", "win64");
-        if (!existsSync(join(rt, "shvi", "shvi_core.dll"))) log.warn("--with-runtime: this SDK has no runtime/win64 (release SDKs carry it)");
+        if (!existsSync(join(rt, "shvi", "ScriptHookVI.dll"))) log.warn("--with-runtime: this SDK has no runtime/win64 (release SDKs carry it)");
         else for (const f of walk(rt)) entries.push({ name: relative(rt, f).split(sep).join("/"), data: readFileSync(f) });
       }
       entries.push({ name: "README.txt", data: enc.encode(PC_README(m.id, m.version)) });
     } else if (t === "ps5") {
-      entries.push({ name: "shvi_loader.elf", data: readFileSync(out.loader!) });
+      entries.push({ name: "ScriptHookVI.elf", data: readFileSync(out.run!) });
       entries.push({ name: `data/shvi/mods/${m.id}.elf`, data: readFileSync(out.mod!) });
       entries.push({ name: "README.txt", data: enc.encode(PS5_README(m.id, m.version)) });
     }

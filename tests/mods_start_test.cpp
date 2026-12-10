@@ -1,7 +1,7 @@
-// Mods-folder start: a copy of shvi_core.dll loaded from a folder not named shvi starts its waiting
+// Mods-folder start: a copy of ScriptHookVI.dll loaded from a folder not named shvi starts its waiting
 // thread from DllMain (the log says so in <dir>\shvi\shvi.log); a copy in a folder named shvi waits for
 // the proxy loader and writes nothing. No title here, so the thread just keeps waiting until exit.
-// Usage: shvi_mods_start_test <shvi_core.dll> <work dir>
+// Usage: shvi_mods_start_test <ScriptHookVI.dll> <work dir>
 #include <windows.h>
 
 #include <cstdio>
@@ -28,15 +28,15 @@ int wmain(int argc, wchar_t** argv) {
     CreateDirectoryW(proxyDir.c_str(), nullptr);
     DeleteFileW((mods + L"\\shvi\\shvi.log").c_str());
     DeleteFileW((proxyDir + L"\\shvi.log").c_str());
-    if (!CopyFileW(core.c_str(), (mods + L"\\shvi_core.dll").c_str(), FALSE) ||
-        !CopyFileW(core.c_str(), (proxyDir + L"\\shvi_core.dll").c_str(), FALSE)) {
+    if (!CopyFileW(core.c_str(), (mods + L"\\ScriptHookVI.dll").c_str(), FALSE) ||
+        !CopyFileW(core.c_str(), (proxyDir + L"\\ScriptHookVI.dll").c_str(), FALSE)) {
         printf("FAIL: cannot copy the core\n");
         return 1;
     }
     int failed = 0;
     // The proxy layout first: two copies of the same name, so load each by its full path.
-    if (!LoadLibraryW((proxyDir + L"\\shvi_core.dll").c_str())) { printf("FAIL: proxy-layout core did not load\n"); return 1; }
-    if (!LoadLibraryW((mods + L"\\shvi_core.dll").c_str())) { printf("FAIL: mods-layout core did not load\n"); return 1; }
+    if (!LoadLibraryW((proxyDir + L"\\ScriptHookVI.dll").c_str())) { printf("FAIL: proxy-layout core did not load\n"); return 1; }
+    if (!LoadLibraryW((mods + L"\\ScriptHookVI.dll").c_str())) { printf("FAIL: mods-layout core did not load\n"); return 1; }
 
     std::string modsLog;
     for (int i = 0; i < 50 && !Contains(modsLog, "waiting for the title image"); ++i) {

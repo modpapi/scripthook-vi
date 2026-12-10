@@ -88,7 +88,8 @@ jobs:
       - name: SDK archives
         run: |
           bun tools/release/package-sdk.ts --version "$VERSION" \
-            --win64-runtime artifacts/win64 --ps5-loader artifacts/ps5/shvi_loader.elf --out dist
+            --win64-runtime artifacts/win64 --ps5-loader artifacts/ps5/shvi_loader.elf \
+            --ps5-run artifacts/ps5/ScriptHookVI.elf --out dist
       - name: CLI binaries
         run: |
           mkdir -p dist/cli
@@ -118,9 +119,9 @@ jobs:
             echo
             echo "| Zip | For |"
             echo "|---|---|"
-            echo "| \`scripthook-vi-$VERSION-mods-folder.zip\` | Xbox exe 1.0.2.1 under an unpatched VIctory, a VIctory fork, darner or larp (recommended) |"
+            echo "| \`scripthook-vi-$VERSION-runner.zip\` | Xbox exe 1.0.2.1 under larp (LarpCity), beside \`larp.exe\` |"
+            echo "| \`scripthook-vi-$VERSION-mods-folder.zip\` | Xbox exe 1.0.2.1 under an unpatched VIctory, a VIctory fork or darner |"
             echo "| \`scripthook-vi-$VERSION-game-folder.zip\` | VIctory with \`load_host_dlls.patch\`; the future PC build |"
-            echo "| \`scripthook-vi-$VERSION-runner.zip\` | Next to a runner exe that maps the game itself |"
             echo "| \`scripthook-vi-$VERSION-ps5.zip\` | Jailbroken PS5, game 01.002.001 |"
             echo "| \`shvi-sdk-$VERSION.zip\` / \`.tar.gz\`, \`shvi-*\` | SDK and CLI for mod authors |"
             echo

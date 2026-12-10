@@ -6,21 +6,31 @@ Full guide: https://github.com/modpapi/scripthook-vi#install
 
 Which zip?
 ----------
+  scripthook-vi-@VERSION@-runner.zip        GTA VI Xbox exe 1.0.2.1 under larp (LarpCity).
   scripthook-vi-@VERSION@-mods-folder.zip   GTA VI Xbox exe 1.0.2.1 under an unpatched VIctory,
-                                            a VIctory fork (cool_fox, ...), darner or larp.
-                                            Recommended: no patch to the layer.
+                                            a VIctory fork (cool_fox, ...) or darner.
   scripthook-vi-@VERSION@-game-folder.zip   Under a VIctory build with hosts/victory/load_host_dlls.patch
                                             (VICTORY_LOAD_DLLS), and the future PC build.
-  scripthook-vi-@VERSION@-runner.zip        Next to a runner exe that maps the game itself (larp).
   scripthook-vi-@VERSION@-ps5.zip           Jailbroken PS5, game 01.002.001.
 
-Mods folder (recommended)
--------------------------
+larp (LarpCity)
+---------------
+1. Copy everything INSIDE the zip's runner\ folder into Larp\bin\, beside larp.exe. You get:
+     Larp\bin\xinput1_4.dll
+     Larp\bin\shvi\ScriptHookVI.dll
+     Larp\bin\shvi\shvi_crash.exe
+     Larp\bin\shvi\natives\1794606036.json
+     Larp\bin\shvi\plugins\trainer.asi, menu_demo.asi, hello_engine.asi
+2. Start the game with series-x.cmd or series-s.cmd as usual. Press F4 for the trainer.
+3. Check Larp\bin\shvi\shvi.log. Its first line ends in "(runner start)".
+
+Mods folder (VIctory and darner)
+--------------------------------
 1. Open the layer's mods folder (create it if it is missing):
      VIctory and forks   %LOCALAPPDATA%\victory\mods
      darner              %DARNER_HOME%\mods   (else %LOCALAPPDATA%\darner\mods)
 2. Copy everything INSIDE the zip's mods\ folder there. You get:
-     <mods>\shvi_core.dll
+     <mods>\ScriptHookVI.dll
      <mods>\shvi\shvi_crash.exe
      <mods>\shvi\natives\1794606036.json
      <mods>\shvi\plugins\trainer.asi, menu_demo.asi, hello_engine.asi
@@ -31,19 +41,15 @@ Game folder (patched VIctory)
 -----------------------------
 1. Copy the zip's game\shvi\ folder next to game_scarlett_master.exe.
 2. Start the layer with the hook:
-     $env:VICTORY_LOAD_DLLS = "<game>\shvi\shvi_core.dll"
+     $env:VICTORY_LOAD_DLLS = "<game>\shvi\ScriptHookVI.dll"
      victory.exe run "<game>\game_scarlett_master.exe" --console series-s --execute
 3. Press F4. The log is <game>\shvi\shvi.log.
-
-Runner
-------
-Copy the zip's runner\* next to the runner exe (xinput1_4.dll and shvi\).
 
 PS5
 ---
 1. FTP one mod image (for example mods\trainer.elf) to /data/shvi/mods/. Keep only one .elf there.
 2. Start GTA VI in story mode, offline.
-3. Send shvi_run.elf to the ELF loader:  nc -q0 <ps5-ip> 9021 < shvi_run.elf
+3. Send ScriptHookVI.elf to the ELF loader:  nc -q0 <ps5-ip> 9021 < ScriptHookVI.elf
    Send it once per game start.
 4. L1+R3 opens the menu.
 
@@ -60,6 +66,6 @@ Switch files (empty files in the shvi folder)
   crash_report.off  no crash reports
   overlay_test.on   draw a magenta rectangle every frame (checks the overlay)
 
-Uninstall: delete shvi_core.dll (or dinput8.dll / xinput1_4.dll) and the shvi folder.
+Uninstall: delete ScriptHookVI.dll (or dinput8.dll / xinput1_4.dll) and the shvi folder.
 
 Licence: GPL-3.0-or-later (LICENSE). The NativeDB data is CC BY 4.0.

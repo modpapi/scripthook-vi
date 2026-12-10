@@ -83,14 +83,9 @@ jobs:
         run: cmake --build build/ps5 --parallel
       - name: Check outputs
         run: |
-          for f in shvi_loader hello_engine menu_demo trainer; do
+          for f in ScriptHookVI shvi_loader hello_engine menu_demo trainer; do
             file build/ps5/$f.elf | tee /dev/stderr | grep -q "ELF 64-bit LSB pie executable, x86-64"
           done
-      - name: In-game run payload (shvi_run.elf)
-        run: |
-          make -C platforms/ps5/payload build/shvi_run.elf
-          cp platforms/ps5/payload/build/shvi_run.elf build/ps5/
-          file build/ps5/shvi_run.elf | tee /dev/stderr | grep -q "ELF 64-bit"
       - name: CLI end to end (every template -> sim test -> ps5 image + loader -> zip)
         working-directory: tools/shvi-cli
         env:

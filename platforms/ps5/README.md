@@ -41,10 +41,10 @@ In-game run:
 1. Set `PS5_PAYLOAD_SDK`. Build the payloads: `make -C platforms/ps5/payload`.
 2. FTP `<mod>.elf` to `/data/shvi/mods/`. Keep only one `.elf` file in this folder.
 3. Start GTA VI in story mode. Stay offline.
-4. Send `payload/build/shvi_run.elf` to elfldr: `nc -q0 <ip> 9021 < shvi_run.elf`.
+4. Send `ScriptHookVI.elf` (`build/ps5/` from CMake, `payload/build/` from make) to elfldr: `nc -q0 <ip> 9021 < ScriptHookVI.elf`.
 5. Push L1+R3 to open the menu.
 
-Do not send `shvi_run.elf` again while the runtime is in the game. Restart the game first.
+Do not send `ScriptHookVI.elf` again while the runtime is in the game. Restart the game first.
 `shvi_loader.elf` does only the injection test. It does not start your mod.
 
 Dry run: send `<mod>.elf` itself. The console shows this notification: `shvi: dry run done, 600 frames, 1 script(s) live, 0 crashed`.
@@ -89,7 +89,7 @@ We read the flip buffers on hardware. We use `payload/probe.c` (`shvi_probe.elf`
 | W^X code-mapping primitive: map a page, make it R-X via the kernel, run a stub (`shvi_jit_selftest.elf`) | ✅ run on hardware, stub returned 0x5176, game alive |
 | Map a mod image into the game and call `shvi_ps5_runtime_start` | ✅ run on hardware (`docs/ps5/STATUS.md`) |
 | Game-profile resolver (signatures) + shared control page (`payload/resolve.c`) | ✅ host-tested; used by the in-game run |
-| Script tick → runtime thread, pad GOT hook → `shvi_ps5_runtime_pad` (`hooks.cpp`/`hooks.c`, `shvi_run.elf`) | ✅ run on hardware (01.002.001) |
+| Script tick → runtime thread, pad GOT hook → `shvi_ps5_runtime_pad` (`hooks.cpp`/`hooks.c`, `ScriptHookVI.elf`) | ✅ run on hardware (01.002.001) |
 | `DISABLE_CONTROL_ACTION` per-frame block (`native_call.c`) | ✅ host-tested; default id list wired (GTA control enum, 🧪 confirm numbering on VI) |
 | PS5 signature profile + native table (natives bound by handler id) | ✅ run on hardware: 177 of 182 trainer features available |
 | Menu through the game's script-graphics list (`gpu_overlay.*`) | ✅ run on hardware; small text is soft |

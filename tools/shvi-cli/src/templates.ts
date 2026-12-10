@@ -65,7 +65,7 @@ shvi_add_ps5_loader()
 `;
 }
 
-const targetNames: Record<Target, string> = { pc: "PC (Windows, .asi)", ps5: "PS5 (.elf mod image + shvi_loader.elf)" };
+const targetNames: Record<Target, string> = { pc: "PC (Windows, .asi)", ps5: "PS5 (.elf mod image + ScriptHookVI.elf)" };
 
 function readme(m: Manifest): string {
   return `# ${m.name}
@@ -79,7 +79,7 @@ Targets: ${m.targets.map((t) => targetNames[t]).join(", ")}. Language: ${m.langu
 \`\`\`sh
 shvi build                 # every target in shvi.json
 shvi build --target pc     # Windows: build/pc/shvi/plugins/${m.id}.asi
-shvi build --target ps5    # Linux/WSL with ps5-payload-sdk: build/ps5/${m.id}.elf + shvi_loader.elf
+shvi build --target ps5    # Linux/WSL with ps5-payload-sdk: build/ps5/${m.id}.elf + ScriptHookVI.elf
 shvi test                  # run the mod offline in the simulator (no game needed)
 shvi package               # dist/${m.id}-${m.version}-<target>.zip, ready to share
 \`\`\`
@@ -94,7 +94,7 @@ cmake -S . -B build/ps5 -DCMAKE_TOOLCHAIN_FILE=$SHVI_SDK/sdk/cmake/toolchains/ps
 ## Install
 
 - **PC**: copy \`${m.id}.asi\` to \`<game>/shvi/plugins/\` (ScriptHook VI must be installed).
-- **PS5**: copy \`${m.id}.elf\` to \`/data/shvi/mods/\` (FTP), then send \`shvi_loader.elf\` to the ELF loader
+- **PS5**: copy \`${m.id}.elf\` to \`/data/shvi/mods/\` (FTP), then send \`ScriptHookVI.elf\` to the ELF loader
   (port 9021), or \`shvi deploy --host <console ip>\`. Sending \`${m.id}.elf\` itself runs a dry run outside the game.
 
 Controls: F4 on PC, L1 + R3 on the PS5 pad; arrows / d-pad move, Enter / Cross select, Backspace / Circle back.
