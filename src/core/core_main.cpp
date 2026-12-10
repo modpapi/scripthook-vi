@@ -11,6 +11,8 @@
 //   <game>\shvi\plugins\*.asi          plugins (C ABI, shvi.h)
 //   <game>\shvi\shvi_crash.exe         crash report helper; reports go to shvi\crashes\
 //   <game>\shvi\hot_reload.on          optional: plugins load from copies and reload when rebuilt
+//   <game>\shvi\console.on             optional: the native console (` key) and call tracer; they write
+//                                      shvi\console.log and shvi\trace.log and run shvi\console.run
 //
 // Runner layout (a runner such as larp maps the game itself): the same files sit next to the
 // runner exe, with a proxy it imports (xinput1_4.dll for larp) in place of dinput8.dll.
@@ -24,9 +26,11 @@
 // Started by: the proxy loader (shvi_core_start), a patched VIctory (victory_on_title_mapped) or
 // the mods-folder thread; the first to claim StartOnce wins.
 #include "callbacks.h"
+#include "console.h"
 #include "crash/crash_guard.h"
 #include "crossmap.h"
 #include "denylist.h"
+#include "engine_call.h"
 #include "fiber_scheduler.h"
 #include "game_profile.h"
 #include "host_info.h"
@@ -36,6 +40,7 @@
 #include "log.h"
 #include "online_guard.h"
 #include "title_finder.h"
+#include "trace.h"
 #include "overlay_d3d12.h"
 #include "engine/draw.h"
 #include "engine/notify.h"
@@ -45,6 +50,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <cwctype>
 #include <iterator>
@@ -57,6 +63,9 @@
 
 namespace shvi {
 void RunBenchmarkPostPhysicsCallback();
+// True while the native console is open: the game should not see the keyboard. Hook point for the
+// input-block feature (see OnTick).
+bool ConsoleWantsInputBlock() { return console::WantsInputBlock(); }
 namespace {
 
 // A plugin file in shvi\plugins and the module loaded for it.
@@ -102,6 +111,7 @@ struct Core {
     std::uint32_t ticks = 0;
     std::atomic<bool> warnedOffThread{false};
     bool notesShown = false;  // the last frame published with the gate closed held notifications
+    bool consoleDrew = false;  // the console appended draw items last tick
 };
 Core* g = nullptr;
 alignas(16) std::uint64_t g_zero[4] = {};
@@ -113,6 +123,8 @@ std::atomic<void*> benchmarkPostPhysicsOwner{};  // module that holds the callba
 // ------------------------------------------------------------------ keyboard
 LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     auto orig = reinterpret_cast<WNDPROC>(g->origWndProc.load());
+    // The open console takes the keys: neither the game's window nor plugins see them.
+    if (!g->guard.Latched() && console::KeyMessage(msg, w, l)) return 0;
     if (auto ev = TranslateKeyMessage(msg, w, l); ev && !g->guard.Latched())
         g->keys.Run(ev->vk, ev->down ? 1 : 0);
     return g->windowAnsi ? CallWindowProcA(orig, hwnd, msg, w, l) : CallWindowProcW(orig, hwnd, msg, w, l);
@@ -128,7 +140,7 @@ BOOL CALLBACK FindMainWindow(HWND hwnd, LPARAM out) {
 
 // Subclass the game window once it exists (it may appear after we start).
 void TryInstallKeyboardHook() {
-    if (g->window.load() || g->keys.Size() == 0) return;
+    if (g->window.load() || (g->keys.Size() == 0 && !console::Enabled())) return;
     HWND hwnd = nullptr;
     EnumWindows(FindMainWindow, reinterpret_cast<LPARAM>(&hwnd));
     if (!hwnd) return;
@@ -174,6 +186,7 @@ void LogOverlayStatusIfChanged() {
 // The guard latched: drop the menu and stop all overlay GPU work (the core is inert from here on).
 // Any input block ends with it.
 void OverlayOffForLatch() {
+    console::Latched();  // tracing stops, the console closes for good
     draw::FinishTick(false);
     overlay::SetEnabled(false);
     input::State().Clear();
@@ -183,6 +196,7 @@ void ReloadChangedPlugins();  // hot reload, below
 
 void OnTick() {  // game script thread, once per frame
     if (!g || g->guard.Latched()) return;
+    trace::OursScope ours;  // every native call from here on is the hook's or a plugin's: not traced
 
     // Cheap periodic re-check: an anti-cheat client that shows up later latches us.
     if (g->ticks % 60 == 0) TryInstallKeyboardHook();
@@ -205,12 +219,22 @@ void OnTick() {  // game script thread, once per frame
     if (g->ready.Changed())
         SHVI_LOG("game-ready gate %s", open ? "open: plugins run" : "closed: plugins paused");
     if (!open) {
-        // Notifications still show with plugins paused (a hot reload in a loading screen or the pause menu
-        // says what it did); with none, the gate closing drops the last frame as before.
+        // Notifications and the console still draw with plugins paused (a hot reload in a loading screen or
+        // the pause menu says what it did; the console's natives stay off until the gate opens). With
+        // neither, the gate closing drops the last frame as before.
         const bool notes = toast::Default().Draw(draw::List());
-        if (notes || g->notesShown || g->ready.Changed()) draw::FinishTick(notes);
+        const bool drew = console::Tick(false);  // after the notifications: the console is on top
+        if (notes || drew) draw::FinishTick(true);
+        else if (g->ready.Changed() || g->notesShown || g->consoleDrew) draw::FinishTick(false);
         g->notesShown = notes;
-        input::State().Clear();  // plugins are paused: give the game its input back
+        g->consoleDrew = drew;
+        // Plugins are paused: the game gets its input back, unless the open console wants the keyboard.
+        if (ConsoleWantsInputBlock()) {
+            input::State().Request(input::kBlockKeyboard);
+            input::State().Publish(GetTickCount64());
+        } else {
+            input::State().Clear();
+        }
         return;
     }
     g->notesShown = false;
@@ -227,6 +251,15 @@ void OnTick() {  // game script thread, once per frame
         return;
     }
     toast::Default().Draw(draw::List());  // after every plugin's items: notifications sit on top
+    // The console last, so it draws over everything. Its natives go through the gated invoker.
+    g->consoleDrew = console::Tick(true);
+    if (g->guard.Latched()) {
+        OverlayOffForLatch();
+        return;
+    }
+    // The WndProc path already swallows the console's keys; this also hides them from polling
+    // (GetAsyncKeyState), which is how the layer feeds the game's keyboard bindings.
+    if (ConsoleWantsInputBlock()) input::State().Request(input::kBlockKeyboard);
     draw::FinishTick(true);
     input::State().Publish(GetTickCount64());  // what plugins asked this tick holds until the next one
 }
@@ -800,6 +833,38 @@ void StartHotReload() {
              Narrow(root).c_str());
 }
 
+// Off unless shvi\console.on exists. The console's natives run in OnTick through the gated invoker (never
+// while the online guard says no), by the names in the profile's native table.
+void StartConsole() {
+    console::Env env;
+    env.dir = g->host.shviDir;
+    if (const NativeTable* t = g->profile->LoadedNatives()) env.natives = t->natives;
+    env.call = [](std::uint64_t hash, const std::vector<std::uint64_t>& cells, std::uint64_t ret[4], std::string* why) {
+        std::memset(ret, 0, 4 * sizeof(std::uint64_t));
+        if (g->guard.Latched() || !g->guard.Allowed()) return *why = "refused: the online guard is not clear", false;
+        if (g->waitHash && hash == g->waitHash) return *why = "WAIT would stall the game (console.run has wait MS)", false;
+        if (!g->invoker->HasMapped(hash)) return *why = "not bound in this build", false;
+        g->invoker->Begin(hash);
+        for (std::uint64_t c : cells) g->invoker->Push64(c);
+        std::memcpy(ret, g->invoker->Call(), 4 * sizeof(std::uint64_t));
+        if (g->invoker->LastCallFailed()) return *why = "faulted or denied (shvi.log says which)", false;
+        return true;
+    };
+    env.handler = [](const NativeEntry& e) -> void* {
+        NativeTarget t = g->profile->FindTarget(EngineHash(e.name));
+        return t.thunk == &detail::ViNativeThunk ? t.fn : nullptr;  // VI script natives only
+    };
+    env.caller = []() -> std::string {
+        std::uintptr_t thread = 0;
+        std::uint32_t program = 0;
+        if (!g->profile->CurrentScript(&thread, &program)) return {};
+        char b[64];
+        std::snprintf(b, sizeof b, "script 0x%08X thread 0x%llX", program, static_cast<unsigned long long>(thread));
+        return b;
+    };
+    console::Start(std::move(env));
+}
+
 // Everything after the first Resolve: more tries while the code is still packed, then the
 // invoker, plugins and the tick hook. Runs on the caller's thread, or on a background thread
 // for a hosted start whose first Resolve asked for a retry.
@@ -836,6 +901,7 @@ int FinishStart(std::unique_ptr<Core> core, pe::Module exe, ResolveResult rr, st
     core->waitHash = prof->WaitNativeHash();
 
     g = core.release();  // lives for the process
+    StartConsole();
     StartHotReload();
     LoadPlugins();
     g_postPhysicsHook.store(&RunBenchmarkPostPhysicsCallback, std::memory_order_release);
@@ -1200,6 +1266,7 @@ void RunBenchmarkPostPhysicsCallback() {
         CallbackGuard() { t_inTickCallback = true; }
         ~CallbackGuard() { t_inTickCallback = false; }
     } guard;
+    trace::OursScope ours;
     callback();
 }
 }  // namespace shvi

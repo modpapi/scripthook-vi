@@ -5,6 +5,7 @@
 #include "game_ready.h"
 #include "invoker.h"
 #include "native_context.h"
+#include "native_table.h"
 #include "online_guard.h"
 #include "pattern.h"
 #include "pe.h"
@@ -115,6 +116,13 @@ public:
     // into a fiber yield: calling the real one would put the borrowed game
     // thread to sleep instead of the plugin.
     virtual std::uint64_t WaitNativeHash() const { return 0; }
+
+    // The native table the profile loaded for this build (names, ids, types), for the console and the
+    // tracer. Null when none loaded. Valid once Resolve() returned Ok.
+    virtual const NativeTable* LoadedNatives() const { return nullptr; }
+    // The script VM thread and the name hash of the program it runs, while a game script's own call is
+    // on this thread (the tracer's log). Cheap and guarded; false when not known.
+    virtual bool CurrentScript(std::uintptr_t* /*thread*/, std::uint32_t* /*program*/) { return false; }
 };
 
 std::vector<std::unique_ptr<GameProfile>> CreateGta6Profiles();

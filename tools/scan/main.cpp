@@ -1,6 +1,8 @@
 // shvi_scan <exe> [--all] [--no-probe]
 // shvi_scan <exe> --hash <va> <string>   call a pure u32(const char*, u32 seed) at an IDA VA
 // shvi_scan <exe> --crossmap <json>       check that every {rva, id} in a VI crossmap matches the exe
+// shvi_scan <exe> --crossmap <json> --hookable   ...and that MinHook can detour each handler's prologue,
+//                                         as the call tracer (core/trace.h) does (created, never enabled)
 //
 // Offline signature check. Maps the exe from disk (pe::MapImageFile: sections at
 // their RVAs, relocations applied), resolves the scan targets of every profile
@@ -19,7 +21,10 @@
 #include "core/pattern.h"
 #include "core/pe.h"
 #include "core/probes.h"
+#include "core/trace.h"
 #include "games/gta6/vi_script.h"
+
+#include <MinHook.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -31,19 +36,25 @@
 
 using namespace shvi;
 
+namespace {
+// The detour target for --hookable. Never reached: the hooks are created, not enabled.
+void NeverCalled() {}
+}  // namespace
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) {
         fwprintf(stderr, L"usage: shvi_scan <exe> [--all] [--no-probe]\n");
         return 2;
     }
     std::wstring path = argv[1];
-    bool all = false, probe = true;
+    bool all = false, probe = true, hookable = false;
     unsigned long long hashVa = 0;
     std::string hashArg;
     std::wstring crossmapPath;
     for (int i = 2; i < argc; ++i) {
         if (!wcscmp(argv[i], L"--all")) all = true;
         else if (!wcscmp(argv[i], L"--no-probe")) probe = false;
+        else if (!wcscmp(argv[i], L"--hookable")) hookable = true;
         else if (!wcscmp(argv[i], L"--crossmap") && i + 1 < argc) crossmapPath = argv[++i];
         else if (!wcscmp(argv[i], L"--hash") && i + 2 < argc) {
             hashVa = wcstoull(argv[i + 1], nullptr, 16);
@@ -114,6 +125,39 @@ int wmain(int argc, wchar_t** argv) {
                        static_cast<unsigned long long>(n.id));
         }
         printf("crossmap: %d entries match the exe, %d do not\n", ok, bad);
+        if (hookable) {
+            // MinHook only reads the prologue and builds a trampoline near it: the image needs execute
+            // rights for that check, and nothing in it runs.
+            MH_STATUS init = MH_Initialize();
+            if (!img->MakeExecutable() || (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED)) {
+                fprintf(stderr, "cannot make the image executable or start MinHook\n");
+                return 2;
+            }
+            int can = 0, fallback = 0, cannot = 0;
+            for (const auto& n : table.natives) {
+                if (n.deny) continue;
+                void* fn = reinterpret_cast<void*>(img->module.image.begin + n.rva);
+                if (!img->module.image.Contains(reinterpret_cast<std::uintptr_t>(fn), 64)) continue;
+                void* tramp = nullptr;
+                MH_STATUS st = MH_CreateHook(fn, reinterpret_cast<void*>(&NeverCalled), &tramp);
+                if (st == MH_OK) {
+                    ++can;
+                    MH_RemoveHook(fn);
+                } else if (st == MH_ERROR_UNSUPPORTED_FUNCTION &&
+                           trace::OwnDetourLength(static_cast<const std::uint8_t*>(fn), 32)) {
+                    ++fallback;  // the tracer's own detour takes it
+                } else {
+                    ++cannot;
+                    const auto* b = static_cast<const std::uint8_t*>(fn);
+                    printf("  hookable %-28s rva 0x%X: %s; prologue", n.name.c_str(), n.rva, MH_StatusToString(st));
+                    for (int i = 0; i < 16; ++i) printf(" %02X", b[i]);
+                    printf("\n");
+                }
+            }
+            printf("hookable: %d handlers by MinHook, %d by the tracer's fallback detour, %d not at all\n", can,
+                   fallback, cannot);
+            if (cannot) bad += cannot;
+        }
         return (bad || !ok) ? 1 : 0;
     }
 

@@ -2789,3 +2789,486 @@ TEST(invoker_cut_off_follows_the_crossmap_and_logs_once) {
     auto first = text.find(line);
     CHECK(first != std::string::npos && text.find(line, first + 1) == std::string::npos);
 }
+
+// ---- native console words (core/console_args.h), the console (core/console.h), the tracer (core/trace.h) ----
+#include "core/console.h"
+#include "core/console_args.h"
+#include "core/trace.h"
+
+#include <fstream>
+#include <sstream>
+
+namespace {
+namespace cn = shvi::console;
+
+NativeEntry FakeNative(const char* name, std::uint64_t id, int args, const char* ret, std::vector<std::string> params,
+                       const char* confidence = "verified-high") {
+    NativeEntry n;
+    n.name = name;
+    n.id = id;
+    n.rva = 0x1000;
+    n.args = args;
+    n.ret = ret;
+    n.params = std::move(params);
+    n.confidence = confidence;
+    return n;
+}
+
+std::vector<NativeEntry> FakeTable() {
+    return {
+        FakeNative("PLAYER_PED_ID", 0x6471F11FF69D8A77, 0, "entity", {}),
+        FakeNative("GET_ENTITY_COORDS", 0x6C660BB25792A0F9, 3, "vector3", {"entity", "bool"}),
+        FakeNative("SET_ENTITY_COORDS", 0xF9F5FD94F97BC258, 9, "",
+                   {"entity", "vector3", "bool", "bool", "bool", "bool", "float"}),
+        FakeNative("GET_VEHICLE_PED_IS_USING", 0xE5D157829F6B52FE, 3, "entity", {"entity", "bool"}),
+        FakeNative("SET_CLOCK_TIME", 0x1111, 3, "", {"int", "int", "int"}),
+        FakeNative("DISABLE_CONTROL_ACTION", 0xF863094301664992, 3, "", {"int", "uint", "bool"}),
+        FakeNative("PRINTSTRING", 0x5B0F1F5A271C2DD5, 1, "", {"string"}),
+        FakeNative("GET_GROUND_Z_FOR_3D_COORD", 0x2222, 4, "bool", {"vector3", "any", "bool"}),
+        FakeNative("_0x0207ADBAA8BE3B91", 0x0207ADBAA8BE3B91, 2, "", {}, "unnamed"),
+        FakeNative("GET_GAME_TIMER", 0x3333, 0, "int", {}),
+    };
+}
+
+std::uint64_t Bits(float f) {
+    std::uint32_t b;
+    std::memcpy(&b, &f, 4);
+    return b;
+}
+}  // namespace
+
+TEST(console_types_cells_and_signature) {
+    CHECK(cn::ParamCells("entity") == 2 && cn::ParamCells("Vector3") == 2 && cn::ParamCells("int") == 1);
+    CHECK(cn::ParamCells("cells4") == 4 && cn::ParamCells("") == 1);
+    CHECK(cn::ResultCells("") == 0 && cn::ResultCells("vector3") == 2 && cn::ResultCells("cells10") == 10);
+    auto t = FakeTable();
+    CHECK(cn::EffectiveParams(t[2]).size() == 7);                                  // entity + vector3 + 4 bools + float
+    CHECK(cn::EffectiveParams(t[8]) == std::vector<std::string>({"any", "any"}));  // no types: one "any" per cell
+    NativeEntry wrong = FakeNative("X", 1, 3, "", {"int"});                          // types that don't add up: cells
+    CHECK(cn::EffectiveParams(wrong).size() == 3);
+    CHECK(cn::Signature(t[1]) == "GET_ENTITY_COORDS(entity, bool) -> vector3  [verified-high]");
+}
+
+TEST(console_tokens_and_numbers) {
+    auto t = cn::Tokenize("  SET_CLOCK_TIME 12,0 (0) \"two words\"\t$1 ");
+    CHECK(t == std::vector<std::string>({"SET_CLOCK_TIME", "12", "0", "0", "\"two words\"", "$1"}));
+    std::uint64_t v = 0;
+    CHECK(cn::ParseInt("12", &v) && v == 12);
+    CHECK(cn::ParseInt("-1", &v) && v == 0xFFFFFFFFFFFFFFFFull);
+    CHECK(cn::ParseInt("0x1F", &v) && v == 0x1F);
+    CHECK(!cn::ParseInt("1.5", &v) && !cn::ParseInt("0x", &v) && !cn::ParseInt("abc", &v) && !cn::ParseInt("--1", &v));
+    float f = 0;
+    CHECK(cn::ParseFloat("1.5f", &f) && f == 1.5f);
+    CHECK(cn::ParseFloat("-2", &f) && f == -2.0f);
+    CHECK(!cn::ParseFloat("0x10", &f) && !cn::ParseFloat("nan", &f) && !cn::ParseFloat("1.5x", &f));
+    CHECK(cn::ParseBool("TRUE", &v) && v == 1 && cn::ParseBool("off", &v) && v == 0 && !cn::ParseBool("2", &v));
+}
+
+TEST(console_catalog_finds_by_name_id_and_prefix) {
+    cn::NativeCatalog c(FakeTable());
+    CHECK(c.ByName("get_entity_coords") && c.ByName("get_entity_coords")->id == 0x6C660BB25792A0F9);
+    CHECK(c.ByName("_0X0207ADBAA8BE3B91") && c.ByName("_0x0207adbaa8be3b91")->name == "_0x0207ADBAA8BE3B91");
+    CHECK(c.ById(0xF9F5FD94F97BC258) && c.ById(0xF9F5FD94F97BC258)->name == "SET_ENTITY_COORDS");
+    CHECK(c.ById(EngineHash("SET_CLOCK_TIME")) && c.ById(EngineHash("SET_CLOCK_TIME"))->name == "SET_CLOCK_TIME");
+    CHECK(c.Match("get_*").size() == 4);
+    CHECK(c.Match("0x6C660BB25792A0F9").size() == 1 && c.Match("SET_CLOCK_TIME").size() == 1);
+    CHECK(c.Match("NOPE").empty() && c.Match("0x9999").empty());
+    auto s = c.Search("COORD", 10);  // none starts with it: the names that contain it, in order
+    CHECK(s.size() == 3 && s[0]->name == "GET_ENTITY_COORDS" && s[2]->name == "SET_ENTITY_COORDS");
+    auto p = c.Search("SET_", 10);
+    CHECK(p.size() == 2 && p[0]->name == "SET_CLOCK_TIME" && p[1]->name == "SET_ENTITY_COORDS");
+    CHECK(c.Complete("get_e") == "GET_ENTITY_COORDS");
+    CHECK(c.Complete("get_") == "GET_ENTITY_COORDS");  // the shared prefix adds nothing: the first match
+    CHECK(c.Complete("SET") == "SET_");
+    CHECK(c.Complete("zzz").empty());
+}
+
+TEST(console_args_read_by_type) {
+    std::vector<cn::Result> results(1);
+    results[0].type = "vector3";
+    results[0].cells[0] = Bits(1.0f) | (Bits(2.0f) << 32);
+    results[0].cells[1] = Bits(3.0f);
+    results[0].count = 2;
+    std::uint64_t scratch[cn::kScratchBuffers][cn::kScratchCells];
+    std::memset(scratch, 0xAB, sizeof scratch);
+    std::deque<std::string> strings;
+    cn::ArgEnv env;
+    env.word = [](const std::string& u, std::string_view type, std::uint64_t out[2]) {
+        if (u == "ME" && type == "entity") return out[0] = 0x11, out[1] = 0x22, true;
+        return false;
+    };
+    env.results = &results;
+    env.scratch = scratch;
+    env.strings = &strings;
+    std::vector<std::uint64_t> cells;
+    std::string err;
+    const std::vector<std::string> set = {"entity", "vector3", "bool", "bool", "bool", "bool", "float"};
+    CHECK(cn::ParseArgs(set, cn::Tokenize("X me $1 false true 0 1 -1.0"), 1, env, &cells, &err));
+    CHECK(cells == std::vector<std::uint64_t>({0x11, 0x22, results[0].cells[0], results[0].cells[1], 0, 1, 0, 1,
+                                               Bits(-1.0f)}));
+    cells.clear();
+    CHECK(cn::ParseArgs(set, cn::Tokenize("X 1A:2B 1 2 3 no no no no 0"), 1, env, &cells, &err));
+    CHECK(cells.size() == 9 && cells[0] == 0x1A && cells[1] == 0x2B && cells[2] == (Bits(1.0f) | (Bits(2.0f) << 32)) &&
+          cells[3] == Bits(3.0f));
+    // int/uint: "text" is its joaat; string: a pointer to the text, alive in `strings`
+    cells.clear();
+    CHECK(cn::ParseArgs({"int", "uint", "bool"}, cn::Tokenize("X 0 \"INPUT_JUMP\" true"), 1, env, &cells, &err));
+    CHECK(cells.size() == 3 && cells[1] == Joaat("input_jump") && cells[2] == 1);
+    cells.clear();
+    CHECK(cn::ParseArgs({"string"}, cn::Tokenize("X \"hello there\""), 1, env, &cells, &err));
+    CHECK(cells.size() == 1 && std::strcmp(reinterpret_cast<const char*>(cells[0]), "hello there") == 0);
+    // &n: a zeroed buffer; any: floats, hex
+    cells.clear();
+    CHECK(cn::ParseArgs({"any", "any", "any"}, cn::Tokenize("X &3 1.5 0xFF"), 1, env, &cells, &err));
+    CHECK(cells[0] == reinterpret_cast<std::uintptr_t>(scratch[3]) && scratch[3][0] == 0 && scratch[3][7] == 0 &&
+          scratch[2][0] == 0xABABABABABABABABull && cells[1] == Bits(1.5f) && cells[2] == 0xFF);
+    cells.clear();
+    CHECK(cn::ParseArgs({"int"}, cn::Tokenize("X -1"), 1, env, &cells, &err) && cells[0] == 0xFFFFFFFFFFFFFFFFull);
+    // errors
+    cells.clear();
+    CHECK(!cn::ParseArgs({"int", "int"}, cn::Tokenize("X 1"), 1, env, &cells, &err) &&
+          err.find("missing argument 2") != std::string::npos);
+    CHECK(!cn::ParseArgs({"int"}, cn::Tokenize("X 1 2"), 1, env, &cells, &err) && err.find("too many") != std::string::npos);
+    CHECK(!cn::ParseArgs({"float"}, cn::Tokenize("X abc"), 1, env, &cells, &err));
+    CHECK(!cn::ParseArgs({"entity"}, cn::Tokenize("X veh"), 1, env, &cells, &err));  // the fake knows only `me`
+    CHECK(!cn::ParseArgs({"vector3"}, cn::Tokenize("X 1 2"), 1, env, &cells, &err));
+    CHECK(!cn::ParseArgs({"int"}, cn::Tokenize("X $2"), 1, env, &cells, &err));
+    CHECK(!cn::ParseArgs({"int"}, cn::Tokenize("X &8"), 1, env, &cells, &err));
+}
+
+TEST(console_formats_cells_by_type) {
+    cn::StringProbe probe = [](std::uint64_t a, std::string* out) {
+        if (a != 0x7000000) return false;
+        *out = "veh_name";
+        return true;
+    };
+    std::uint64_t c[4] = {0xFFFFFFFF, Bits(2.5f), 1, 0};
+    CHECK(cn::FormatCells({"int", "float", "bool"}, c, 3, probe) == "-1, 2.5, true");
+    std::uint64_t e[2] = {0x1A, 0x2B};
+    CHECK(cn::FormatResult("entity", e, probe) == "1A:2B");
+    std::uint64_t none[2] = {0, 0};
+    CHECK(cn::FormatResult("entity", none, probe) == "none");
+    std::uint64_t v[2] = {Bits(1.0f) | (Bits(-2.0f) << 32), Bits(3.5f)};
+    CHECK(cn::FormatResult("vector3", v, probe) == "(1.000, -2.000, 3.500)");
+    std::uint64_t h[1] = {0xB779A091};
+    CHECK(cn::FormatResult("uint", h, probe) == "0xB779A091");
+    std::uint64_t key[1] = {0x6B13B6B43F959856};
+    CHECK(cn::FormatResult("uint", key, probe) == "0x6B13B6B43F959856");
+    CHECK(cn::FormatAny(5, probe) == "5" && cn::FormatAny(0x7000000, probe) == "0x7000000 \"veh_name\"");
+    CHECK(cn::FormatAny(Bits(12.5f), probe) == "0x41480000 (12.5f?)");
+    CHECK(cn::FormatCells({"int"}, c, 2, probe) == "0xFFFFFFFF, 0x40200000 (2.5f?)");  // types that don't fit: raw
+    CHECK(cn::FormatResult("cells4", c, probe) == "0xFFFFFFFF, 0x40200000 (2.5f?), 1, 0");
+    CHECK(cn::FormatResult("", c, probe).empty());
+}
+
+namespace {
+struct FakeCall {
+    std::uint64_t hash;
+    std::vector<std::uint64_t> cells;
+};
+std::vector<FakeCall> g_consoleCalls;
+
+cn::Env FakeEnv(const std::wstring& dir = {}) {
+    cn::Env env;
+    env.dir = dir;
+    env.natives = FakeTable();
+    env.call = [](std::uint64_t hash, const std::vector<std::uint64_t>& cells, std::uint64_t ret[4], std::string* why) {
+        g_consoleCalls.push_back({hash, cells});
+        std::memset(ret, 0, 4 * sizeof(std::uint64_t));
+        if (hash == EngineHash("PLAYER_PED_ID")) {
+            ret[0] = 0x11, ret[1] = 0x22;
+        } else if (hash == EngineHash("GET_VEHICLE_PED_IS_USING")) {
+            ret[0] = 0x33, ret[1] = 0x44;
+        } else if (hash == EngineHash("GET_ENTITY_COORDS")) {
+            ret[0] = Bits(1.5f) | (Bits(-2.0f) << 32), ret[1] = Bits(3.0f);
+        } else if (hash == EngineHash("GET_GROUND_Z_FOR_3D_COORD")) {
+            *reinterpret_cast<float*>(cells[2]) = 4.25f;  // writes through its out-pointer
+            ret[0] = 1;
+        } else if (hash == 0xDEAD) {
+            *why = "not bound in this build";
+            return false;
+        } else if (hash == EngineHash("_0x0207ADBAA8BE3B91")) {
+            ret[0] = 7, ret[1] = 8, ret[2] = 9, ret[3] = 10;
+        }
+        return true;
+    };
+    return env;
+}
+
+bool Contains(const std::vector<std::string>& lines, const std::string& s) {
+    for (const auto& l : lines)
+        if (l.find(s) != std::string::npos) return true;
+    return false;
+}
+
+std::string ReadAll(const std::wstring& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+}  // namespace
+
+TEST(console_calls_natives_by_name_with_results) {
+    g_consoleCalls.clear();
+    cn::Console c(FakeEnv());
+    c.SetNativesAllowed(true);
+    c.Execute("get_entity_coords me false");
+    CHECK(g_consoleCalls.size() == 2);  // PLAYER_PED_ID for `me`, then the call
+    CHECK(g_consoleCalls.back().hash == EngineHash("GET_ENTITY_COORDS") &&
+          g_consoleCalls.back().cells == std::vector<std::uint64_t>({0x11, 0x22, 0}));
+    CHECK(c.Results().size() == 1 && Contains(c.Lines(), "$1 = (1.500, -2.000, 3.000)"));
+
+    c.Execute("SET_ENTITY_COORDS veh $1 false false false false -1.0");
+    CHECK(g_consoleCalls.back().cells ==
+          std::vector<std::uint64_t>({0x33, 0x44, Bits(1.5f) | (Bits(-2.0f) << 32), Bits(3.0f), 0, 0, 0, 0, Bits(-1.0f)}));
+    CHECK(Contains(c.Lines(), "done"));
+
+    c.Execute("GET_GROUND_Z_FOR_3D_COORD here &1 true");  // here = GET_ENTITY_COORDS(me); the out-buffer is shown
+    CHECK(Contains(c.Lines(), "$2 = true") && Contains(c.Lines(), "&1 = ") && c.Results().size() == 2);
+
+    c.Execute("DISABLE_CONTROL_ACTION 0 \"INPUT_JUMP\" true");
+    CHECK(g_consoleCalls.back().cells == std::vector<std::uint64_t>({0, Joaat("INPUT_JUMP"), 1}));
+
+    const std::size_t before = g_consoleCalls.size();
+    c.Execute("SET_CLOCK_TIME 12 0");  // a missing argument: no call, the signature shown
+    CHECK(g_consoleCalls.size() == before && Contains(c.Lines(), "missing argument 3") &&
+          Contains(c.Lines(), "SET_CLOCK_TIME(int, int, int)"));
+    c.Execute("NO_SUCH_NATIVE 1");
+    CHECK(g_consoleCalls.size() == before && Contains(c.Lines(), "no native or command NO_SUCH_NATIVE"));
+    c.Execute("call 0x0207ADBAA8BE3B91 1 2");  // by id: raw cells, four result cells
+    CHECK(g_consoleCalls.back().hash == EngineHash("_0x0207ADBAA8BE3B91") &&
+          g_consoleCalls.back().cells == std::vector<std::uint64_t>({1, 2}));
+    CHECK(Contains(c.Lines(), "$3 = 7, 8, 9, 10"));
+    c.Execute("call 0xDEAD");
+    CHECK(Contains(c.Lines(), "0xDEAD: not bound in this build"));
+    c.Execute("# just a note");
+    CHECK(g_consoleCalls.back().hash == 0xDEAD);
+
+    c.Execute("info set_entity_coords");
+    CHECK(Contains(c.Lines(), "SET_ENTITY_COORDS(entity, vector3, bool, bool, bool, bool, float)") &&
+          Contains(c.Lines(), "id 0xF9F5FD94F97BC258"));
+    c.Execute("find COORD");
+    CHECK(Contains(c.Lines(), "3 found"));
+    c.Execute("peek &1 16");
+    CHECK(Contains(c.Lines(), "+000  00 00 88 40"));  // 4.25f, written by the fake native
+    c.Execute("peek 0x10");
+    CHECK(Contains(c.Lines(), "0x10: not readable"));
+
+    c.SetNativesAllowed(false);  // the game is not in play: no native runs
+    const std::size_t n = g_consoleCalls.size();
+    c.Execute("GET_GAME_TIMER");
+    CHECK(g_consoleCalls.size() == n && Contains(c.Lines(), "natives are off"));
+}
+
+TEST(console_runs_console_run_and_logs) {
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    std::wstring dir = std::wstring(tmp) + L"shvi_console_test";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    DeleteFileW((dir + L"\\console.log").c_str());
+    {
+        std::ofstream f(dir + L"\\console.run", std::ios::binary | std::ios::trunc);
+        f << "# a scripted session\r\nSET_CLOCK_TIME 1 2 3\r\nwait 0\nSET_CLOCK_TIME 4 5 6\n";
+    }
+    g_consoleCalls.clear();
+    {
+        cn::Console c(FakeEnv(dir));
+        CHECK(!c.Tick(false) && g_consoleCalls.empty());  // waits for the game to be in play
+        c.Tick(true);
+        CHECK(g_consoleCalls.size() == 1 && g_consoleCalls[0].cells == std::vector<std::uint64_t>({1, 2, 3}));
+        c.Tick(true);  // after `wait 0`
+        CHECK(g_consoleCalls.size() == 2 && g_consoleCalls[1].cells == std::vector<std::uint64_t>({4, 5, 6}));
+        c.Tick(true);  // the file is unchanged: nothing more
+        CHECK(g_consoleCalls.size() == 2 && !c.Open());
+    }
+    const std::string log = ReadAll(dir + L"\\console.log");
+    CHECK(log.find("console.run changed: 4 lines") != std::string::npos);
+    CHECK(log.find("> # a scripted session") != std::string::npos && log.find("> SET_CLOCK_TIME 4 5 6") != std::string::npos);
+    CHECK(log.find("> wait 0") != std::string::npos && log.find("] done") != std::string::npos);
+}
+
+TEST(console_keys_toggle_edit_and_queue) {
+    g_consoleCalls.clear();
+    cn::Console c(FakeEnv());
+    const LPARAM grave = 0x29 << 16;
+    CHECK(!c.KeyMessage(WM_KEYDOWN, 'A', 0));          // closed: keys pass
+    CHECK(c.KeyMessage(WM_KEYDOWN, VK_OEM_3, grave));  // ` opens it and is taken
+    CHECK(c.KeyMessage(WM_CHAR, '`', 0));              // with its character
+    CHECK(c.Open());
+    CHECK(c.KeyMessage(WM_KEYDOWN, VK_TAB, 0));        // nothing typed: Tab does nothing
+    CHECK(c.KeyMessage(WM_CHAR, 'x', 0));              // characters are taken (text comes from the key-downs)
+    CHECK(!c.KeyMessage(WM_KEYUP, 'A', 0));            // key-ups pass: nothing stays held down in the game
+    CHECK(c.KeyMessage(WM_KEYDOWN, VK_ESCAPE, 0) && !c.Open());
+    CHECK(!c.KeyMessage(WM_MOUSEMOVE, 0, 0));
+    CHECK(c.KeyMessage(WM_KEYDOWN, VK_OEM_5, grave) && c.Open());  // the same key by scan code (German ^)
+    c.KeyMessage(WM_KEYDOWN, VK_RETURN, 0);                         // an empty line queues nothing
+    CHECK(c.Tick(true) && g_consoleCalls.empty());                  // open: it drew
+    draw::List().Clear();
+}
+
+namespace {
+constexpr std::uint64_t kFakeSumId = 0x5EED5EED12345678ull;
+// A stand-in for a VI native handler: a negative count asks for its id, as in the game's prologue.
+__declspec(noinline) void FakeSumHandler(rage::ViNativeContext* c) {
+    if (static_cast<std::int32_t>(c->argCount) < 0) {
+        c->args[0] = kFakeSumId;
+        return;
+    }
+    c->ret[0] = static_cast<std::uint64_t>(
+        static_cast<std::int64_t>(static_cast<std::int32_t>(c->args[0]) + static_cast<std::int32_t>(c->args[1])));
+}
+rage::ViNativeHandler volatile g_fakeSum = &FakeSumHandler;
+
+std::uint64_t CallSum(std::uint64_t a, std::uint64_t b) {
+    std::uint64_t cells[2] = {a, b}, ret[1] = {0};
+    rage::ViNativeContext ctx{cells, ret, 2, 1};
+    g_fakeSum(&ctx);  // through the volatile pointer, as a game script's call reaches it
+    return ret[0];
+}
+}  // namespace
+
+TEST(trace_detours_a_handler_and_skips_ours) {
+    namespace tr = shvi::trace;
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring log = std::wstring(tmp) + L"shvi_trace_test.log";
+    DeleteFileW(log.c_str());
+    tr::Options o;
+    o.logPath = log;
+    o.caller = [] { return std::string("script 0xE472B687"); };
+    tr::Configure(o);
+
+    NativeEntry sum = FakeNative("TEST_SUM", kFakeSumId, 2, "int", {"int", "int"});
+    tr::Target t{kFakeSumId, &sum, reinterpret_cast<void*>(&FakeSumHandler)};
+    CHECK(tr::Start({t}, "TEST_SUM").find("tracing 1 natives (+1)") != std::string::npos);
+    CHECK(tr::GetStats().hooked == 1);
+    CHECK(CallSum(2, 3) == 5 && CallSum(2, 3) == 5 && CallSum(2, 0xFFFFFFFF) == 1);
+    {
+        tr::OursScope ours;  // the hook's or a plugin's own call
+        CHECK(CallSum(40, 2) == 42);
+    }
+    // ...and a call through the invoker, the path plugins and the console take
+    Invoker inv([](std::uint64_t h) {
+        return h == 77 ? NativeTarget(&detail::ViNativeThunk, reinterpret_cast<void*>(&FakeSumHandler)) : NativeTarget{};
+    });
+    CHECK(inv.Invoke<int>(77, 10, 20) == 30);
+    std::uint64_t id[1] = {0};  // an id query is not a call
+    rage::ViNativeContext q{id, nullptr, 0xFFFFFFFFu, 0};
+    g_fakeSum(&q);
+    CHECK(id[0] == kFakeSumId);
+    auto st = tr::GetStats();
+    CHECK(st.calls == 3 && st.oursSkipped == 2);
+    CHECK(tr::Status().find("tracing 1 natives") != std::string::npos);
+    CHECK(tr::Start({t}, "TEST_SUM").find("(+0)") != std::string::npos);  // already on
+    CHECK(tr::Stop().find("stopped tracing 1") != std::string::npos);
+    CHECK(CallSum(5, 6) == 11 && tr::GetStats().calls == 3);  // off: the handler runs as before, untraced
+
+    std::string text = ReadAll(log);
+    CHECK(text.find("script 0xE472B687  TEST_SUM(2, 3) -> 5") != std::string::npos);
+    CHECK(text.find("TEST_SUM(2, -1) -> 1") != std::string::npos);
+    CHECK(text.find("TEST_SUM(40") == std::string::npos && text.find("TEST_SUM(10") == std::string::npos);
+    const std::size_t first = text.find("TEST_SUM(2, 3)");
+    CHECK(first != std::string::npos && text.find("TEST_SUM(2, 3)", first + 1) == std::string::npos);  // once each
+    CHECK(text.find("trace off: TEST_SUM called 3 times, 2 distinct calls logged") != std::string::npos);
+
+    // trace count: totals per native, ours left out
+    CHECK(tr::StartCount({t}, 30).find("counting calls to 1 natives") != std::string::npos);
+    for (int i = 0; i < 5; ++i) CallSum(i, i);
+    {
+        tr::OursScope ours;
+        CallSum(1, 1);
+    }
+    CHECK(!tr::Poll());  // 30 s are not up
+    CHECK(tr::Start({t}, "TEST_SUM").find("untrace first") != std::string::npos);
+    CHECK(tr::Stop().find("count done: 5 calls to 1 natives") != std::string::npos);
+    text = ReadAll(log);
+    CHECK(text.find("5 calls by game scripts to 1 natives") != std::string::npos && text.find("/s  TEST_SUM") != std::string::npos);
+
+    // trace find: a watched value in an argument or in the result
+    CHECK(tr::StartFind({t}, {77}).find("watching 1 natives for 1 values") != std::string::npos);
+    CallSum(77, 1);
+    CallSum(70, 7);
+    CallSum(1, 2);
+    CallSum(77, 1);  // the same arguments again: logged once
+    CHECK(tr::Stop().find("find off: 2 calls logged") != std::string::npos);
+    text = ReadAll(log);
+    CHECK(text.find("find arg0  script 0xE472B687  TEST_SUM(77, 1) -> 78") != std::string::npos);
+    CHECK(text.find("find ret  script 0xE472B687  TEST_SUM(70, 7) -> 77") != std::string::npos);
+    CHECK(text.find("TEST_SUM(1, 2)") == std::string::npos);
+    CHECK(tr::Stop() == "nothing is traced");
+    CHECK(tr::Start({tr::Target{1, nullptr, nullptr}}, "X").find("1 skipped") != std::string::npos);  // no handler
+    tr::Configure({});
+}
+
+#include <MinHook.h>
+
+// A handler that starts as 122 of the Xbox build's do: push rsi; sub rsp,40h; vmovaps [rsp+30h],xmm6; then the
+// id guard. MinHook's decoder fails on the VEX instruction; the tracer's fallback detour takes it.
+TEST(trace_fallback_detour_takes_vex_prologues) {
+    namespace tr = shvi::trace;
+    std::uint8_t code[] = {
+        0x56, 0x48, 0x83, 0xEC, 0x40,              // push rsi; sub rsp, 40h
+        0xC5, 0xF8, 0x29, 0x74, 0x24, 0x30,        // vmovaps [rsp+30h], xmm6
+        0x83, 0x79, 0x10, 0x00, 0x78, 0x1D,        // cmp dword [rcx+10h], 0; js cold
+        0x48, 0x8B, 0x01, 0x48, 0x8B, 0x10,        // mov rax, [rcx] (args); mov rdx, [rax]
+        0x48, 0x03, 0x50, 0x08,                    // add rdx, [rax+8]
+        0x48, 0x8B, 0x41, 0x08, 0x48, 0x89, 0x10,  // mov rax, [rcx+8] (ret); mov [rax], rdx
+        0xC5, 0xF8, 0x28, 0x74, 0x24, 0x30,        // done: vmovaps xmm6, [rsp+30h]
+        0x48, 0x83, 0xC4, 0x40, 0x5E, 0xC3,        // add rsp, 40h; pop rsi; ret
+        0x48, 0x8B, 0x01, 0x48, 0xBA,              // cold: mov rax, [rcx]; mov rdx, id
+        0x78, 0x56, 0x34, 0x12, 0xED, 0x5E, 0xED, 0x5E,
+        0x48, 0x89, 0x10, 0xEB, 0xE2,              // mov [rax], rdx; jmp done
+    };
+    static_assert(sizeof(code) == 64);
+    auto* fn = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    CHECK(fn != nullptr);
+    if (!fn) return;
+    std::memcpy(fn, code, sizeof code);
+    CHECK(tr::OwnDetourLength(fn, sizeof code) == 15);
+    std::uint8_t plain[] = {0x48, 0x8B, 0x01, 0xC3};
+    CHECK(tr::OwnDetourLength(plain, sizeof plain) == 0);  // an instruction it doesn't know: no fallback
+    MH_Initialize();
+    void* tramp = nullptr;
+    CHECK(MH_CreateHook(fn, reinterpret_cast<void*>(&FakeSumHandler), &tramp) == MH_ERROR_UNSUPPORTED_FUNCTION);
+
+    rage::ViNativeHandler volatile h = reinterpret_cast<rage::ViNativeHandler>(fn);
+    auto sum = [&](std::uint64_t a, std::uint64_t b) {
+        std::uint64_t cells[2] = {a, b}, ret[1] = {0};
+        rage::ViNativeContext ctx{cells, ret, 2, 1};
+        h(&ctx);
+        return ret[0];
+    };
+    CHECK(sum(3, 4) == 7);
+
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring log = std::wstring(tmp) + L"shvi_trace_fallback_test.log";
+    DeleteFileW(log.c_str());
+    tr::Options o;
+    o.logPath = log;
+    tr::Configure(o);
+    NativeEntry e = FakeNative("VEX_SUM", kFakeSumId, 2, "int", {"int", "int"});
+    CHECK(tr::Start({tr::Target{kFakeSumId, &e, fn}}, "VEX_SUM").find("(+1)") != std::string::npos);
+    CHECK(fn[0] == 0xFF && fn[1] == 0x25);  // patched: jmp [rip]
+    CHECK(sum(3, 4) == 7 && sum(10, 20) == 30);
+    {
+        tr::OursScope ours;
+        CHECK(sum(1, 1) == 2);
+    }
+    std::uint64_t id[1] = {0};
+    rage::ViNativeContext q{id, nullptr, 0xFFFFFFFFu, 0};
+    h(&q);
+    CHECK(id[0] == kFakeSumId);
+    CHECK(tr::GetStats().calls == 2 && tr::GetStats().oursSkipped == 1);
+    CHECK(tr::Stop().find("stopped tracing 1") != std::string::npos);
+    CHECK(std::memcmp(fn, code, sizeof code) == 0);  // the original bytes are back
+    CHECK(sum(5, 6) == 11 && tr::GetStats().calls == 2);
+    CHECK(tr::Start({tr::Target{kFakeSumId, &e, fn}}, "VEX_SUM").find("(+1)") != std::string::npos);  // again
+    CHECK(sum(8, 9) == 17 && tr::GetStats().calls == 1);
+    tr::Stop();
+    const std::string text = ReadAll(log);
+    CHECK(text.find("VEX_SUM(3, 4) -> 7") != std::string::npos && text.find("VEX_SUM(10, 20) -> 30") != std::string::npos &&
+          text.find("VEX_SUM(8, 9) -> 17") != std::string::npos && text.find("VEX_SUM(1, 1)") == std::string::npos);
+    tr::Configure({});
+}
