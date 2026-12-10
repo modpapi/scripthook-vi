@@ -180,6 +180,15 @@ if(TARGET shvi_proxy_xinput1_4)
   install(FILES $<TARGET_PDB_FILE:hello_engine> $<TARGET_PDB_FILE:menu_demo> DESTINATION runner/shvi/plugins OPTIONAL)
   install(FILES crossmap/gta6_xbox_1.0.2.1.json DESTINATION runner/shvi/natives RENAME 1794606036.json)
 endif()
+# Mods-folder layout: dist/mods/* goes into the mods folder of a layer that loads every DLL there
+# (VIctory: %LOCALAPPDATA%\victory\mods). Only shvi_core.dll sits in it; the rest in mods/shvi.
+install(TARGETS shvi_core RUNTIME DESTINATION mods)
+install(FILES $<TARGET_PDB_FILE:shvi_core> DESTINATION mods OPTIONAL)
+install(TARGETS shvi_crash RUNTIME DESTINATION mods/shvi)
+install(FILES $<TARGET_PDB_FILE:shvi_crash> DESTINATION mods/shvi OPTIONAL)
+install(TARGETS hello_engine menu_demo trainer RUNTIME DESTINATION mods/shvi/plugins)
+install(FILES $<TARGET_PDB_FILE:hello_engine> $<TARGET_PDB_FILE:menu_demo> $<TARGET_PDB_FILE:trainer> DESTINATION mods/shvi/plugins OPTIONAL)
+install(FILES crossmap/gta6_xbox_1.0.2.1.json DESTINATION mods/shvi/natives RENAME 1794606036.json)
 
 # ---------------------------------------------------------------- NativeDB pipeline (Phase 4b)
 # Zydis + Zycore (pinned). The commits go into every manifest.json the tool writes.
@@ -260,6 +269,11 @@ if(TARGET shvi_proxy_xinput1_4)
   add_test(NAME proxy_xinput1_4_forwards COMMAND shvi_proxy_xinput_test $<TARGET_FILE:shvi_proxy_xinput1_4>)
 endif()
 
+# Mods-folder start: the core arms its waiting thread from a mods folder, not from a shvi folder.
+add_executable(shvi_mods_start_test tests/mods_start_test.cpp)
+add_dependencies(shvi_mods_start_test shvi_core)
+add_test(NAME mods_folder_start_arms COMMAND shvi_mods_start_test $<TARGET_FILE:shvi_core> ${CMAKE_BINARY_DIR}/mods_start_test)
+
 # Plugin hot reload: a built plugin loaded from shadow copies, with its own path reported back.
 add_executable(shvi_hot_reload_test tests/hot_reload_test.cpp)
 target_link_libraries(shvi_hot_reload_test PRIVATE shvi_core_lib)
@@ -270,6 +284,8 @@ add_test(NAME hot_reload_copies COMMAND shvi_hot_reload_test $<TARGET_FILE:hello
 #   cmake -B build -DSHVI_GTA6_XBOX_EXE=C:/path/to/game_scarlett_master.exe
 set(SHVI_GTA6_XBOX_EXE "" CACHE FILEPATH "GTA VI Xbox exe for the offline signature test (optional)")
 if(SHVI_GTA6_XBOX_EXE)
+  # shvi_tests reads the exe's CodeView record (title_image_real_xbox_exe_names_its_pdb).
+  target_compile_definitions(shvi_tests PRIVATE SHVI_GTA6_XBOX_EXE_W=L"${SHVI_GTA6_XBOX_EXE}")
   add_test(NAME scan_gta6_xbox COMMAND shvi_scan ${SHVI_GTA6_XBOX_EXE})
   add_test(NAME crossmap_gta6_xbox COMMAND shvi_scan ${SHVI_GTA6_XBOX_EXE} --crossmap
            ${CMAKE_CURRENT_SOURCE_DIR}/crossmap/gta6_xbox_1.0.2.1.json)

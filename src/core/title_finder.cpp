@@ -1,6 +1,7 @@
 #include "title_finder.h"
 
 #include <windows.h>
+#include <psapi.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -168,7 +169,112 @@ bool IsImageStart(const MEMORY_BASIC_INFORMATION& mbi) {
            Readable(mbi.Protect);
 }
 
+std::string_view FileName(std::string_view path) {
+    auto slash = path.find_last_of("\\/");
+    return slash == std::string_view::npos ? path : path.substr(slash + 1);
+}
+
+bool StartsWithI(const std::wstring& s, std::wstring_view prefix) {
+    return s.size() >= prefix.size() && _wcsnicmp(s.c_str(), prefix.data(), prefix.size()) == 0;
+}
+
+// Size and PDB path of a loaded module. A layer may still be writing to it, or have protected
+// part of it, so every read is guarded. No C++ objects with destructors here (SEH).
+bool ReadLoadedImage(std::uintptr_t base, std::uint32_t* size, char* pdb, std::size_t pdbCap) {
+    __try {
+        auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 || dos->e_lfanew >= 0x1000) return false;
+        auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+        if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+            return false;
+        *size = nt->OptionalHeader.SizeOfImage;
+        std::string_view path = CodeViewPdbPath(reinterpret_cast<const std::uint8_t*>(base), *size, false);
+        std::size_t n = path.size() < pdbCap ? path.size() : pdbCap - 1;
+        std::memcpy(pdb, path.data(), n);
+        pdb[n] = 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 }  // namespace
+
+std::string_view CodeViewPdbPath(const std::uint8_t* data, std::size_t size, bool fileLayout) {
+    constexpr std::size_t kRsdsHeader = 24;  // "RSDS", GUID, age; then the NUL-terminated path
+    auto nt = NtHeaders(data, size);
+    if (!nt) return {};
+    const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+    if (!dir.VirtualAddress || dir.Size < sizeof(IMAGE_DEBUG_DIRECTORY)) return {};
+    std::size_t dirAt = dir.VirtualAddress;
+    if (fileLayout) {
+        auto off = RvaToFileOffset(nt, dir.VirtualAddress, dir.Size);
+        if (!off) return {};
+        dirAt = *off;
+    }
+    if (dirAt > size || size - dirAt < dir.Size) return {};
+    auto entry = reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(data + dirAt);
+    for (std::size_t i = 0; i < dir.Size / sizeof(IMAGE_DEBUG_DIRECTORY); ++i, ++entry) {
+        if (entry->Type != IMAGE_DEBUG_TYPE_CODEVIEW || entry->SizeOfData <= kRsdsHeader) continue;
+        std::size_t at = fileLayout ? entry->PointerToRawData : entry->AddressOfRawData;
+        if (at == 0 || at > size || size - at < entry->SizeOfData) continue;
+        if (std::memcmp(data + at, "RSDS", 4) != 0) continue;
+        auto path = reinterpret_cast<const char*>(data + at + kRsdsHeader);
+        return std::string_view(path, strnlen(path, entry->SizeOfData - kRsdsHeader));
+    }
+    return {};
+}
+
+bool PdbFileNameIs(std::string_view pdbPath, std::string_view name) {
+    std::string_view file = FileName(pdbPath);
+    return !name.empty() && file.size() == name.size() && _strnicmp(file.data(), name.data(), name.size()) == 0;
+}
+
+std::wstring ExeNameFromPdb(std::string_view pdbPath) {
+    std::string_view file = FileName(pdbPath);
+    if (auto dot = file.find_last_of('.'); dot != std::string_view::npos) file = file.substr(0, dot);
+    if (file.empty()) return {};
+    std::wstring out(file.begin(), file.end());  // PDB names from a linker are ASCII
+    return out + L".exe";
+}
+
+std::optional<LoadedImage> PickGameImage(const std::vector<LoadedImage>& images, const GameImageRule& rule) {
+    const LoadedImage* best = nullptr;
+    for (const auto& img : images) {
+        bool known = false;
+        for (auto pdb : rule.pdbNames) known = known || PdbFileNameIs(img.pdbPath, pdb);
+        for (auto prefix : rule.namePrefixes) known = known || StartsWithI(img.name, prefix);
+        if (known && (!best || img.sizeOfImage > best->sizeOfImage)) best = &img;
+    }
+    if (!best || best->sizeOfImage < rule.minSize) return std::nullopt;
+    return *best;
+}
+
+std::vector<LoadedImage> LoadedImages() {
+    std::vector<LoadedImage> out;
+    HANDLE self = GetCurrentProcess();
+    std::vector<HMODULE> mods(512);
+    DWORD need = 0;
+    for (;;) {
+        if (!K32EnumProcessModules(self, mods.data(), static_cast<DWORD>(mods.size() * sizeof(HMODULE)), &need))
+            return out;
+        if (need <= mods.size() * sizeof(HMODULE)) break;
+        mods.resize(need / sizeof(HMODULE) + 64);  // more loaded in the meantime: ask again
+    }
+    mods.resize(need / sizeof(HMODULE));
+    for (HMODULE m : mods) {
+        LoadedImage img;
+        img.base = reinterpret_cast<std::uintptr_t>(m);
+        char pdb[MAX_PATH * 2];
+        if (!ReadLoadedImage(img.base, &img.sizeOfImage, pdb, sizeof(pdb))) continue;
+        img.pdbPath = pdb;
+        wchar_t name[MAX_PATH];
+        DWORD n = K32GetModuleBaseNameW(self, m, name, MAX_PATH);
+        img.name.assign(name, n);
+        out.push_back(std::move(img));
+    }
+    return out;
+}
 
 std::vector<std::wstring> ExeArguments(const wchar_t* commandLine) {
     std::vector<std::wstring> out;

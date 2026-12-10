@@ -351,6 +351,33 @@ You need your own legal copy of the Xbox build. You also need a build of the lay
 the script inventory and the plugin results. The layer's own README warnings apply: it runs your copy of
 the game and can hang the GPU.
 
+### Under an unpatched VIctory, VIctory fork or darner
+
+No host patch needed. These layers load every DLL in their mods folder: `%LOCALAPPDATA%\victory\mods` for
+VIctory and its forks, `%DARNER_HOME%\mods` (else `%LOCALAPPDATA%\darner\mods`) for darner. larp's mods
+folders work too.
+
+1. Build and install ScriptHook VI (above); `dist\mods\` holds this layout.
+2. Copy `dist\mods\*` into the layer's mods folder (make it if it isn't there):
+
+   ```
+   <mods>\shvi_core.dll                      the only file the layer loads
+   <mods>\shvi\shvi.log
+   <mods>\shvi\shvi_crash.exe
+   <mods>\shvi\natives\1794606036.json
+   <mods>\shvi\plugins\*.asi                 loaded by the core, not by the layer
+   ```
+
+   The optional `.on` / `.off` / `.txt` files go in `<mods>\shvi\` as well.
+3. Start the game under the layer as usual.
+
+The core starts a thread when the layer loads it, waits for the title image (the largest module whose
+debug record names `game_scarlett_master.pdb`, or named `victory-image-*` / `darner-image-*`, at least
+64 MB) and starts from there. `<mods>\shvi\shvi.log` shows `(mods-folder start)` and the module it found.
+The title may already be running by then; the hook copes, as it does for the runner start. Keep
+`shvi_core.dll` out of a folder named `shvi` here: there the core waits for the proxy loader to start it.
+The same holds when `VICTORY_LOAD_DLLS` names `shvi_core.dll` (the hosted start above).
+
 ### On the PC build (when it exists)
 
 Copy `dist/game/*` into the game folder (`dinput8.dll`, `shvi\shvi_core.dll`, `shvi\plugins\*.asi`). Start

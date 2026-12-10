@@ -2405,6 +2405,146 @@ TEST(title_finder_needs_every_descriptor_bound) {
     FreeLibrary(mapped);
 }
 
+// ------------------------------------------------------------------ mods-folder start: the title image
+// A PE32+ with one .rdata section holding a debug directory and its CodeView record, in file layout
+// (section raw data at 0x400) or image layout (at its RVA 0x1000), so the two differ.
+static std::vector<std::uint8_t> BuildPdbPe(const char* pdbPath, bool fileLayout, const char* sig = "RSDS") {
+    constexpr std::uint32_t kRva = 0x1000, kRaw = 0x400, kRecordAt = 0x40;
+    std::vector<std::uint8_t> pe(fileLayout ? kRaw + 0x200 : kRva + 0x1000, 0);
+    auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(pe.data());
+    dos->e_magic = IMAGE_DOS_SIGNATURE;
+    dos->e_lfanew = 0x80;
+    auto nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(pe.data() + 0x80);
+    nt->Signature = IMAGE_NT_SIGNATURE;
+    nt->FileHeader.Machine = IMAGE_FILE_MACHINE_AMD64;
+    nt->FileHeader.NumberOfSections = 1;
+    nt->FileHeader.SizeOfOptionalHeader = sizeof(IMAGE_OPTIONAL_HEADER64);
+    nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    nt->OptionalHeader.SizeOfImage = kRva + 0x1000;
+    nt->OptionalHeader.SizeOfHeaders = kRaw;
+    nt->OptionalHeader.NumberOfRvaAndSizes = IMAGE_NUMBEROF_DIRECTORY_ENTRIES;
+    nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG] = {kRva, sizeof(IMAGE_DEBUG_DIRECTORY)};
+    auto sec = IMAGE_FIRST_SECTION(nt);
+    std::memcpy(sec->Name, ".rdata", 6);
+    sec->VirtualAddress = kRva;
+    sec->Misc.VirtualSize = 0x1000;
+    sec->PointerToRawData = kRaw;
+    sec->SizeOfRawData = 0x200;
+    const std::size_t at = fileLayout ? kRaw : kRva;
+    const std::uint32_t recordSize = 24 + static_cast<std::uint32_t>(std::strlen(pdbPath)) + 1;
+    auto dbg = reinterpret_cast<IMAGE_DEBUG_DIRECTORY*>(pe.data() + at);
+    dbg->Type = IMAGE_DEBUG_TYPE_CODEVIEW;
+    dbg->SizeOfData = recordSize;
+    dbg->AddressOfRawData = kRva + kRecordAt;
+    dbg->PointerToRawData = kRaw + kRecordAt;
+    std::memcpy(pe.data() + at + kRecordAt, sig, 4);
+    std::memcpy(pe.data() + at + kRecordAt + 24, pdbPath, recordSize - 24);
+    return pe;
+}
+
+constexpr char kXboxPdbPath[] = "X:/americas/src/sub_story/game/vs_project/Build/master/game_scarlett_master.pdb";
+
+TEST(title_image_pdb_from_codeview_record_in_both_layouts) {
+    for (bool fileLayout : {false, true}) {
+        auto pe = BuildPdbPe(kXboxPdbPath, fileLayout);
+        CHECK(title::CodeViewPdbPath(pe.data(), pe.size(), fileLayout) == kXboxPdbPath);
+        CHECK(title::CodeViewPdbPath(pe.data(), pe.size(), !fileLayout).empty());  // the other layout finds nothing
+        CHECK(title::CodeViewPdbPath(pe.data(), 0x300, fileLayout).empty());  // directory past the end
+        auto nb10 = BuildPdbPe(kXboxPdbPath, fileLayout, "NB10");
+        CHECK(title::CodeViewPdbPath(nb10.data(), nb10.size(), fileLayout).empty());
+    }
+    auto pe = BuildPdbPe(kXboxPdbPath, false);
+    CHECK(title::CodeViewPdbPath(pe.data(), 0x1050, false).empty());  // the path runs past `size`
+    reinterpret_cast<IMAGE_NT_HEADERS64*>(pe.data() + 0x80)->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG] = {};
+    CHECK(title::CodeViewPdbPath(pe.data(), pe.size(), false).empty());
+
+    CHECK(title::PdbFileNameIs(kXboxPdbPath, "game_scarlett_master.pdb"));
+    CHECK(title::PdbFileNameIs("D:\\b\\GAME_SCARLETT_MASTER.PDB", "game_scarlett_master.pdb"));
+    CHECK(title::PdbFileNameIs("game_scarlett_master.pdb", "game_scarlett_master.pdb"));
+    CHECK(!title::PdbFileNameIs("X:/b/xgame_scarlett_master.pdb", "game_scarlett_master.pdb"));
+    CHECK(!title::PdbFileNameIs("X:/game_scarlett_master.pdb/other.pdb", "game_scarlett_master.pdb"));
+    CHECK(!title::PdbFileNameIs("", "game_scarlett_master.pdb"));
+    CHECK(title::ExeNameFromPdb(kXboxPdbPath) == L"game_scarlett_master.exe");
+    CHECK(title::ExeNameFromPdb("").empty());
+}
+
+// The exe name the PDB implies is what the Xbox profile matches for a mods-folder start.
+TEST(title_image_exe_name_from_pdb_matches_xbox_profile) {
+    HostInfo h = HostInfoFromTitle(GetModuleHandleW(nullptr), title::ExeNameFromPdb(kXboxPdbPath));
+    CHECK(h.exeName == L"game_scarlett_master.exe" && h.exeDir.empty());
+    bool matched = false;
+    for (auto& p : CreateGta6Profiles()) matched = matched || p->Matches(h);
+    CHECK(matched);
+}
+
+TEST(title_image_pick_by_pdb_or_layer_prefix) {
+    constexpr std::uint32_t MB = 1u << 20;
+    const title::GameImageRule rule{{"game_scarlett_master.pdb"}, {L"victory-image-", L"darner-image-"}, 64 * MB};
+    using LI = title::LoadedImage;
+    std::vector<LI> mods = {
+        LI{0x10000, 200 * MB, L"nvwgf2umx.dll", "nvwgf2umx.pdb"},           // big, but not the title
+        LI{0x20000, 2 * MB, L"victory-image-1a2b-p3c4d.dll", ""},           // the title's Bink DLL
+        LI{0x30000, 120 * MB, L"Victory-Image-45d7eba75627fecc.dll", ""},   // by prefix, no record read
+    };
+    auto pick = title::PickGameImage(mods, rule);
+    CHECK(pick && pick->base == 0x30000);
+    // A layer that renames the module: the PDB still names it.
+    mods[2].name = L"title.dll";
+    mods[2].pdbPath = kXboxPdbPath;
+    pick = title::PickGameImage(mods, rule);
+    CHECK(pick && pick->base == 0x30000);
+    mods.push_back(LI{0x40000, 100 * MB, L"darner-image-77.dll", ""});
+    pick = title::PickGameImage(mods, rule);
+    CHECK(pick && pick->base == 0x30000);  // the largest
+    // Only the title's DLLs so far: nothing yet.
+    CHECK(!title::PickGameImage({mods[0], mods[1]}, rule));
+    mods[2].sizeOfImage = 63 * MB;
+    mods[3].sizeOfImage = 10 * MB;
+    CHECK(!title::PickGameImage(mods, rule));
+}
+
+TEST(title_image_loaded_modules_carry_size_and_pdb) {
+    auto images = title::LoadedImages();
+    auto k32 = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(L"kernel32.dll"));
+    bool found = false;
+    for (const auto& img : images) {
+        if (img.base != k32) continue;
+        found = true;
+        CHECK(_wcsicmp(img.name.c_str(), L"kernel32.dll") == 0);
+        CHECK(img.sizeOfImage > 0x10000);
+        CHECK(title::PdbFileNameIs(img.pdbPath, "kernel32.pdb"));
+    }
+    CHECK(found);
+    const title::GameImageRule rule{{"kernel32.pdb"}, {}, 0x10000};
+    auto pick = title::PickGameImage(images, rule);
+    CHECK(pick && pick->base == k32);
+}
+
+#ifdef SHVI_GTA6_XBOX_EXE_W
+// Offline: the real exe, mapped read-only as a plain file (never as code), names the PDB the
+// mods-folder start looks for.
+TEST(title_image_real_xbox_exe_names_its_pdb) {
+    HANDLE f = CreateFileW(SHVI_GTA6_XBOX_EXE_W, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(f != INVALID_HANDLE_VALUE);
+    if (f == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER size{};
+    GetFileSizeEx(f, &size);
+    HANDLE map = CreateFileMappingW(f, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    const void* view = map ? MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0) : nullptr;
+    CHECK(view != nullptr);
+    if (view) {
+        auto pdb = title::CodeViewPdbPath(static_cast<const std::uint8_t*>(view), static_cast<std::size_t>(size.QuadPart), true);
+        printf("  PDB: %.*s\n", static_cast<int>(pdb.size()), pdb.data());
+        CHECK(title::PdbFileNameIs(pdb, "game_scarlett_master.pdb"));
+        CHECK(title::ExeNameFromPdb(pdb) == L"game_scarlett_master.exe");
+        CHECK(size.QuadPart >= (64ll << 20));
+        UnmapViewOfFile(view);
+    }
+    if (map) CloseHandle(map);
+    CloseHandle(f);
+}
+#endif
+
 TEST(experimental_vehicle_wrapper_uses_closed_type_and_preserves_call_abi) {
     namespace ve = shvi::gta6::vehicle_experiment;
     auto built = ve::Build(ve::kPedWrapper.data(), ve::kPedWrapper.size());
