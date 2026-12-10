@@ -857,6 +857,19 @@ bool FirstSighting(std::uintptr_t t) {
 
 void TickAfterScriptCall();
 thread_local void* t_tickThread = nullptr;
+thread_local void* t_vmThread = nullptr;  // the VM thread of the game's script_call running on this thread
+
+// The name hash of the root program a VM thread runs (CurrentScript, the tracer's log).
+bool SehRootProgramName(std::uintptr_t t, std::uint32_t* name) {
+    __try {
+        const std::uintptr_t root = gta6::script::ThreadView(t).RootProgram();
+        if (!root) return false;
+        *name = gta6::script::ProgramView(root).NameHash();
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
 
 // script_call's function reference: code offset, then the program (0x143DE1F10 reads [fn] and [fn+8]).
 struct ScriptFnRef {
@@ -1140,7 +1153,10 @@ std::int64_t ScriptCallDetour(void* thread, void* fn, std::uint32_t argc, const 
     // the engine's script scope) was tried in run 16: ordinary natives behave the same there and ped
     // creation still faults in the pooled allocator, so the proven placement stays.
     ++depth;
+    void* const outerVm = t_vmThread;
+    t_vmThread = thread;
     std::int64_t r = g_call.original(thread, fn, argc, args, ret, retc);
+    t_vmThread = outerVm;
     // A plugin's VM call can invoke another script while this thread is servicing
     // the outer tick. Keep its borrowed thread available for subsequent calls.
     if (--depth == 0 && !t_tickThread) {
@@ -1981,6 +1997,13 @@ public:
         }
         return t;
     }
+    const NativeTable* LoadedNatives() const override { return haveNatives_ ? &natives_ : nullptr; }
+    bool CurrentScript(std::uintptr_t* thread, std::uint32_t* program) override {
+        const auto t = reinterpret_cast<std::uintptr_t>(t_vmThread);
+        if (!t || !SehRootProgramName(t, program)) return false;
+        *thread = t;
+        return true;
+    }
     Invoker::FaultRecovery NativeFaultRecovery() const override {
         return g_nativeLock.Valid() ? Invoker::FaultRecovery{&MarkNativeLock, &RestoreNativeLock} : Invoker::FaultRecovery{};
     }
@@ -2492,6 +2515,10 @@ private:
             engine_.Bind<std::uint32_t(std::uintptr_t)>(EngineHash("VI_GET_JASON_VEHICLE_ITEM_SERIAL"), &JasonVehicleItemSerial);
         }
         SHVI_LOG("gta6: %s", rep.log.c_str());
+        if (!rep.refused) {
+            natives_ = std::move(t);
+            haveNatives_ = true;
+        }
         {   // the native lock, from the code of a few small handlers (vi_native_lock.h)
             std::vector<gta6::native_lock::Site> sites;
             for (const char* n : {"GET_CLOCK_HOURS", "GET_CLOCK_MINUTES", "GET_GAME_TIMER", "GET_FRAME_COUNT", "PLAYER_PED_ID",
@@ -2618,6 +2645,8 @@ private:
     rage::ViNativeHandler hudObjectivePrint_ = nullptr;
     rage::ViNativeHandler hudObjectiveClear_ = nullptr;
     rage::ViNativeHandler hudMessageClear_ = nullptr;
+    NativeTable natives_;  // as loaded, when the build matched (the console and tracer)
+    bool haveNatives_ = false;
 };
 
 class Gta6PcPlaceholder final : public GameProfile {

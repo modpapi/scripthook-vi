@@ -1,6 +1,7 @@
 #include "invoker.h"
 
 #include "log.h"
+#include "trace.h"
 
 #include <windows.h>
 
@@ -91,7 +92,12 @@ std::uint64_t* Invoker::CallImpl(bool gated) {
     }
     const std::uint32_t mark = recovery_.mark ? recovery_.mark() : 0;
     FaultInfo fault;
-    if (!CallTargetSeh(&t, &ctx_, fixup_, &fault)) {
+    bool ok;
+    {
+        trace::OursScope ours;  // a plugin's or the hook's own call: the tracer leaves it out
+        ok = CallTargetSeh(&t, &ctx_, fixup_, &fault);
+    }
+    if (!ok) {
         ++faults_;
         if (recovery_.restore) recovery_.restore(mark);
         std::memset(ret_, 0, sizeof(ret_));

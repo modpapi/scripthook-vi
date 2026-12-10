@@ -48,6 +48,8 @@
 - [Run it](#run-it)
 - [Writing a plugin](#writing-a-plugin)
 - [NativeDB](#nativedb)
+- [Native console](#native-console)
+- [Native call tracer](#native-call-tracer)
 - [What is (and is not) in this repository](#what-is-and-is-not-in-this-repository)
 - [Scope and rules](#scope-and-rules)
 - [Docs](#docs)
@@ -319,6 +321,7 @@ signature checks and the crossmap checks as ctests.
 dist\tools\shvi_scan.exe <path>\game_scarlett_master.exe          :: resolve the matching profile's targets
 dist\tools\shvi_scan.exe <exe> --all                                :: every profile's targets
 dist\tools\shvi_scan.exe <exe> --hash 144FC21D0 "Models\Adder"     :: call a pure u32(const char*, seed) by IDA VA
+dist\tools\shvi_scan.exe <exe> --crossmap <table.json> --hookable  :: handler ids match; the tracer can detour each
 ```
 
 The tool maps the exe like the loader does, with sections at their RVAs and relocations applied. It never
@@ -337,6 +340,8 @@ You need your own legal copy of the Xbox build. You also need a build of the lay
    For the trainer's full feature set use `nativedb\db\1794606036\native_table_full.json` as that json.
 3. Optional: an empty `<game>\shvi\overlay_test.on` draws a magenta rect every frame (proves the overlay).
    An empty `<game>\shvi\hot_reload.on` turns on [hot reload](#hot-reload) for plugin development.
+   An empty `<game>\shvi\console.on` turns on the [native console](#native-console) and the
+   [call tracer](#native-call-tracer).
 4. Start the layer with the hook:
 
    ```powershell
@@ -462,6 +467,59 @@ see [docs/NATIVEDB.md](docs/NATIVEDB.md).
 The data in [`nativedb/db/`](nativedb/db/) is licensed under [CC BY 4.0](nativedb/db/LICENSE). The code
 has a different license: see [License](#license). For attribution and the origin of the names, see
 [nativedb/README.md](nativedb/README.md).
+
+## Native console
+
+A research tool: call any native by name in game and keep a record of what it did. It is off unless an
+empty `<game>\shvi\console.on` exists, because it lets you call any native.
+
+Press **`** (the key left of 1) to open or close it (Esc closes it too). While it is open, key presses go
+to the console, not to the game or plugins. Type a native's name and its arguments; the result shows
+below and is kept as `$1`, `$2`, ... Every command and result also goes to `shvi\console.log`.
+
+```
+SET_CLOCK_TIME 12 0 0
+GET_ENTITY_COORDS me false                  $1 = (123.400, -456.700, 21.030)
+SET_ENTITY_COORDS me $1 false false false false -1.0
+GET_GROUND_Z_FOR_3D_COORD here &0 true      $2 = true, &0 = ... (the buffer it wrote)
+DISABLE_CONTROL_ACTION 0 "INPUT_JUMP" true
+```
+
+Arguments are read by the native's parameter types from the native table (`shvi\natives\<build>.json`):
+numbers (`12`, `-1`, `0x1F`, `1.5`), `true`/`false`, `"text"` (its joaat for an `int`/`uint`
+parameter, else a pointer to the UTF-8 text), `me` (the player ped), `veh` (the player's vehicle),
+`here` (the player's position), `x y z` for a vector, `HI:LO` (hex) for an entity reference, `$n` for an
+earlier result, and `&0` ... `&7` for a zeroed 64-byte buffer that is shown after the call.
+
+Other commands: `call 0xID cells...` (any native by its id, raw cells, four result cells), `find TEXT`,
+`info NAME`, `peek ADDR|$n|&n [bytes]` (hex dump of readable memory only), `trace ...` / `untrace`
+(below), `# note`, `clear`, `help`. Tab completes a name, Up/Down recall earlier lines, PgUp/PgDn scroll.
+
+`shvi\console.run` makes a session repeatable: whenever the file changes, its lines run as commands, even
+with the console closed. `wait MS` pauses between lines. The lines wait until the game is in play.
+
+The console calls natives only on the game thread, in the core's tick, through the same gated invoker as
+plugins. While the game is not in play its natives are off. Once the online guard latches, the console
+closes for good and tracing stops.
+
+## Native call tracer
+
+From the console (so `shvi\console.on` is needed):
+
+- `trace NAME`, `trace PREFIX*` or `trace 0xID` logs the game scripts' own calls to those natives to
+  `shvi\trace.log`: each distinct call once (at most 40 per native), with the arguments and the result
+  decoded by the table's types, and the calling script (its program's name hash) and VM thread.
+- `trace count [SECONDS]` counts the game's calls to every native for a while (10 s by default) and logs
+  the 60 most called. Do something in game meanwhile (open a door, start a car) to see which natives it
+  uses.
+- `trace find V1 V2 ...` hooks every native and logs each call that has one of the values in the low 32
+  bits of an argument or result cell (each distinct argument list once per native, at most 6,000 lines).
+- `trace` shows the status; `untrace` stops.
+
+Calls made by ScriptHook VI itself and by plugins are left out. This is the quickest way to find out what
+an unnamed native (`_0x...` in the table) does. Each traced handler gets a detour (MinHook, or for 122
+handlers whose prologue MinHook can't decode, the tracer's own); `untrace` switches the detours off. See
+`src/core/trace.h`.
 
 ## What is (and is not) in this repository
 

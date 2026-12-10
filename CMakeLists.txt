@@ -60,6 +60,9 @@ add_library(shvi_core_lib STATIC
   src/core/trampoline.cpp
   src/core/title_finder.cpp
   src/core/hot_reload.cpp
+  src/core/console_args.cpp
+  src/core/console.cpp
+  src/core/trace.cpp
   src/engine/draw.cpp)
 target_include_directories(shvi_core_lib PUBLIC src sdk/include)
 target_link_libraries(shvi_core_lib PUBLIC shell32 minhook)
@@ -271,6 +274,9 @@ if(SHVI_GTA6_XBOX_EXE)
   add_test(NAME scan_gta6_xbox COMMAND shvi_scan ${SHVI_GTA6_XBOX_EXE})
   add_test(NAME crossmap_gta6_xbox COMMAND shvi_scan ${SHVI_GTA6_XBOX_EXE} --crossmap
            ${CMAKE_CURRENT_SOURCE_DIR}/crossmap/gta6_xbox_1.0.2.1.json)
+  # The call tracer's detour fits the real handler prologues (MinHook creates each hook; none is enabled).
+  add_test(NAME trace_hookable_gta6_xbox COMMAND shvi_scan ${SHVI_GTA6_XBOX_EXE} --crossmap
+           ${CMAKE_CURRENT_SOURCE_DIR}/crossmap/gta6_xbox_1.0.2.1.json --hookable)
 endif()
 
 # Optional: the NativeDB census of the real exe equals the kept nativedb/1794606036/census.tsv; with the
