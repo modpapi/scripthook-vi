@@ -428,6 +428,28 @@ A native that faults three plugin calls in a row is cut off for the session: its
 and `shvi.log` names it once. A call that returns resets the count. Each fault leaves the game mid-call, and
 many of them make it assert.
 
+### Notifications and images (ABI 1.11)
+
+```cpp
+shvi::notify("Trainer loaded");                  // any thread; duration <= 0: about 4.5 s
+std::uint32_t logo = 0;
+shvi::texture_load("trainer/logo.png", &logo);   // at load; relative to the plugin's folder
+// in a script or tick callback, every frame it should show:
+shvi::draw_image(logo, 0.02f, 0.05f, 0.12f, 0.0f);  // h <= 0 keeps the aspect ratio
+shvi::draw_image(logo, 0.02f, 0.30f, 0.12f, 0.0f, 0xFFFFFF80u);  // rgba tint: half opaque
+```
+
+- `notify` shows a one-line message bottom-left, above the minimap: up to 5 at once, newest at the bottom,
+  the oldest pushed out first, each fading over its last 0.4 s (at most a minute). They are drawn by the
+  tick, so they need the game's script thread running; they also show while plugins are paused by the
+  ready gate (loading screens, pause menu), not after the online guard latched. Hot reload uses them to
+  say which plugin was loaded, reloaded, unloaded, or failed.
+- `texture_load` takes PNG, JPEG, BMP (anything WIC decodes), up to 4096 px a side. It only checks that the
+  file exists; the overlay decodes it the first time a frame draws it. A file that fails to decode is
+  logged once in `shvi.log` and never drawn. Textures belong to the plugin and are freed when it unloads.
+- `draw_image` draws like `UI_DRAW_RECT`, in call order with rects and text: coordinates are 0..1 of the
+  screen, script and tick callbacks only. The PS5 renderers skip images.
+
 ### Hot reload
 
 For plugin development on Windows, create an empty `<game>\shvi\hot_reload.on`. Then:
@@ -442,7 +464,7 @@ For plugin development on Windows, create an empty `<game>\shvi\hot_reload.on`. 
 The unload of a plugin:
 
 1. calls its optional `shvi_plugin_unload` export;
-2. removes its scripts, tick, keyboard and present callbacks;
+2. removes its scripts, tick, keyboard and present callbacks, and its images (`texture_load`);
 3. frees its script fibers at once;
 4. waits for a keyboard callback that is still running on the window thread;
 5. calls `FreeLibrary`.

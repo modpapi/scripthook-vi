@@ -128,6 +128,14 @@ static void test_rect_alpha_and_skip(void) {
     draw::Frame f2 = {Rect(0, 0, 0.1f, 0.1f, 0x00000080u)};
     CHECK(BuildScaleformScene(f2, b2, 1000, 1000) == 1);
     CHECK(b2.has("beginFill(0,0.50"));  // 128/255 ~= 0.502
+
+    RecordBackend b3;
+    // an image (ABI 1.11 draw_image) has no Scaleform form: skipped, the rect after it still drawn
+    draw::Frame f3 = {Rect(0, 0, 1, 1, 0xFFFFFFFFu), Rect(0, 0, 0.1f, 0.1f, 0x000000FFu)};
+    f3[0].kind = draw::Item::Kind::Image;
+    f3[0].texture = 7;
+    CHECK(BuildScaleformScene(f3, b3, 1000, 1000) == 1);
+    CHECK(b3.has("drawRect(0,0,100,100)"));
 }
 
 static void test_text(void) {

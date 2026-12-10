@@ -27,6 +27,7 @@
 #include "core/native_table.h"
 #include "core/trampoline.h"
 #include "engine/draw.h"
+#include "engine/notify.h"
 #include "core/host_info.h"
 #include "core/hot_reload.h"
 #include "core/input_block.h"
@@ -2136,6 +2137,110 @@ TEST(ui_draw_cleared_when_gate_closes) {
     CHECK(d.Front()->empty());
     draw::FinishTick(true);
     CHECK(d.Front()->empty());
+}
+
+TEST(draw_list_image_item) {
+    draw::DrawList d;
+    d.AddRect(0, 0, 1, 1, 0x000000FFu);
+    d.AddImage(7, 0.1f, 0.2f, 0.3f, -1.0f, 0xFFFFFF80u);
+    d.Publish();
+    auto f = d.Front();
+    CHECK(f->size() == 2 && (*f)[1].kind == draw::Item::Kind::Image);
+    const draw::Item& it = (*f)[1];
+    CHECK(it.texture == 7 && it.x == 0.1f && it.y == 0.2f && it.w == 0.3f && it.h == -1.0f && it.rgba == 0xFFFFFF80u);
+    CHECK((*f)[0].texture == 0 && it.text.empty());
+}
+
+// ------------------------------------------------------------------ ABI 1.11 notify (engine/notify.h)
+TEST(notify_order_cap_and_text) {
+    std::uint64_t now = 1000;
+    toast::Queue q([&] { return now; });
+    for (int i = 1; i <= 7; ++i) q.Push("n" + std::to_string(i), 0);
+    auto v = q.Visible();
+    CHECK(v.size() == toast::kMaxShown);                 // the two oldest went first
+    CHECK(v.front().text == "n3" && v.back().text == "n7");  // oldest first
+    q.Clear();
+    q.Push("", 0);
+    q.Push("   ", 0);
+    q.Push(std::string_view(), 0);
+    CHECK(q.Visible().empty());
+    q.Push("two\nlines\t", 0);
+    CHECK(q.Visible().at(0).text == "two lines ");
+    std::string longText(toast::kMaxBytes - 1, 'a');
+    longText += "\xC3\xA9tail";  // a 2-byte character across the cut: dropped whole
+    q.Clear();
+    q.Push(longText, 0);
+    std::string got = q.Visible().at(0).text;
+    CHECK(got.size() == toast::kMaxBytes - 1 && got.find('\xC3') == std::string::npos);
+}
+
+TEST(notify_expiry_and_fade) {
+    std::uint64_t now = 0;
+    toast::Queue q([&] { return now; });
+    q.Push("default", 0);    // kDefaultMs
+    q.Push("short", 1000);
+    q.Push("huge", 10'000'000);  // capped at kMaxMs
+    auto alphaOf = [&](const char* t) {
+        for (auto& s : q.Visible())
+            if (s.text == t) return s.alpha;
+        return -1.0f;
+    };
+    CHECK(alphaOf("short") == 1.0f && alphaOf("default") == 1.0f);
+    now = 1000 - toast::kFadeMs / 2;  // half way through the short one's fade
+    float a = alphaOf("short");
+    CHECK(a > 0.45f && a < 0.55f);
+    now = 1000;
+    CHECK(alphaOf("short") < 0 && q.Visible().size() == 2);
+    now = toast::kDefaultMs - 100;
+    a = alphaOf("default");
+    CHECK(a > 0.2f && a < 0.3f);
+    now = toast::kDefaultMs;
+    CHECK(q.Visible().size() == 1 && alphaOf("huge") == 1.0f);
+    now = toast::kMaxMs;
+    CHECK(q.Visible().empty());
+    // Shorter than the fade: fades over its whole life.
+    now = 0;
+    q.Push("blink", 100);
+    now = 50;
+    a = alphaOf("blink");
+    CHECK(a > 0.45f && a < 0.55f);
+    CHECK(toast::Fade(0x11223380u, 0.5f) == 0x11223340u && toast::Fade(0xFFFFFFFFu, 2.0f) == 0xFFFFFFFFu &&
+          toast::Fade(0xFFFFFFFFu, -1.0f) == 0xFFFFFF00u);
+}
+
+TEST(notify_draws_bottom_left_newest_lowest) {
+    std::uint64_t now = 0;
+    toast::Queue q([&] { return now; });
+    draw::DrawList d;
+    CHECK(!q.Draw(d) && d.Pending() == 0);
+    q.Push("older", 1000);
+    q.Push("newer", 1000);
+    CHECK(q.Draw(d));
+    d.Publish();
+    auto f = d.Front();
+    CHECK(f->size() == 6);  // panel, stripe, text per notification
+    // The newest is drawn first, lowest; each panel ends at the bottom line or above the one below it.
+    const draw::Item& newestPanel = (*f)[0];
+    const draw::Item& olderPanel = (*f)[3];
+    CHECK((*f)[2].kind == draw::Item::Kind::Text && (*f)[2].text == "newer" && (*f)[5].text == "older");
+    CHECK(std::fabs(newestPanel.y + newestPanel.h - toast::kBottom) < 1e-5f);
+    CHECK(olderPanel.y + olderPanel.h < newestPanel.y && newestPanel.x == toast::kLeft);
+    CHECK(newestPanel.w > toast::kStripe + 2 * toast::kPadX && newestPanel.w < toast::kMaxWidth);
+    CHECK(newestPanel.rgba == toast::kPanel && (*f)[1].rgba == toast::kAccent && (*f)[2].rgba == toast::kText);
+    // Fading: every part's alpha drops together.
+    now = 1000 - toast::kFadeMs / 4;
+    q.Draw(d);
+    d.Publish();
+    f = d.Front();
+    CHECK(((*f)[2].rgba & 0xFF) > 0x38 && ((*f)[2].rgba & 0xFF) < 0x48 && ((*f)[1].rgba & 0xFF) < 0x48);
+    // A long text is cut to fit the widest panel.
+    q.Clear();
+    q.Push(std::string(150, 'W'), 0);
+    q.Draw(d);
+    d.Publish();
+    f = d.Front();
+    CHECK((*f)[0].w <= toast::kMaxWidth + 1e-4f && (*f)[2].text.size() < 150 &&
+          (*f)[2].text.substr((*f)[2].text.size() - 3) == "...");
 }
 
 // ------------------------------------------------------------------ ABI 1.4 present_register (T7.1)

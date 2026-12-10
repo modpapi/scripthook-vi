@@ -61,7 +61,8 @@ add_library(shvi_core_lib STATIC
   src/core/title_finder.cpp
   src/core/hot_reload.cpp
   src/core/input_block.cpp
-  src/engine/draw.cpp)
+  src/engine/draw.cpp
+  src/engine/notify.cpp)
 target_include_directories(shvi_core_lib PUBLIC src sdk/include)
 target_link_libraries(shvi_core_lib PUBLIC shell32 minhook)
 
@@ -82,7 +83,7 @@ target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS IM
 target_compile_options(imgui PRIVATE /W0)
 
 add_library(shvi_overlay STATIC src/core/overlay_d3d12.cpp src/core/overlay_vtables.cpp)
-target_link_libraries(shvi_overlay PUBLIC shvi_core_lib minhook imgui d3d12 dxgi d3dcompiler)
+target_link_libraries(shvi_overlay PUBLIC shvi_core_lib minhook imgui d3d12 dxgi d3dcompiler windowscodecs ole32)
 
 # ---------------------------------------------------------------- game profiles (static lib)
 add_library(shvi_profiles STATIC
@@ -292,6 +293,6 @@ endif()
 add_executable(shvi_overlay_warp tests/overlay/warp_test.cpp)
 target_link_libraries(shvi_overlay_warp PRIVATE shvi_overlay)
 add_test(NAME overlay_warp_early COMMAND shvi_overlay_warp early)
-foreach(mode late fp16 fault drawfault closefault disable stale recreate)
+foreach(mode late fp16 fault drawfault closefault disable stale recreate image)
   add_test(NAME overlay_warp_${mode} COMMAND shvi_overlay_warp ${mode})
 endforeach()

@@ -196,6 +196,27 @@ static void TestText() {
     CHECK(Rasterize({Text("Clipped text", -0.2f, -0.05f, 2.0f, 0), Text("Clipped", 0.9f, 0.95f, 2.0f, 0)}, im.s) == 2);
 }
 
+// ABI 1.11 draw_image items reach the PS5 renderer through the shared list; it has no textures, so they
+// draw nothing (no garbage, no crash) and the items around them still draw.
+static void TestImagesSkipped() {
+    DrawList list;
+    list.AddImage(3, 0.0f, 0.0f, 1.0f, 1.0f, 0xFFFFFFFFu);
+    list.AddRect(0.5f, 0.5f, 0.5f, 0.5f, 0x00FF00FFu);
+    list.AddImage(0, 0.0f, 0.0f, 1.0f, -1.0f, 0xFFFFFFFFu);  // id 0, aspect-keeping height: still skipped
+    list.Publish();
+    auto f = list.Front();
+    CHECK(f->size() == 3 && (*f)[0].kind == DrawItem::Kind::Image && (*f)[0].texture == 3 && (*f)[2].h == -1.0f);
+    Image im(40, 20);
+    CHECK(Rasterize(*f, im.s) == 1);
+    CHECK(im.At(5, 5) == 0xFF000000u);    // under the image: the black fill
+    CHECK(im.At(30, 15) == 0xFF00FF00u);  // the rect after it
+    Image only(8, 8);
+    CHECK(Rasterize({(*f)[0]}, only.s) == 0);
+    int x0, x1, ink;
+    only.InkBox(x0, x1, ink);
+    CHECK(ink == 0);
+}
+
 // The SDK's menu, laid out by shvi::ui and drawn the way vi::EngineBackend hands it over.
 static void TestMenuFrame() {
     shvi::ui::Menu menu("SCRIPTHOOK VI");
@@ -286,6 +307,7 @@ int main() {
     TestRects();
     TestFormats();
     TestText();
+    TestImagesSkipped();
     TestMenuFrame();
     TestTiledAddress();
     TestTiledRaster();

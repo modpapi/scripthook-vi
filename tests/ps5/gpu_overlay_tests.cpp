@@ -126,6 +126,12 @@ void TestBoundsAndHash() {
     Box t = FrameBounds({T("Menu", 0.5f, 0.5f, 0.5f, 0xFFFFFFFF, 1)}, 2560, 1440, 0);
     CHECK(!t.Empty() && t.x0 < 1280 && t.x1 > 1280 && t.y0 == 720);  // centred text straddles x = 0.5
     CHECK(FrameBounds({R(-1, -1, 3, 3, 0xFFFFFFFF)}, 100, 100).W() == 100);  // clamped to the screen
+    shvi::draw::Item img = R(0.0f, 0.0f, 1.0f, 1.0f, 0xFFFFFFFF);
+    img.kind = shvi::draw::Item::Kind::Image;  // ABI 1.11 draw_image: not drawn on the PS5, so no bounds
+    img.texture = 1;
+    CHECK(FrameBounds({img}, 1000, 500).Empty());
+    Box withImage = FrameBounds({R(0.1f, 0.2f, 0.3f, 0.4f, 0xFFFFFFFF), img}, 1000, 500, 0);
+    CHECK(withImage.x0 == 100 && withImage.y0 == 100 && withImage.x1 == 400 && withImage.y1 == 300);
     shvi::draw::Frame a{R(0.1f, 0.1f, 0.2f, 0.2f, 0x112233FF), T("x", 0.1f, 0.1f, 0.3f, 0xFFFFFFFF)};
     shvi::draw::Frame c = a;
     CHECK(FrameHash(a) == FrameHash(c));
