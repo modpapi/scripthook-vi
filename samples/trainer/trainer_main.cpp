@@ -333,7 +333,10 @@ void ScriptMain(void*) {
                 api()->log(b);
             }
         }
-        if (menu->IsOpen()) vi::DisableMenuControls();
+        if (menu->IsOpen()) {  // keep the menu keys and the pad's d-pad/A/B from the game too
+            vi::DisableMenuControls();
+            shvi::input_block(SHVI_INPUT_BLOCK_KEYBOARD | SHVI_INPUT_BLOCK_PAD_NAV);
+        }
 
         if ((t.settings.showStatus || t.HasNotice()) && !t.Status().empty()) {  // a small dark pill at the top left
             ui::DrawCmd bg, d;

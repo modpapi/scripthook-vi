@@ -404,7 +404,10 @@ void ScriptMain(void*) {
     vi::EngineBackend backend;
     for (;;) {
         for (ui::Action a; (a = g_input.Pop()) != ui::Action::None;) menu.Handle(a);  // F4 opens
-        if (menu.IsOpen()) vi::DisableMenuControls();
+        if (menu.IsOpen()) {
+            vi::DisableMenuControls();                                          // game control actions
+            input_block(SHVI_INPUT_BLOCK_KEYBOARD | SHVI_INPUT_BLOCK_PAD_NAV);  // ABI 1.11: keys, d-pad/A/B
+        }
         ui::Submit(backend, menu.Layout(style));
         wait(0);
     }
@@ -415,6 +418,15 @@ GTA VI natives have no name hashes, so the host binds names from the per-build t
 `shvi_engine_hash("NAME")` / `shvi::sdk::EngineHash("NAME")` = `0x5649 << 48 | atStringHash(name)`.
 An unbound name returns zeros. `native_exists` (ABI 1.5) tells a plugin what is available.
 `samples/trainer` shows the full pattern: it gates by availability and name confidence, and holds per frame.
+
+`input_block` (ABI 1.11) keeps input from the game for one frame: call it on every tick the menu is open.
+The core answers the host's `GetAsyncKeyState` and `XInputGetState` calls with "not pressed" (every key; the
+pad's d-pad, A and B; the sticks still pass). Your keyboard callbacks still get every key. A block lapses
+about 500 ms after the last tick, and it is off while the game-ready gate is closed or the guard has latched.
+
+A native that faults three plugin calls in a row is cut off for the session: its calls return zeros at once,
+and `shvi.log` names it once. A call that returns resets the count. Each fault leaves the game mid-call, and
+many of them make it assert.
 
 ### Hot reload
 
@@ -482,7 +494,8 @@ See [Purpose and rules](#purpose-and-rules) for the full list. In short:
 
 - **Story mode, offline, non-commercial.** The online guard switches the hook off for the session when it
   detects an online session or a loaded anti-cheat client. The project adds no evasion code.
-- The hook isolates and removes a plugin that crashes. It catches and logs a fault in a native call.
+- The hook isolates and removes a plugin that crashes. It catches and logs a fault in a native call, and
+  stops calling a native that faulted three calls in a row.
 - Rockstar Games and Take-Two Interactive do not endorse this project. GTA VI is their trademark. The
   screenshots show the game only for identification and documentation.
 

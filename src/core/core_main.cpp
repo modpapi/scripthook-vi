@@ -22,6 +22,7 @@
 #include "game_profile.h"
 #include "host_info.h"
 #include "hot_reload.h"
+#include "input_block.h"
 #include "invoker.h"
 #include "log.h"
 #include "online_guard.h"
@@ -158,9 +159,11 @@ void LogOverlayStatusIfChanged() {
 }
 
 // The guard latched: drop the menu and stop all overlay GPU work (the core is inert from here on).
+// Any input block ends with it.
 void OverlayOffForLatch() {
     draw::FinishTick(false);
     overlay::SetEnabled(false);
+    input::State().Clear();
 }
 
 void ReloadChangedPlugins();  // hot reload, below
@@ -190,6 +193,7 @@ void OnTick() {  // game script thread, once per frame
         SHVI_LOG("game-ready gate %s", open ? "open: plugins run" : "closed: plugins paused");
     if (!open) {
         if (g->ready.Changed()) draw::FinishTick(false);  // gate just closed: drop the last frame
+        input::State().Clear();                           // and give the game its input back
         return;
     }
     t_inTickCallback = true;
@@ -200,8 +204,12 @@ void OnTick() {  // game script thread, once per frame
         return;
     }
     g->scheduler.Tick();
-    if (g->guard.Latched()) OverlayOffForLatch();
-    else draw::FinishTick(true);
+    if (g->guard.Latched()) {
+        OverlayOffForLatch();
+        return;
+    }
+    draw::FinishTick(true);
+    input::State().Publish(GetTickCount64());  // what plugins asked this tick holds until the next one
 }
 
 // ------------------------------------------------------------------ C ABI
@@ -414,7 +422,17 @@ int ApiScriptContextLeave() {
 }
 
 // ABI 1.11 (stubs until each is implemented).
-int ApiInputBlock(std::uint32_t /*flags*/) { return SHVI_E_UNSUPPORTED; }
+// Collected during the tick, published at its end (OnTick); the game thread owns the pending flags.
+int ApiInputBlock(std::uint32_t flags) {
+    static_assert(SHVI_INPUT_BLOCK_KEYBOARD == input::kBlockKeyboard && SHVI_INPUT_BLOCK_PAD_NAV == input::kBlockPadNav);
+    if (!g) return SHVI_E_NOT_READY;
+    if (g->guard.Latched()) return SHVI_E_BLOCKED;
+    if (flags & ~input::kBlockAll) return SHVI_E_INVALID_ARG;
+    if (!InGameCallback("input_block")) return SHVI_E_NOT_READY;
+    if (flags && !(flags & input::Supported())) return SHVI_E_UNSUPPORTED;
+    input::State().Request(flags);
+    return SHVI_OK;
+}
 int ApiNotify(const char* /*utf8*/, std::int32_t /*durationMs*/) { return SHVI_E_UNSUPPORTED; }
 int ApiTextureLoad(void* /*module*/, const char* /*utf8Path*/, std::uint32_t* id) {
     if (id) *id = 0;
@@ -757,6 +775,7 @@ int FinishStart(std::unique_ptr<Core> core, pe::Module exe, ResolveResult rr, st
         g->guard.Latch("tick hook failed");
         return SHVI_E_UNSUPPORTED;
     }
+    input::Install();  // ABI 1.11 input_block; the hooks pass everything through until a plugin asks
     std::size_t running = 0;
     for (auto& p : g->plugins) running += p.module && p.rc == SHVI_OK;
     SHVI_LOG("ready: %zu plugin(s); scripts start after %d offline ticks", running, OnlineGuard::kArmTicks);
