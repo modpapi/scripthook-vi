@@ -272,8 +272,10 @@ int RasterizeRegion(const draw::Frame& frame, const shvi_ps5_surface& s, int ox,
     if (!s.pixels || !s.width || !s.height || s.pitch < s.width || !screenW || !screenH) return 0;
     const View v{static_cast<float>(screenW), static_cast<float>(screenH), ox, oy};
     int n = 0;
-    for (const draw::Item& it : frame)
+    for (const draw::Item& it : frame) {
+        if (it.kind == draw::Item::Kind::Image) continue;  // no textures on this renderer
         n += (it.kind == draw::Item::Kind::Rect ? DrawRect(s, v, it) : DrawText(s, v, it)) ? 1 : 0;
+    }
     return n;
 }
 

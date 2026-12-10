@@ -10,10 +10,15 @@
 #include <dxgi1_6.h>
 #include <imgui.h>
 #include <imgui_impl_dx12.h>
+#include <objbase.h>
+#include <wincodec.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <cfloat>
+#include <climits>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -55,7 +60,12 @@ struct BufferState {
     UINT64 fenceValue = 0;
 };
 
+// The SRV heap: slots [0, kSrvDescriptors) for ImGui (its font atlas) and the FP16 offscreen target, then
+// kTextureSlots for plugin images, so images can never starve ImGui of descriptors.
 constexpr UINT kSrvDescriptors = 64;
+constexpr UINT kSrvHeapSize = kSrvDescriptors + kTextureSlots;
+constexpr UINT kNoSlot = UINT_MAX;
+constexpr std::size_t kDecodesPerFrame = 2;  // a frame that shows many new images spreads their decode hitch
 
 // The one swap chain the overlay draws on, and everything it built for it.
 struct Chain {
@@ -84,6 +94,7 @@ struct Chain {
     ID3D12DescriptorHeap* srvHeap = nullptr;
     UINT srvSize = 0;
     bool srvUsed[kSrvDescriptors] = {};
+    bool texSlotUsed[kTextureSlots] = {};  // slot i is heap index kSrvDescriptors + i
     bool backendInit = false;
     DXGI_FORMAT backendFormat = DXGI_FORMAT_UNKNOWN;
     UINT backendFrames = 0;
@@ -134,6 +145,36 @@ struct Global {
     ULONGLONG generationSeenAt = 0;
 };
 Global* G = nullptr;
+
+// Textures (TextureAdd). The registry is filled from any thread; the GPU side (res, slot) is only touched
+// on the present thread, under G->mu and then Tex().mu (never the other way round).
+enum class TexState { Pending, Ready, Failed };
+struct TexEntry {
+    std::wstring path;
+    void* owner = nullptr;
+    TexState state = TexState::Pending;
+    ID3D12Resource* res = nullptr;
+    UINT slot = kNoSlot;  // texture slot, see kSrvHeapSize
+    UINT width = 0, height = 0;
+};
+// GPU memory a frame in flight may still read: released once the fence passes `after`.
+struct Retired {
+    ID3D12Resource* res = nullptr;
+    UINT slot = kNoSlot;
+    UINT64 after = 0;
+    bool stamped = false;  // false: freed off the present thread; stamped with the last submitted frame there
+};
+struct TextureStore {
+    std::mutex mu;
+    std::uint32_t nextId = 1;  // never reused: a stale id finds nothing
+    std::unordered_map<std::uint32_t, TexEntry> map;
+    std::vector<Retired> retired;
+};
+TextureStore& Tex() {
+    static auto* s = new TextureStore;  // never destroyed: a present may run during process exit
+    return *s;
+}
+
 thread_local int t_depth = 0;  // >0 inside a hooked DXGI call: nested hooked calls pass straight through
 // Late attach: the last DIRECT queue that executed on this thread since its last present
 // (no reference: it is used, and cleared, by the present that follows on the same thread).
@@ -235,6 +276,250 @@ void SrvFree(ImGui_ImplDX12_InitInfo* info, D3D12_CPU_DESCRIPTOR_HANDLE cpu, D3D
     auto* c = static_cast<Chain*>(info->UserData);
     SIZE_T i = (cpu.ptr - c->srvHeap->GetCPUDescriptorHandleForHeapStart().ptr) / c->srvSize;
     if (i < kSrvDescriptors) c->srvUsed[i] = false;
+}
+
+// ------------------------------------------------------------------ textures (present thread)
+std::string Utf8(const std::wstring& w) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string s(n > 0 ? n - 1 : 0, '\0');
+    if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE TexCpu(const Chain& c, UINT slot) {
+    D3D12_CPU_DESCRIPTOR_HANDLE h = c.srvHeap->GetCPUDescriptorHandleForHeapStart();
+    h.ptr += SIZE_T(kSrvDescriptors + slot) * c.srvSize;
+    return h;
+}
+D3D12_GPU_DESCRIPTOR_HANDLE TexGpu(const Chain& c, UINT slot) {
+    D3D12_GPU_DESCRIPTOR_HANDLE h = c.srvHeap->GetGPUDescriptorHandleForHeapStart();
+    h.ptr += UINT64(kSrvDescriptors + slot) * c.srvSize;
+    return h;
+}
+
+// Straight-alpha RGBA8 pixels of the first frame of an image file. COM is set up for the call only: the
+// present thread is the game's, and is left as it was found.
+bool DecodeImage(const std::wstring& path, std::vector<std::uint8_t>* px, UINT* w, UINT* h, std::string* why) {
+    const HRESULT ci = CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // RPC_E_CHANGED_MODE: an STA, also fine
+    IWICImagingFactory* wic = nullptr;
+    IWICBitmapDecoder* dec = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICFormatConverter* conv = nullptr;
+    bool ok = false;
+    do {
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
+            *why = "WIC not available";
+            break;
+        }
+        if (FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
+                                                  &dec)) ||
+            FAILED(dec->GetFrame(0, &frame))) {
+            *why = "not an image WIC can read";
+            break;
+        }
+        UINT fw = 0, fh = 0;
+        frame->GetSize(&fw, &fh);
+        if (!fw || !fh || fw > kMaxTextureSide || fh > kMaxTextureSide) {
+            *why = std::to_string(fw) + "x" + std::to_string(fh) + " (at most " + std::to_string(kMaxTextureSide) +
+                   " a side)";
+            break;
+        }
+        if (FAILED(wic->CreateFormatConverter(&conv)) ||
+            FAILED(conv->Initialize(frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0,
+                                    WICBitmapPaletteTypeCustom))) {
+            *why = "no conversion to RGBA";
+            break;
+        }
+        px->resize(std::size_t(fw) * fh * 4);
+        if (FAILED(conv->CopyPixels(nullptr, fw * 4, static_cast<UINT>(px->size()), px->data()))) {
+            *why = "decoding failed";
+            break;
+        }
+        *w = fw, *h = fh;
+        ok = true;
+    } while (false);
+    SafeRelease(conv);
+    SafeRelease(frame);
+    SafeRelease(dec);
+    SafeRelease(wic);
+    if (SUCCEEDED(ci)) CoUninitialize();
+    return ok;
+}
+
+// A texture with px in it, copied on the overlay's open command list (before ImGui draws). *upload is the
+// staging buffer that copy reads: it must outlive this frame on the GPU.
+bool UploadTexture(Chain& c, const std::vector<std::uint8_t>& px, UINT w, UINT h, UINT slot, ID3D12Resource** tex,
+                   ID3D12Resource** upload) {
+    D3D12_HEAP_PROPERTIES dh{D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC td{};
+    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    td.Width = w;
+    td.Height = h;
+    td.DepthOrArraySize = 1;
+    td.MipLevels = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    if (FAILED(c.device->CreateCommittedResource(&dh, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                 nullptr, IID_PPV_ARGS(tex))))
+        return false;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+    UINT64 total = 0;
+    c.device->GetCopyableFootprints(&td, 0, 1, 0, &fp, nullptr, nullptr, &total);
+    D3D12_HEAP_PROPERTIES uh{D3D12_HEAP_TYPE_UPLOAD};
+    D3D12_RESOURCE_DESC bd{};
+    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    bd.Width = total;
+    bd.Height = 1;
+    bd.DepthOrArraySize = 1;
+    bd.MipLevels = 1;
+    bd.SampleDesc.Count = 1;
+    bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    void* mem = nullptr;
+    if (FAILED(c.device->CreateCommittedResource(&uh, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                 nullptr, IID_PPV_ARGS(upload))) ||
+        FAILED((*upload)->Map(0, nullptr, &mem))) {
+        SafeRelease(*upload);
+        SafeRelease(*tex);
+        return false;
+    }
+    for (UINT y = 0; y < h; ++y)
+        std::memcpy(static_cast<std::uint8_t*>(mem) + fp.Offset + std::size_t(y) * fp.Footprint.RowPitch,
+                    px.data() + std::size_t(y) * w * 4, std::size_t(w) * 4);
+    (*upload)->Unmap(0, nullptr);
+    D3D12_TEXTURE_COPY_LOCATION dst{*tex, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    dst.SubresourceIndex = 0;
+    D3D12_TEXTURE_COPY_LOCATION src{*upload, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+    src.PlacedFootprint = fp;
+    c.list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    auto toSrv = Transition(*tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    c.list->ResourceBarrier(1, &toSrv);
+    c.device->CreateShaderResourceView(*tex, nullptr, TexCpu(c, slot));
+    return true;
+}
+
+UINT TexSlotAlloc(Chain& c) {
+    for (UINT i = 0; i < kTextureSlots; ++i)
+        if (!c.texSlotUsed[i]) {
+            c.texSlotUsed[i] = true;
+            return i;
+        }
+    return kNoSlot;
+}
+
+void FreeRetired(Chain& c, Retired& r) {
+    SafeRelease(r.res);
+    if (r.slot < kTextureSlots) c.texSlotUsed[r.slot] = false;
+    r.slot = kNoSlot;
+}
+
+// The device is idle (WaitAll ran) and its heap is about to go: drop every texture's GPU side. They decode
+// again on the next device.
+void DropTextureGpu(Chain& c) {
+    std::vector<Retired> drop;
+    {
+        TextureStore& t = Tex();
+        std::lock_guard<std::mutex> lock(t.mu);
+        for (auto& [id, e] : t.map) {
+            if (e.res || e.slot != kNoSlot) drop.push_back({e.res, e.slot, 0, true});
+            e.res = nullptr;
+            e.slot = kNoSlot;
+            if (e.state == TexState::Ready) e.state = TexState::Pending;
+        }
+        drop.insert(drop.end(), t.retired.begin(), t.retired.end());
+        t.retired.clear();
+    }
+    for (Retired& r : drop) FreeRetired(c, r);
+    std::memset(c.texSlotUsed, 0, sizeof(c.texSlotUsed));
+}
+
+struct TexView {
+    D3D12_GPU_DESCRIPTOR_HANDLE gpu;
+    UINT width, height;
+};
+using TexViews = std::unordered_map<std::uint32_t, TexView>;
+
+// Before ImGui draws (the list is open): releases what finished frames no longer read, then makes every
+// image the frame draws ready, decoding at most kDecodesPerFrame new ones. No D3D12 call runs under
+// Tex().mu, so a fault in one can't leave the lock held for a game thread's texture_load.
+void PrepareTextures(Chain& c, const draw::Frame* frame, TexViews* views) {
+    struct Want {
+        std::uint32_t id;
+        std::wstring path;  // set: decode it this frame
+    };
+    std::vector<Retired> finished;
+    std::vector<Want> decode;
+    TextureStore& t = Tex();
+    {
+        std::lock_guard<std::mutex> lock(t.mu);
+        const UINT64 done = c.fence ? c.fence->GetCompletedValue() : 0;
+        for (std::size_t i = 0; i < t.retired.size();) {
+            Retired& r = t.retired[i];
+            if (!r.stamped) {  // freed since the last present: the frames submitted so far may read it
+                r.after = c.fenceLast;
+                r.stamped = true;
+            }
+            if (r.after <= done) {
+                finished.push_back(r);
+                t.retired[i] = t.retired.back();
+                t.retired.pop_back();
+            } else {
+                ++i;
+            }
+        }
+        if (frame) {
+            for (const draw::Item& it : *frame) {
+                if (it.kind != draw::Item::Kind::Image || views->count(it.texture)) continue;
+                auto e = t.map.find(it.texture);
+                if (e == t.map.end()) continue;
+                if (e->second.state == TexState::Ready) {
+                    views->emplace(it.texture, TexView{TexGpu(c, e->second.slot), e->second.width, e->second.height});
+                } else if (e->second.state == TexState::Pending && decode.size() < kDecodesPerFrame &&
+                           std::none_of(decode.begin(), decode.end(), [&](const Want& w) { return w.id == it.texture; })) {
+                    decode.push_back({it.texture, e->second.path});
+                }
+            }
+        }
+    }
+    for (Retired& r : finished) FreeRetired(c, r);
+
+    for (const Want& want : decode) {
+        std::vector<std::uint8_t> px;
+        UINT w = 0, h = 0;
+        std::string why;
+        ID3D12Resource* tex = nullptr;
+        ID3D12Resource* upload = nullptr;
+        UINT slot = kNoSlot;
+        bool ok = DecodeImage(want.path, &px, &w, &h, &why);
+        if (ok && (slot = TexSlotAlloc(c)) == kNoSlot) {
+            ok = false;
+            why = "all " + std::to_string(kTextureSlots) + " image slots in use";
+        }
+        if (ok && !UploadTexture(c, px, w, h, slot, &tex, &upload)) {
+            ok = false;
+            why = "creating the GPU texture failed";
+        }
+        if (!ok && slot != kNoSlot) c.texSlotUsed[slot] = false;
+        bool freed = false;
+        {
+            std::lock_guard<std::mutex> lock(t.mu);
+            if (upload) t.retired.push_back({upload, kNoSlot, c.fenceLast + 1, true});  // read by this frame's copy
+            auto e = t.map.find(want.id);
+            if (e == t.map.end()) {  // freed while it decoded: retire what was built
+                freed = true;
+                if (tex) t.retired.push_back({tex, slot, c.fenceLast + 1, true});
+            } else if (ok) {
+                e->second.res = tex;
+                e->second.slot = slot;
+                e->second.width = w;
+                e->second.height = h;
+                e->second.state = TexState::Ready;
+            } else {
+                e->second.state = TexState::Failed;
+            }
+        }
+        if (ok && !freed) views->emplace(want.id, TexView{TexGpu(c, slot), w, h});
+        if (!ok) SHVI_LOG("overlay: image %u (%s) not drawn: %s", want.id, Utf8(want.path).c_str(), why.c_str());
+    }
 }
 
 // How the overlay draws on a format. Rtv: ImGui straight into the back buffer.
@@ -428,7 +713,7 @@ bool Build(Chain& c, const DXGI_SWAP_CHAIN_DESC1& d) {
         ImGui::SetCurrentContext(prev);
     }
     if (!c.srvHeap) {
-        D3D12_DESCRIPTOR_HEAP_DESC sd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvDescriptors,
+        D3D12_DESCRIPTOR_HEAP_DESC sd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvHeapSize,
                                       D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
         if (FAILED(c.device->CreateDescriptorHeap(&sd, IID_PPV_ARGS(&c.srvHeap)))) return false;
         c.srvSize = c.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -465,13 +750,24 @@ ImU32 Col(std::uint32_t rgba) {
     return IM_COL32((rgba >> 24) & 0xFF, (rgba >> 16) & 0xFF, (rgba >> 8) & 0xFF, rgba & 0xFF);
 }
 
-void DrawItems(const Chain& c, ImDrawList* dl, const draw::Frame& frame, float W, float H) {
+void DrawItems(const Chain& c, ImDrawList* dl, const draw::Frame& frame, const TexViews& views, float W, float H) {
     ImFont* fallback = c.fonts[draw::kFontRegular] ? c.fonts[draw::kFontRegular] : ImGui::GetFont();
     for (const draw::Item& it : frame) {
         ImFont* font = it.font >= 0 && it.font < draw::kFontCount && c.fonts[it.font] ? c.fonts[it.font] : fallback;
         ImU32 col = Col(it.rgba);
         if (it.kind == draw::Item::Kind::Rect) {
             dl->AddRectFilled(ImVec2(it.x * W, it.y * H), ImVec2((it.x + it.w) * W, (it.y + it.h) * H), col);
+            continue;
+        }
+        if (it.kind == draw::Item::Kind::Image) {
+            auto v = views.find(it.texture);  // missing: freed, failed, or not decoded yet
+            if (v == views.end() || !v->second.width) continue;
+            const float x0 = it.x * W, y0 = it.y * H, x1 = (it.x + it.w) * W;
+            // h <= 0: as tall as the image's aspect ratio makes it at this width, in pixels.
+            const float y1 = it.h > 0 ? (it.y + it.h) * H
+                                      : y0 + (x1 - x0) * float(v->second.height) / float(v->second.width);
+            dl->AddImage(ImTextureRef(static_cast<ImTextureID>(v->second.gpu.ptr)), ImVec2(x0, y0), ImVec2(x1, y1),
+                         ImVec2(0, 0), ImVec2(1, 1), col);
             continue;
         }
         float size = it.scale * H * kTextScale;
@@ -494,6 +790,7 @@ struct FrameArgs {
     IDXGISwapChain3* sc3 = nullptr;
     ID3D12Resource* bb = nullptr;
     std::shared_ptr<const draw::Frame> frame;
+    TexViews views;  // the frame's images, by texture id
 };
 
 struct CallbackArgs {
@@ -574,6 +871,19 @@ void DrawFrame(void* p) {
     c.device->CreateRenderTargetView(bb, nullptr, rtv);
     b.alloc->Reset();
     c.list->Reset(b.alloc, nullptr);
+
+    std::shared_ptr<const draw::Frame>& frame = a->frame;
+    frame = G->list ? G->list->Front() : nullptr;
+    // Stale cut-off: ticks publish every frame, so a generation that stops moving means ticks stopped.
+    const ULONGLONG now = GetTickCount64();
+    const std::uint64_t gen = G->list ? G->list->Generation() : 0;
+    if (gen != G->seenGeneration || G->generationSeenAt == 0) {
+        G->seenGeneration = gen;
+        G->generationSeenAt = now;
+    }
+    const bool stale = now - G->generationSeenAt > kStaleFrameMs;
+    PrepareTextures(c, frame && !stale ? frame.get() : nullptr, &a->views);  // texture uploads go first in the list
+
     const bool composite = path == FormatPath::Composite;
     D3D12_RESOURCE_BARRIER barriers[2] = {
         Transition(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET),
@@ -600,17 +910,7 @@ void DrawFrame(void* p) {
     ImGui_ImplDX12_NewFrame();
     ImGui::NewFrame();
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
-    std::shared_ptr<const draw::Frame>& frame = a->frame;
-    frame = G->list ? G->list->Front() : nullptr;
-    // Stale cut-off: ticks publish every frame, so a generation that stops moving means ticks stopped.
-    const ULONGLONG now = GetTickCount64();
-    const std::uint64_t gen = G->list ? G->list->Generation() : 0;
-    if (gen != G->seenGeneration || G->generationSeenAt == 0) {
-        G->seenGeneration = gen;
-        G->generationSeenAt = now;
-    }
-    const bool stale = now - G->generationSeenAt > kStaleFrameMs;
-    if (frame && !stale) DrawItems(c, dl, *frame, float(d.Width), float(d.Height));
+    if (frame && !stale) DrawItems(c, dl, *frame, a->views, float(d.Width), float(d.Height));
     if (G->testPattern) dl->AddRectFilled(ImVec2(8, 8), ImVec2(72, 40), IM_COL32(255, 0, 255, 255));
     ImGui::Render();
     ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), c.list);
@@ -673,6 +973,7 @@ bool Attach(IDXGISwapChain* sc, ID3D12CommandQueue* queue, QueueSource source) {
     if (c.device) {  // re-attach after a re-created swap chain: drop everything bound to the old device/queue
         WaitAll(c);
         ReleaseBuffers(c);
+        DropTextureGpu(c);
         if (c.backendInit) {
             ImGui::SetCurrentContext(c.imgui);
             ImGui_ImplDX12_Shutdown();
@@ -1075,11 +1376,75 @@ void SetEnabled(bool on) {
     if (G->enabled != on) SHVI_LOG("overlay: %s", on ? "enabled" : "disabled by the core (inert)");
     G->enabled = on;
 }
+std::uint32_t TextureAdd(const std::wstring& path, void* owner) {
+    constexpr std::size_t kMaxTextures = 4096;  // a plugin that loads in a loop runs out here, not out of memory
+    const DWORD attr = path.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    TextureStore& t = Tex();
+    std::lock_guard<std::mutex> lock(t.mu);
+    for (const auto& [id, e] : t.map)
+        if (e.owner == owner && _wcsicmp(e.path.c_str(), path.c_str()) == 0) return id;
+    if (t.map.size() >= kMaxTextures) {
+        SHVI_LOG("overlay: %zu images registered; %s refused", t.map.size(), Utf8(path).c_str());
+        return 0;
+    }
+    const std::uint32_t id = t.nextId++;
+    TexEntry e;
+    e.path = path;
+    e.owner = owner;
+    t.map.emplace(id, std::move(e));
+    return id;
+}
+
+bool TextureExists(std::uint32_t id) {
+    TextureStore& t = Tex();
+    std::lock_guard<std::mutex> lock(t.mu);
+    return t.map.count(id) != 0;
+}
+
+void TextureFreeOwner(void* owner) {
+    if (!owner) return;
+    TextureStore& t = Tex();
+    std::lock_guard<std::mutex> lock(t.mu);
+    for (auto it = t.map.begin(); it != t.map.end();) {
+        if (it->second.owner != owner) {
+            ++it;
+            continue;
+        }
+        // The GPU side goes when the frames that may draw it are done (PrepareTextures, present thread).
+        if (it->second.res || it->second.slot != kNoSlot) t.retired.push_back({it->second.res, it->second.slot, 0, false});
+        it = t.map.erase(it);
+    }
+}
+
+std::wstring ImagePath(const std::wstring& moduleFile, const std::wstring& path) {
+    if (path.empty()) return {};
+    std::wstring p = path;
+    for (wchar_t& ch : p)
+        if (ch == L'/') ch = L'\\';
+    const bool absolute = (p.size() >= 2 && p[1] == L':') || p[0] == L'\\';
+    if (!absolute) {
+        const auto slash = moduleFile.find_last_of(L"\\/");
+        if (slash == std::wstring::npos) return {};  // no folder to be relative to
+        p = moduleFile.substr(0, slash + 1) + p;
+    }
+    wchar_t buf[MAX_PATH * 2];
+    const DWORD n = GetFullPathNameW(p.c_str(), static_cast<DWORD>(std::size(buf)), buf, nullptr);
+    return n > 0 && n < std::size(buf) ? std::wstring(buf, n) : p;
+}
+
 namespace testing {
 void FaultNextFrame() {
     if (!G) return;
     std::lock_guard<std::recursive_mutex> lock(G->mu);
     G->faultNextFrame = true;
+}
+TextureCounts GetTextureCounts() {
+    TextureStore& t = Tex();
+    std::lock_guard<std::mutex> lock(t.mu);
+    TextureCounts n{static_cast<std::uint32_t>(t.map.size()), 0, static_cast<std::uint32_t>(t.retired.size())};
+    for (const auto& [id, e] : t.map) n.onGpu += e.res != nullptr;
+    return n;
 }
 }  // namespace testing
 

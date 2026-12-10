@@ -104,7 +104,7 @@ Box FrameBounds(const draw::Frame& f, std::uint32_t w, std::uint32_t h, int pad)
     const float W = static_cast<float>(w), H = static_cast<float>(h);
     float x0 = W, y0 = H, x1 = 0, y1 = 0;
     for (const draw::Item& it : f) {
-        if ((it.rgba & 0xFF) == 0) continue;
+        if ((it.rgba & 0xFF) == 0 || it.kind == draw::Item::Kind::Image) continue;  // images: not drawn here
         float a0, b0, a1, b1;
         if (it.kind == draw::Item::Kind::Rect) {
             if (it.w <= 0 || it.h <= 0) continue;

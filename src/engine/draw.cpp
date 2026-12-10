@@ -28,6 +28,15 @@ void DrawList::AddText(std::string_view text, float x, float y, float scale, std
     back_.push_back(std::move(it));
 }
 
+void DrawList::AddImage(std::uint32_t texture, float x, float y, float w, float h, std::uint32_t rgba) {
+    Item it;
+    it.kind = Item::Kind::Image;
+    it.x = x, it.y = y, it.w = w, it.h = h;
+    it.rgba = rgba;
+    it.texture = texture;
+    back_.push_back(std::move(it));
+}
+
 void DrawList::Swap(Frame next) {
     auto f = std::make_shared<const Frame>(std::move(next));
     std::shared_ptr<const Frame> old;

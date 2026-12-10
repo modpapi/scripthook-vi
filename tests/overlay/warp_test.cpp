@@ -7,6 +7,7 @@
 //   shvi_overlay_warp late    swap chain created first (ExecuteCommandLists fallback)
 //   shvi_overlay_warp fp16    R16G16B16A16_FLOAT swap chain (scRGB composite)
 //   shvi_overlay_warp fault   a second present callback faults; it is dropped, drawing goes on
+//   shvi_overlay_warp image   ABI 1.11 images: a BMP the test writes, decoded, drawn, tinted, freed
 #include "core/overlay_d3d12.h"
 #include "engine/draw.h"
 #include "shvi/shvi.h"
@@ -21,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -219,13 +221,125 @@ int SecondSwapChain(IDXGISwapChain3** out) {
     return MakeSwapChain(w, 320, 200, out);
 }
 
-// The tick's part: re-publish the menu rect, as core_main's OnTick does every tick.
+// The tick's part: re-publish the menu rect (and the image mode's images), as core_main's OnTick does
+// every tick.
+struct ImageDraw {
+    std::uint32_t id;
+    float x, y, w, h;
+    std::uint32_t rgba;
+};
+std::vector<ImageDraw> g_images;
 shvi::draw::DrawList* g_list = nullptr;
 bool g_ticking = true;
 void Tick() {
     if (!g_ticking || !g_list) return;
     g_list->AddRect(0.25f, 0.25f, 0.5f, 0.5f, 0xFF0000FFu);
+    for (const ImageDraw& i : g_images) g_list->AddImage(i.id, i.x, i.y, i.w, i.h, i.rgba);
     g_list->Publish();
+}
+
+// A 4x4 24-bit BMP of one colour (bottom-up rows of B, G, R; 12 bytes a row, already 4-aligned).
+bool WriteBmp(const std::wstring& path, std::uint8_t r, std::uint8_t gg, std::uint8_t b) {
+    std::uint8_t file[14 + 40 + 48] = {};
+    auto put32 = [&](int at, std::uint32_t v) { std::memcpy(file + at, &v, 4); };
+    auto put16 = [&](int at, std::uint16_t v) { std::memcpy(file + at, &v, 2); };
+    file[0] = 'B', file[1] = 'M';
+    put32(2, sizeof(file));
+    put32(10, 54);
+    put32(14, 40);
+    put32(18, 4);
+    put32(22, 4);
+    put16(26, 1);
+    put16(28, 24);
+    put32(34, 48);
+    for (int p = 0; p < 16; ++p) file[54 + p * 3] = b, file[55 + p * 3] = gg, file[56 + p * 3] = r;
+    FILE* f = _wfopen(path.c_str(), L"wb");
+    if (!f) return false;
+    bool ok = std::fwrite(file, 1, sizeof(file), f) == sizeof(file);
+    return std::fclose(f) == 0 && ok;
+}
+
+bool Near(const Pixel& p, float r, float gg, float b, float tol) {
+    return std::fabs(p.r - r) <= tol && std::fabs(p.g - gg) <= tol && std::fabs(p.b - b) <= tol;
+}
+
+int Frames(int n);  // below
+
+// ABI 1.11 texture_load / draw_image: an image file the test writes, resolved like a plugin's relative path,
+// decoded and uploaded on the present thread, drawn in list order, tinted, aspect-kept, then freed.
+int ImageMode() {
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    const std::wstring dir = std::wstring(temp) + L"shvi_warp_image_" + std::to_wstring(GetCurrentProcessId());
+    CreateDirectoryW(dir.c_str(), nullptr);
+    const std::wstring module = dir + L"\\plugin.asi";  // never loaded: only its folder matters
+    const std::wstring img = dir + L"\\img.bmp", bad = dir + L"\\bad.png";
+    if (!WriteBmp(img, 0, 255, 0)) { std::printf("  FATAL writing %ls\n", img.c_str()); return 1; }
+    if (FILE* f = _wfopen(bad.c_str(), L"wb")) {
+        std::fputs("not an image", f);
+        std::fclose(f);
+    }
+
+    CHECK(_wcsicmp(ov::ImagePath(module, L"img.bmp").c_str(), img.c_str()) == 0);
+    CHECK(_wcsicmp(ov::ImagePath(module, L"sub/../img.bmp").c_str(), img.c_str()) == 0);
+    CHECK(_wcsicmp(ov::ImagePath(L"C:\\elsewhere\\x.asi", img).c_str(), img.c_str()) == 0);  // absolute stays
+    CHECK(ov::ImagePath(L"", L"img.bmp").empty() && ov::ImagePath(module, L"").empty());
+
+    void* owner = reinterpret_cast<void*>(0x1234);
+    const std::uint32_t id = ov::TextureAdd(ov::ImagePath(module, L"img.bmp"), owner);
+    CHECK(id != 0 && ov::TextureExists(id));
+    CHECK(ov::TextureAdd(img, owner) == id);  // same owner and file: same texture
+    CHECK(ov::TextureAdd(dir + L"\\missing.png", owner) == 0);
+    CHECK(ov::TextureAdd(dir, owner) == 0);  // a folder
+    const std::uint32_t badId = ov::TextureAdd(bad, owner);
+    CHECK(badId != 0 && badId != id);
+
+    g_images = {
+        {id, 0.25f, 0.25f, 0.5f, 0.5f, 0xFFFFFFFFu},     // over the red rect: drawn after it, so on top
+        {id, 0.0f, 0.0f, 0.25f, -1.0f, 0xFFFFFFFFu},     // 160 px wide, aspect kept: 160 px tall
+        {id, 0.75f, 0.0f, 0.25f, 0.25f, 0xFFFFFF80u},    // half opacity over the blue clear
+        {badId, 0.8f, 0.8f, 0.1f, 0.1f, 0xFFFFFFFFu},    // fails to decode: skipped, logged once
+    };
+    if (int rc = Frames(3)) return rc;
+    Pixel centre = ReadPixel(320, 180), square = ReadPixel(80, 150), below = ReadPixel(80, 170),
+          half = ReadPixel(560, 40), badSpot = ReadPixel(600, 330);
+    if (!IsColor(centre, 0, 255, 0, 255)) PrintPixel("image centre", centre);
+    if (!IsColor(square, 0, 255, 0, 255)) PrintPixel("aspect image", square);
+    if (!Near(half, 0, 128, 127, 3)) PrintPixel("half-tinted image", half);
+    CHECK(IsColor(centre, 0, 255, 0, 255));
+    CHECK(IsColor(square, 0, 255, 0, 255));
+    CHECK(IsColor(below, 0, 0, 255, 255));
+    CHECK(Near(half, 0, 128, 127, 3));
+    CHECK(IsColor(badSpot, 0, 0, 255, 255));
+    ov::testing::TextureCounts n = ov::testing::GetTextureCounts();
+    CHECK(n.registered == 2 && n.onGpu == 1);
+    CHECK(!ov::GetStatus().disabled);
+
+    // The plugin unloads: its textures go, the GPU memory once the frames are done; old ids draw nothing.
+    ov::TextureFreeOwner(owner);
+    CHECK(!ov::TextureExists(id));
+    if (int rc = Frames(2)) return rc;
+    n = ov::testing::GetTextureCounts();
+    CHECK(n.registered == 0 && n.onGpu == 0 && n.retiring == 0);
+    centre = ReadPixel(320, 180);
+    if (!IsColor(centre, 255, 0, 0, 255)) PrintPixel("centre after free", centre);
+    CHECK(IsColor(centre, 255, 0, 0, 255));
+
+    // Loaded again (a reload): a new id, decoded again into a free slot.
+    const std::uint32_t again = ov::TextureAdd(img, owner);
+    CHECK(again != 0 && again != id);
+    g_images = {{again, 0.25f, 0.25f, 0.5f, 0.5f, 0xFFFFFFFFu}};
+    if (int rc = Frames(2)) return rc;
+    CHECK(IsColor(ReadPixel(320, 180), 0, 255, 0, 255));
+    ov::TextureFreeOwner(owner);
+    g_images.clear();
+    if (int rc = Frames(1)) return rc;
+    CHECK(ov::testing::GetTextureCounts().retiring == 0);
+
+    DeleteFileW(img.c_str());
+    DeleteFileW(bad.c_str());
+    RemoveDirectoryW(dir.c_str());
+    return 0;
 }
 
 // The test's own frame: clear the back buffer to blue, then Present (the overlay draws on top).
@@ -272,6 +386,10 @@ void CheckGameKeepsGoing() {
 // The review-fix modes. Runs after the first 10 good frames; returns -1 when the mode is done
 // (success decided by CHECKs), 0 to continue with the common checks, >0 on a fatal error.
 int ExtraMode(const std::string& mode) {
+    if (mode == "image") {
+        int rc = ImageMode();
+        return rc ? rc : -1;
+    }
     if (mode == "drawfault") {  // a fault inside the overlay's own step, not in a callback
         ov::testing::FaultNextFrame();
         if (int rc = Frames(1)) return rc;
@@ -399,9 +517,9 @@ int Run(const std::string& mode) {
 int main(int argc, char** argv) {
     std::string mode = argc > 1 ? argv[1] : "early";
     static const char* modes[] = {"early", "late", "fp16", "fault", "drawfault", "closefault", "disable", "stale",
-                                  "recreate"};
+                                  "recreate", "image"};
     if (std::find(std::begin(modes), std::end(modes), mode) == std::end(modes)) {
-        std::printf("usage: shvi_overlay_warp early|late|fp16|fault|drawfault|closefault|disable|stale|recreate\n");
+        std::printf("usage: shvi_overlay_warp early|late|fp16|fault|drawfault|closefault|disable|stale|recreate|image\n");
         return 2;
     }
     int rc = Run(mode);

@@ -28,11 +28,13 @@
 #include "title_finder.h"
 #include "overlay_d3d12.h"
 #include "engine/draw.h"
+#include "engine/notify.h"
 #include "shvi/shvi.h"
 
 #include <windows.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <iterator>
 #include <memory>
@@ -88,6 +90,7 @@ struct Core {
     int pushes = 0;
     std::uint32_t ticks = 0;
     std::atomic<bool> warnedOffThread{false};
+    bool notesShown = false;  // the last frame published with the gate closed held notifications
 };
 Core* g = nullptr;
 alignas(16) std::uint64_t g_zero[4] = {};
@@ -189,9 +192,14 @@ void OnTick() {  // game script thread, once per frame
     if (g->ready.Changed())
         SHVI_LOG("game-ready gate %s", open ? "open: plugins run" : "closed: plugins paused");
     if (!open) {
-        if (g->ready.Changed()) draw::FinishTick(false);  // gate just closed: drop the last frame
+        // Notifications still show with plugins paused (a hot reload in a loading screen or the pause menu
+        // says what it did); with none, the gate closing drops the last frame as before.
+        const bool notes = toast::Default().Draw(draw::List());
+        if (notes || g->notesShown || g->ready.Changed()) draw::FinishTick(notes);
+        g->notesShown = notes;
         return;
     }
+    g->notesShown = false;
     t_inTickCallback = true;
     g->tickCallbacks.Run();
     t_inTickCallback = false;
@@ -200,8 +208,12 @@ void OnTick() {  // game script thread, once per frame
         return;
     }
     g->scheduler.Tick();
-    if (g->guard.Latched()) OverlayOffForLatch();
-    else draw::FinishTick(true);
+    if (g->guard.Latched()) {
+        OverlayOffForLatch();
+        return;
+    }
+    toast::Default().Draw(draw::List());  // after every plugin's items: notifications sit on top
+    draw::FinishTick(true);
 }
 
 // ------------------------------------------------------------------ C ABI
@@ -231,6 +243,7 @@ void ApiModuleUnregister(void* module) {
     g->tickCallbacks.RemoveOwner(module);
     g->keys.RemoveOwner(module);
     RemovePresentOwner(static_cast<HMODULE>(module));
+    overlay::TextureFreeOwner(module);  // GPU memory goes once the frames that may draw them are done
     // The post-physics callback is a raw pointer into the plugin: drop it before the plugin goes away.
     if (module && benchmarkPostPhysicsOwner.load(std::memory_order_acquire) == module) {
         benchmarkPostPhysics.store(nullptr, std::memory_order_release);
@@ -413,14 +426,58 @@ int ApiScriptContextLeave() {
     return g->profile->LeaveScriptContext();
 }
 
-// ABI 1.11 (stubs until each is implemented).
+// ABI 1.11.
 int ApiInputBlock(std::uint32_t /*flags*/) { return SHVI_E_UNSUPPORTED; }
-int ApiNotify(const char* /*utf8*/, std::int32_t /*durationMs*/) { return SHVI_E_UNSUPPORTED; }
-int ApiTextureLoad(void* /*module*/, const char* /*utf8Path*/, std::uint32_t* id) {
-    if (id) *id = 0;
-    return SHVI_E_UNSUPPORTED;
+
+// Any thread: queued, drawn by the tick (OnTick), also while the ready gate is closed.
+int ApiNotify(const char* utf8, std::int32_t durationMs) {
+    if (!g) return SHVI_E_NOT_READY;
+    if (g->guard.Latched()) return SHVI_E_BLOCKED;
+    if (!utf8) return SHVI_E_INVALID_ARG;
+    toast::Default().Push(utf8, durationMs);
+    return SHVI_OK;
 }
-int ApiDrawImage(std::uint32_t, float, float, float, float, std::uint32_t) { return SHVI_E_UNSUPPORTED; }
+
+std::wstring Widen(const char* utf8) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
+    std::wstring w(n > 0 ? n - 1 : 0, L'\0');
+    if (n > 1) MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w.data(), n);
+    return w;
+}
+
+// Any thread. A relative path is relative to the plugin's folder: GetModuleFileName answers with the
+// plugin's path in shvi\plugins even for a hot-reload copy (hot_reload.h).
+int ApiTextureLoad(void* module, const char* utf8Path, std::uint32_t* id) {
+    if (id) *id = 0;
+    if (!g) return SHVI_E_NOT_READY;
+    if (!utf8Path || !*utf8Path || !id) return SHVI_E_INVALID_ARG;
+    if (g->guard.Latched()) return SHVI_E_BLOCKED;
+    std::wstring moduleFile;
+    if (HMODULE m = module ? ModuleOf(module) : nullptr) {
+        wchar_t buf[MAX_PATH * 2];
+        DWORD n = GetModuleFileNameW(m, buf, static_cast<DWORD>(std::size(buf)));
+        if (n > 0 && n < std::size(buf)) moduleFile.assign(buf, n);
+    }
+    std::uint32_t got = overlay::TextureAdd(overlay::ImagePath(moduleFile, Widen(utf8Path)), OwnerOf(module));
+    if (!got) {
+        SHVI_LOG("texture_load: %s not loaded (no such file next to the plugin, or too many images)", utf8Path);
+        return SHVI_E_INVALID_ARG;
+    }
+    *id = got;
+    return SHVI_OK;
+}
+
+// Script and tick callbacks only, like UI_DRAW_RECT: the draw list's producer side is the game thread.
+int ApiDrawImage(std::uint32_t id, float x, float y, float w, float h, std::uint32_t rgba) {
+    if (!g) return SHVI_E_NOT_READY;
+    if (g->guard.Latched()) return SHVI_E_BLOCKED;
+    if (!id || !(w > 0) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h))
+        return SHVI_E_INVALID_ARG;
+    if (!InGameCallback("draw_image")) return SHVI_E_NOT_READY;
+    if (!overlay::TextureExists(id)) return SHVI_E_INVALID_ARG;
+    draw::List().AddImage(id, x, y, w, h, rgba);
+    return SHVI_OK;
+}
 
 // ABI 1.4: each plugin registration is its own overlay callback (a trampoline with
 // {fn, user} as its user pointer), so a faulting plugin is dropped alone. Entries
@@ -665,6 +722,7 @@ void ReloadChangedPlugins() {
         PluginRecord* old = FindPlugin(c.name);
         if (c.kind == reload::Watcher::Kind::Removed) {
             SHVI_LOG("hot reload: %s was deleted", n.c_str());
+            if (old && old->module) toast::Default().Push(n + " unloaded", 0);
             if (old && UnloadPlugin(*old)) std::erase_if(g->plugins, [&](const PluginRecord& p) { return &p == old; });
             g->hot.watcher.Commit(c.name, std::nullopt);
             continue;
@@ -674,11 +732,16 @@ void ReloadChangedPlugins() {
         if (copy.empty()) continue;  // the next scan tries again
         SHVI_LOG("hot reload: %s %s", n.c_str(), c.kind == reload::Watcher::Kind::Added ? "is new" : "changed");
         g->hot.watcher.Commit(c.name, c.stamp);  // done or failed for good: not again until it changes again
-        if (old && old->module && !UnloadPlugin(*old)) {
+        const bool wasLoaded = old && old->module;
+        if (wasLoaded && !UnloadPlugin(*old)) {
             g->hot.store->Discard(copy);
+            toast::Default().Push(n + " stopped, not reloaded (a key callback did not return)", 0);
             continue;
         }
         PluginRecord fresh = LoadPlugin(c.name, copy);
+        const bool ok = fresh.module && fresh.rc == SHVI_OK;
+        toast::Default().Push(n + (wasLoaded ? (ok ? " reloaded" : " failed to reload") : (ok ? " loaded" : " failed to load")),
+                               0);
         if (old) *old = std::move(fresh);
         else g->plugins.push_back(std::move(fresh));
     }

@@ -131,6 +131,7 @@ int BuildScaleformScene(const draw::Frame& frame, GfxBackend& backend, std::uint
     const double W = static_cast<double>(screenW), H = static_cast<double>(screenH);
     int added = 0;
     for (const draw::Item& it : frame) {
+        if (it.kind == draw::Item::Kind::Image) continue;  // no textures on this renderer
         if (it.kind == draw::Item::Kind::Rect) {
             Rgb c = UnpackRgb(it.rgba);
             if (c.a == 0) continue;

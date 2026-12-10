@@ -4,7 +4,7 @@
 // and the four IDXGIFactory2 swap-chain creation methods (MinHook inline
 // detours, so every instance in the process is covered and other overlays
 // chain). The first D3D12 swap chain that presents with a known queue gets the
-// overlay: the published draw::List() frame is drawn through Dear ImGui's DX12
+// overlay: the published draw::List() frame (rects, text, images) is drawn through Dear ImGui's DX12
 // backend, then each RegisterPresent callback, then the original Present runs.
 //
 // It names no host and no game: the queue comes from the creation hooks (the
@@ -27,6 +27,7 @@
 #include "engine/draw.h"
 
 #include <cstdint>
+#include <string>
 
 struct IDXGISwapChain3;
 struct ID3D12Device;
@@ -72,6 +73,23 @@ void SetTestPattern(bool on);
 // The core turns it off whenever it goes inert (signatures missing, tick hook failed, guard latched).
 void SetEnabled(bool on);
 
+// Textures for draw::Item::Kind::Image (ABI 1.11 texture_load / draw_image). The registry works without a
+// swap chain; the present thread decodes a texture (WIC, PNG/JPEG/BMP/...) the first time a frame draws it,
+// uploads it on the overlay's own command list and gives it an SRV in the overlay's descriptor heap. One that
+// fails to decode is logged once and never drawn. Freed textures keep their GPU memory until the frames that
+// may still use them have completed (checked on the present thread, no wait).
+inline constexpr std::uint32_t kMaxTextureSide = 4096;  // larger images are refused at decode
+inline constexpr std::uint32_t kTextureSlots = 448;     // SRVs for textures, beside ImGui's own
+// path: absolute. Any thread. The texture id (> 0), or 0 when path is not an existing file. The same
+// owner and path give the same id while it lives.
+std::uint32_t TextureAdd(const std::wstring& path, void* owner);
+bool TextureExists(std::uint32_t id);
+// Any thread. Drops every texture of owner (plugin unload).
+void TextureFreeOwner(void* owner);
+// Where texture_load looks for a file: a relative path is relative to the folder of moduleFile (the
+// plugin's own path), made absolute and normalised. Empty for an empty path.
+std::wstring ImagePath(const std::wstring& moduleFile, const std::wstring& path);
+
 // A published frame older than this is not drawn: when script ticks stop (loading, pause, hang)
 // the menu vanishes instead of staying frozen. Every tick publishes, so a live menu never ages.
 inline constexpr std::uint32_t kStaleFrameMs = 500;
@@ -79,6 +97,10 @@ inline constexpr std::uint32_t kStaleFrameMs = 500;
 namespace testing {
 // Makes the next drawn frame fault inside the overlay's own present step (not in a callback).
 void FaultNextFrame();
+struct TextureCounts {
+    std::uint32_t registered, onGpu, retiring;  // retiring: freed, GPU memory not released yet
+};
+TextureCounts GetTextureCounts();
 }  // namespace testing
 
 // overlay_vtables.cpp: slot numbers from the SDK's C vtable structs.

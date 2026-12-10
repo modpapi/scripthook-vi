@@ -29,9 +29,12 @@ namespace shvi::draw {
 inline constexpr int kFontRegular = 0, kFontBold = 1, kFontDisplay = 2, kFontCount = 3;
 
 struct Item {
-    enum class Kind : std::uint8_t { Rect, Text } kind = Kind::Rect;
+    // Image (ABI 1.11 draw_image): a texture the platform's renderer owns, tinted by rgba. h <= 0 keeps the
+    // image's aspect ratio: only the renderer knows its size. A renderer without textures skips it.
+    enum class Kind : std::uint8_t { Rect, Text, Image } kind = Kind::Rect;
     float x = 0, y = 0, w = 0, h = 0;  // normalised 0..1, top-left (text: anchor per align, top of line)
     std::uint32_t rgba = 0;            // 0xRRGGBBAA
+    std::uint32_t texture = 0;         // Image: the renderer's texture id
     float scale = 0.35f;
     int align = 0;                     // 0 left, 1 centre, 2 right
     int font = kFontRegular;
@@ -47,6 +50,7 @@ public:
     // align is clamped to 0..2; a font outside 0..kFontCount-1 becomes kFontRegular; the text is copied.
     void AddText(std::string_view text, float x, float y, float scale, std::uint32_t rgba, int align,
                  int font = kFontRegular);
+    void AddImage(std::uint32_t texture, float x, float y, float w, float h, std::uint32_t rgba);
     void Publish();  // back -> front, back cleared
     void Clear();    // publish an empty frame and drop pending back items
     std::size_t Pending() const { return back_.size(); }
