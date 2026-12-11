@@ -8,7 +8,8 @@ public class RageExample : Script
 
     protected override void Run()
     {
-        uint model = (uint)API.GetHashKey("a_f_x_aa_activewear_casual_mixed_low_00");
+        const string modelName = "a_f_x_aa_activewear_casual_mixed_low_00";
+        uint model = (uint)API.GetHashKey(modelName);
         Check(model == 0xE674C64F, "GetHashKey is the joaat of the name");
         API.RequestModel(model);
         while (!API.HasModelLoaded(model)) Wait(0);
@@ -16,6 +17,9 @@ public class RageExample : Script
         Check(ped != 0, "CreatePed returns an entity handle");
 
         int me = API.PlayerPedId();
+        Check(API.IsPedModel(me, API.GetModelKey(modelName)), "IsPedModel accepts a 64-bit model key");
+        Check(API.IsPedModel(me, model), "IsPedModel preserves the ped when resolving a 32-bit hash");
+        Check(!API.IsPedModel(0, model), "IsPedModel rejects a null ped");
         Vector3 at = API.GetEntityCoords(me, true);
         Check(at == new Vector3(1.5f, 2.5f, 3.5f), "GetEntityCoords " + at);
         Check(Math.Abs(API.GetEntityHeading(me) - 90f) < 0.001f, "GetEntityHeading");

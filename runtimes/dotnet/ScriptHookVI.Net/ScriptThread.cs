@@ -90,13 +90,12 @@ internal sealed unsafe class ScriptThread
         if (AbortRequested) throw new ScriptAbortedException();
     }
 
-    private ulong Simple(Op op, ulong a = 0, ulong b = 0, ulong c = 0)
+    // ResolveModel can run mid-call, with native arguments already in Data[1..].
+    private ulong Simple(Op op, ulong arg = 0)
     {
         Request->Op = (int)op;
-        Request->N = 3;
-        Request->Data[0] = a;
-        Request->Data[1] = b;
-        Request->Data[2] = c;
+        Request->N = 1;
+        Request->Data[0] = arg;
         Post();
         return Request->Ret[0];
     }

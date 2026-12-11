@@ -92,10 +92,13 @@ public:
     //   GET_CURRENT_PED_WEAPON(ped, Hash* out, ...) -> true, *out = 0x1234
     void Emulate() {
         using shvi::sdk::EngineHash;
+        static constexpr shvi_entity_ref kPlayer{0xAAAA0001ull, 0xBBBB0001ull};
+        static constexpr std::uint64_t kPlayerModel = 0x58130CFE9073CD8Aull;  // a_f_x_aa_activewear_casual_mixed_low_00
         static const std::uint64_t kPed = EngineHash("PLAYER_PED_ID"), kCoords = EngineHash("GET_ENTITY_COORDS"), kHeading = EngineHash("GET_ENTITY_HEADING"),
                                    kTimer = EngineHash("GET_GAME_TIMER"), kValid = EngineHash("IS_MODEL_VALID"), kLoaded = EngineHash("HAS_MODEL_LOADED"),
-                                   kWeapon = EngineHash("GET_CURRENT_PED_WEAPON");
-        if (hash_ == kPed) { ret_[0] = 0xAAAA0001ull; ret_[1] = 0xBBBB0001ull; }
+                                   kWeapon = EngineHash("GET_CURRENT_PED_WEAPON"), kIsPedModel = EngineHash("IS_PED_MODEL");
+        if (hash_ == kPed) { ret_[0] = kPlayer.lo; ret_[1] = kPlayer.hi; }
+        else if (hash_ == kIsPedModel) ret_[0] = args_.size() == 3 && args_[0] == kPlayer.lo && args_[1] == kPlayer.hi && args_[2] == kPlayerModel;
         else if (hash_ == kCoords) { ret_[0] = shvi_f2u(1.5f) | (static_cast<std::uint64_t>(shvi_f2u(2.5f)) << 32); ret_[1] = shvi_f2u(3.5f); }
         else if (hash_ == kHeading) ret_[0] = shvi_f2u(90.0f);
         else if (hash_ == kTimer) ret_[0] = static_cast<std::uint32_t>(g_now);

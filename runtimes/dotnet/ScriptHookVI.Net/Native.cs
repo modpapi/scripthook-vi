@@ -89,6 +89,7 @@ public readonly unsafe ref struct NativeResult
 public unsafe ref struct NativeCall
 {
     private readonly NetRequest* _req;
+    private readonly ulong _hash;
     private int _n;
     private IntPtr _s0, _s1, _s2, _s3;  // utf-8 copies of string arguments, freed by Invoke
 
@@ -96,8 +97,7 @@ public unsafe ref struct NativeCall
     {
         var t = ScriptThread.Current ?? throw new InvalidOperationException("Natives can only be called from a script thread.");
         _req = t.Request;
-        _req->Op = (int)Op.Native;
-        _req->Data[0] = hash;
+        _hash = hash;
         _n = 1;
         _s0 = _s1 = _s2 = _s3 = IntPtr.Zero;
     }
@@ -123,6 +123,9 @@ public unsafe ref struct NativeCall
 
     public NativeResult Invoke()
     {
+        // Model lookups use the same request while arguments are being packed.
+        _req->Op = (int)Op.Native;
+        _req->Data[0] = _hash;
         _req->N = _n;
         try { ScriptThread.Current!.Post(); }
         finally
