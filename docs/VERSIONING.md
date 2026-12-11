@@ -158,6 +158,10 @@ Merging the release PR is the only way to release. Don't push `v*` tags, and don
   release PR).
 - Settings → General → Pull Requests: allow squash merging, and use the PR title as the default commit
   message.
+- After publishing, `release.yml` sends an `engine-release` event to modpapi/scripthook-vi-ps5, whose
+  `engine-bump` workflow then opens the "build on engine vX.Y.Z" PR. This needs `RELEASE_PLEASE_TOKEN` to also
+  cover that repository with Contents set to write. Without it, the PS5 repository finds the release at its
+  next six-hourly run.
 - Optional: add a `RELEASE_PLEASE_TOKEN` secret (a fine-grained token with Contents and Pull requests set
   to write). Without it, the release PR is opened with the default token, and GitHub doesn't run
   `ci.yml` on it. The release workflow still runs the complete CI before it publishes.

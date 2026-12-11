@@ -198,6 +198,31 @@ jobs:
             gh pr edit "$pr" --remove-label "autorelease: pending" --add-label "autorelease: tagged"
           done
 
+  # Tells the PS5 port that a new engine release exists. Its engine-bump workflow then opens the
+  # "build on engine vX.Y.Z" PR at once, not at its next six-hourly run. Needs the RELEASE_PLEASE_TOKEN secret
+  # with Contents: write on modpapi/scripthook-vi-ps5 (the default token cannot reach another repository).
+  # A failure here does not fail the release: the six-hourly run still picks the release up.
+  notify-ps5:
+    needs: [plan, publish]
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    permissions: {}
+    env:
+      HAS_PAT: ${{ secrets.RELEASE_PLEASE_TOKEN != '' }}
+    steps:
+      - name: Send engine-release to modpapi/scripthook-vi-ps5
+        if: env.HAS_PAT == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          gh api -X POST repos/modpapi/scripthook-vi-ps5/dispatches \
+            -f event_type=engine-release -f "client_payload[version]=$VERSION"
+          echo "sent engine-release ($VERSION) to modpapi/scripthook-vi-ps5"
+      - name: No token
+        if: env.HAS_PAT != 'true'
+        run: echo "::notice::no RELEASE_PLEASE_TOKEN secret; the PS5 engine-bump workflow will find the release at its next scheduled run"
+
   # Opens or refreshes the "chore: release vX.Y.Z" PR from the commits merged since the last release. Runs
   # after publish (or when there was nothing to publish), so it always sees the latest release.
   # Repository settings: allow GitHub Actions to create pull requests. With a RELEASE_PLEASE_TOKEN secret
