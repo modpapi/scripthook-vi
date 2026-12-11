@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 // Assembles the ScriptHook VI SDK release: dist/shvi-sdk-<version>.tar.gz and .zip.
 //
-//   bun tools/release/package-sdk.ts --version 0.1.0 [--win64-runtime <cmake install prefix>] [--out dist]
+//   bun tools/release/package-sdk.ts --version 0.1.0 [--win64-runtime <cmake install prefix>]
+//                                    [--dotnet-lib <folder with ScriptHookVI.Net.dll>] [--out dist]
 //
 // The SDK is the subset of this repo a mod build needs (headers, CMake, the portable engine, the
 // simulator) plus an optional prebuilt runtime for players:
@@ -60,6 +61,12 @@ if (win64) {
   cpSync(game, dest, { recursive: true, filter: (src) => !src.includes(join("shvi", "plugins")) });
   const tools = join(resolve(win64), "tools");
   if (existsSync(tools)) cpSync(tools, join(stage, "tools", "bin", "win64"), { recursive: true });
+}
+// ScriptHookVI.Net.dll (+ xml, deps): what a C# script project compiles against (`shvi build` finds it in sdk/dotnet).
+const dotnetLib = opt("dotnet-lib");
+if (dotnetLib) {
+  if (!existsSync(join(resolve(dotnetLib), "ScriptHookVI.Net.dll"))) throw new Error(`${dotnetLib}/ScriptHookVI.Net.dll not found (dotnet build the runtime first)`);
+  cpSync(resolve(dotnetLib), join(stage, "sdk", "dotnet"), { recursive: true });
 }
 writeFileSync(join(stage, "VERSION"), version + "\n");
 writeFileSync(join(stage, "ABI"), abi + "\n");

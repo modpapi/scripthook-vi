@@ -7,3 +7,8 @@ platforms/ps5/work/
 platforms/ps5/build/
 platforms/ps5/payload/build/
 *.elf
+build-*/
+runtimes/dotnet/**/obj/
+runtimes/dotnet/**/bin/
+tests/scripts/dotnet/**/obj/
+tests/scripts/dotnet/**/bin/

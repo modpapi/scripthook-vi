@@ -300,7 +300,7 @@ Legend: ✅ done and verified in game · 🧪 done, unit-tested, not yet confirm
 | Script contexts, script arrays, native tasks (ABI 1.9), sample `samples/script_tasks` | ✅ | Build 1794606036. `script_tasks` reads the worn kits, loads a model and fetches an outfit in game (3 of 3 checks) |
 | Script inventory (logs every linked program) | ✅ | |
 | Script function hooks (in-VM detours) | 📐 | `docs/SCRIPT_MODDING.md` |
-| .NET / Lua hosts | 📐 | `tick_register` (ABI 1.1) is the entry point |
+| Lua, JavaScript and .NET script hosts | 🧪 | `shvi_lua`, `shvi_js`, `shvi_dotnet` plugins run `scripts\*` with GTA V-style syntax. Simulator-tested; not yet in the game. See [docs/SCRIPTING.md](docs/SCRIPTING.md) |
 
 ## Roadmap
 
@@ -337,7 +337,7 @@ Legend: ✅ done and verified in game · 🧪 done, unit-tested, not yet confirm
 
 - [ ] Plugin unload / reload hotkeys with fiber teardown
 - [ ] Script function hooks (`script_hook`) and story statics by module + field
-- [ ] CoreCLR host (ScriptHookVDotNet style), then Lua
+- [x] CoreCLR, Lua and JavaScript hosts (simulator-tested; in-game test pending)
 - [ ] Release packaging and a user-facing install guide
 
 ## Architecture
@@ -676,6 +676,9 @@ See [Purpose and rules](#purpose-and-rules) for the full list. In short:
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layer diagram, layers A to G |
 | [docs/REFERENCE_ANALYSIS.md](docs/REFERENCE_ANALYSIS.md) | How ScriptHookV-era projects locate natives, invoke them, impersonate threads and schedule scripts |
+| [shvi CLI docs](https://github.com/modpapi/shvi/blob/main/docs/CLI.md) | The `shvi` command line and menu: install the engine per layer, features, new projects (C++, C, Lua, JS, C#), plugins from git (in the modpapi/shvi repository) |
+| [shvi plugin formats](https://github.com/modpapi/shvi/blob/main/docs/PLUGINS.md) | The `shvi-plugin.json` and `shvi-index.json` formats |
+| [docs/SCRIPTING.md](docs/SCRIPTING.md) | Lua, JavaScript and C# scripts: layout, natives, models, `CreatePed`, the .NET threading model |
 | [docs/SCRIPT_MODDING.md](docs/SCRIPT_MODDING.md) | The VI script runtime (C#-like IL, linked modules), the engine's script patch system, routes to mod scripts and draw menus |
 | [docs/SDK.md](docs/SDK.md) | Mod developer guide: the `shvi` CLI, templates, `shvi_add_mod`, portable mods, the simulator |
 | [docs/NATIVEDB.md](docs/NATIVEDB.md) | The NativeDB: files, hashes, naming method and confidence levels |
@@ -690,6 +693,8 @@ See [Purpose and rules](#purpose-and-rules) for the full list. In short:
 sdk/include/shvi/   shvi.h (C ABI), shvi.hpp, platform.h, ui.hpp, vi_ui.hpp, natives_vi.hpp, natives_full.hpp
 sdk/cmake/          ShviMod.cmake (shvi_add_mod)
 src/engine/         PORTABLE engine: shvi_api host, fiber/ucontext scheduler, plugin loader (sim)
+src/script/         script core shared by the runtimes: native signatures, entity handles, GTA V-style helpers
+runtimes/           script runtimes as plugins: lua (Lua 5.5), js (QuickJS-ng), dotnet (hostfxr + ScriptHookVI.Net)
 src/loader/         generic proxy: MASM jump stubs + per-DLL export lists
 src/core/           GENERIC: scanner, PE, invoker, fibers, guard, crossmap, native table, overlay, core DLL
 src/games/gta6/     PER BUILD: Xbox 1.0.2.1 signatures, script runtime model, PC placeholder

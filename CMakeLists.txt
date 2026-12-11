@@ -140,6 +140,7 @@ shvi_add_mod(trainer SOURCES samples/trainer/trainer_main.cpp NO_INSTALL)
 
 # ---------------------------------------------------------------- portable engine (sim)
 include(cmake/engine.cmake)
+include(cmake/script.cmake)
 
 enable_testing()
 add_executable(shvi_trainer_tests tests/trainer_tests.cpp)

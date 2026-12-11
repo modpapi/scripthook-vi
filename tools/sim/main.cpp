@@ -79,10 +79,29 @@ public:
             ret_[0] = static_cast<std::uint32_t>(shvi_engine_hash(reinterpret_cast<const char*>(args_[0])));
         } else if (hash_ == kDrawText && draw && !args_.empty() && args_[0]) {
             frameText.emplace_back(reinterpret_cast<const char*>(args_[0]));
+        } else {
+            Emulate();
         }
         return ret_;
     }
     bool Exists(std::uint64_t h) override { return bindAll || bound.count(h) != 0; }
+
+    // A few natives answer like a tiny world, so script runtimes (Lua, JS, .NET) can be tested end to end:
+    //   PLAYER_PED_ID -> entity 0xAAAA0001:0xBBBB0001      GET_ENTITY_COORDS -> 1.5 2.5 3.5     GET_ENTITY_HEADING -> 90
+    //   GET_GAME_TIMER -> the simulated clock               IS_MODEL_VALID, HAS_MODEL_LOADED -> true
+    //   GET_CURRENT_PED_WEAPON(ped, Hash* out, ...) -> true, *out = 0x1234
+    void Emulate() {
+        using shvi::sdk::EngineHash;
+        static const std::uint64_t kPed = EngineHash("PLAYER_PED_ID"), kCoords = EngineHash("GET_ENTITY_COORDS"), kHeading = EngineHash("GET_ENTITY_HEADING"),
+                                   kTimer = EngineHash("GET_GAME_TIMER"), kValid = EngineHash("IS_MODEL_VALID"), kLoaded = EngineHash("HAS_MODEL_LOADED"),
+                                   kWeapon = EngineHash("GET_CURRENT_PED_WEAPON");
+        if (hash_ == kPed) { ret_[0] = 0xAAAA0001ull; ret_[1] = 0xBBBB0001ull; }
+        else if (hash_ == kCoords) { ret_[0] = shvi_f2u(1.5f) | (static_cast<std::uint64_t>(shvi_f2u(2.5f)) << 32); ret_[1] = shvi_f2u(3.5f); }
+        else if (hash_ == kHeading) ret_[0] = shvi_f2u(90.0f);
+        else if (hash_ == kTimer) ret_[0] = static_cast<std::uint32_t>(g_now);
+        else if (hash_ == kValid || hash_ == kLoaded) ret_[0] = 1;
+        else if (hash_ == kWeapon && args_.size() >= 3 && args_[2]) { *reinterpret_cast<std::uint64_t*>(args_[2]) = 0x1234; ret_[0] = 1; }
+    }
 
     void EndFrame() {
         if (!frameText.empty()) lastText.swap(frameText);
@@ -93,6 +112,30 @@ private:
     std::uint64_t hash_ = 0;
     std::vector<std::uint64_t> args_;
     std::uint64_t ret_[4] = {};
+};
+
+// The game's creation wrappers (docs/TRAINER.md section 5) answer with a task that is already finished: the reference of the
+// new entity sits at +0x28. Enough to test CreatePed / CreateVehicle / CreateObject in a script runtime.
+class SimScripts final : public ScriptBackend {
+public:
+    int CallFunction(std::uint32_t program, std::uint32_t offset, const std::uint64_t* args, std::uint32_t argc, std::uint64_t* ret, std::uint32_t retc) override {
+        if (program != 0x48391B87u || retc < 1) return SHVI_E_NOT_READY;
+        Task& t = tasks_[next_++ % 16];
+        std::memset(t.w, 0, sizeof(t.w));
+        t.w[2] = 3ull << 16;
+        t.w[5] = 0xCAFE0000ull + offset;  // lo
+        t.w[6] = 0xBEEF0000ull + (argc ? args[0] & 0xFFFF : 0);  // hi: the model, so tests can see it arrive
+        ret[0] = reinterpret_cast<std::uint64_t>(t.w);
+        std::printf("[script] wrapper 0x%X (%u cells) model 0x%llX\n", offset, argc, argc ? static_cast<unsigned long long>(args[0]) : 0ull);
+        return SHVI_OK;
+    }
+    int PinObject(std::uint64_t, std::uint64_t* pin) override { *pin = ++pins_; return SHVI_OK; }
+    int UnpinObject(std::uint64_t) override { return SHVI_OK; }
+
+private:
+    struct Task { std::uint64_t w[8]; };
+    Task tasks_[16] = {};
+    unsigned next_ = 0, pins_ = 0;
 };
 
 std::vector<std::string> Split(const std::string& s) {
@@ -154,6 +197,8 @@ int main(int argc, char** argv) {
     cfg.log = &LogLine;
     cfg.clock = [] { return g_now; };
     cfg.natives = &natives;
+    SimScripts scripts;
+    cfg.scripts = &scripts;
     Host host(cfg);
     PluginSet plugins(host);
 

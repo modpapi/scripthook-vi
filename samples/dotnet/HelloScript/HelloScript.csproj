@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- dotnet build -c Release, then copy bin\Release\net10.0\HelloScript.dll to <shvi>\scripts\. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- ScriptHookVI.Net.dll ships in <shvi>\dotnet; reference it, never copy it next to the script. -->
+    <Reference Include="ScriptHookVI.Net">
+      <HintPath>$(SHVI_HOME)\sdk\dotnet\ScriptHookVI.Net.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>
