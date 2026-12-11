@@ -11,7 +11,7 @@ To add a change to this repository, send a pull request (PR). Do not push change
 4. Build the project. See [Build](README.md#build).
 5. Do the tests. Make sure that all tests pass.
 6. Open a PR to the `main` branch. Give it a [Conventional Commits](https://www.conventionalcommits.org/)
-   title, such as `feat(core): ...` or `fix(ps5): ...`. We squash-merge, so the title picks the next
+   title, such as `feat(core): ...` or `fix(sdk): ...`. We squash-merge, so the title picks the next
    version and becomes the changelog entry. See [Versioning](docs/VERSIONING.md).
 7. In the PR, tell us what you changed and why.
 8. Tell us how you did a test of the change. Give the platform and the game version.

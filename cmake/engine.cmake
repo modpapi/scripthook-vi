@@ -18,5 +18,3 @@ add_executable(shvi_engine_tests tests/engine/engine_tests.cpp)
 _shvi_target_defaults(shvi_engine_tests)
 target_link_libraries(shvi_engine_tests PRIVATE shvi_engine)
 add_test(NAME engine_unit COMMAND shvi_engine_tests)
-
-# PS5-specific tests have been moved to the separate scripthook-vi-ps5 repository.

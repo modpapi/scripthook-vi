@@ -10,14 +10,15 @@
 # and only refreshes the release PR. Pushing a v* tag by hand, or running the workflow by hand,
 # (re)publishes that version.
 #
-# Assets: player zips (mods folder, game folder, runner, PS5), the SDK (tar.gz + zip, with the prebuilt
-# PC runtime and the PS5 loader), the shvi CLI for Windows / Linux / macOS, the install scripts, and
+# Assets: player zips (mods folder, game folder, runner), the SDK (tar.gz + zip, with the prebuilt
+# PC runtime), the shvi CLI for Windows / Linux / macOS, the install scripts, and
 # SHA256SUMS.txt.
 #
 # The SDK is what every mod author builds against, so no release goes out without it, and none goes out
 # with an SDK that has not been tested: sdk-test unpacks the very shvi-sdk-<version>.tar.gz that will be
 # published (as `shvi sdk install` does) and builds, tests and packages a mod from every CLI template
-# against it, on Windows (pc) and Linux (sim, ps5). publish waits for it.
+# against it, on Windows (pc) and Linux (sim). publish waits for it. PS5 releases come from the separate
+# scripthook-vi-ps5 repository.
 name: release
 
 on:
@@ -89,17 +90,12 @@ jobs:
         with:
           name: win64-runtime
           path: artifacts/win64
-      - uses: actions/download-artifact@v4
-        with:
-          name: ps5-elfs
-          path: artifacts/ps5
       - name: Player packages
-        run: bash tools/release/package-players.sh --version "$VERSION" --win64 artifacts/win64 --ps5 artifacts/ps5 --out dist
+        run: bash tools/release/package-players.sh --version "$VERSION" --win64 artifacts/win64 --out dist
       - name: SDK archives
         run: |
           bun tools/release/package-sdk.ts --version "$VERSION" \
-            --win64-runtime artifacts/win64 --ps5-loader artifacts/ps5/shvi_loader.elf \
-            --ps5-run artifacts/ps5/ScriptHookVI.elf --out dist
+            --win64-runtime artifacts/win64 --out dist
       - name: CLI binaries
         run: |
           mkdir -p dist/cli
@@ -132,7 +128,6 @@ jobs:
             echo "| \`scripthook-vi-$VERSION-runner.zip\` | Xbox exe 1.0.2.1 under larp (LarpCity), beside \`larp.exe\` |"
             echo "| \`scripthook-vi-$VERSION-mods-folder.zip\` | Xbox exe 1.0.2.1 under an unpatched VIctory, a VIctory fork or darner |"
             echo "| \`scripthook-vi-$VERSION-game-folder.zip\` | VIctory with \`load_host_dlls.patch\`; the future PC build |"
-            echo "| \`scripthook-vi-$VERSION-ps5.zip\` | Jailbroken PS5, game 01.002.001 |"
             echo "| \`shvi-sdk-$VERSION.zip\` / \`.tar.gz\`, \`shvi-*\` | SDK and CLI for mod authors |"
             echo
             echo "Story mode only. Stay offline. You need your own legal copy of the game."
@@ -143,8 +138,8 @@ jobs:
             echo "## SDK for mod authors"
             echo
             echo "\`shvi-sdk-$VERSION\` (plugin ABI $abi): headers (\`shvi/version.h\` says \`$VERSION\`), CMake, the"
-            echo "simulator, samples, and the prebuilt PC runtime and PS5 loader. Tested before publishing: a mod from every"
-            echo "CLI template is built, tested and packaged against this archive on Windows and Linux (sim, PS5)."
+            echo "simulator, samples, and the prebuilt PC runtime. Tested before publishing: a mod from every"
+            echo "CLI template is built, tested and packaged against this archive on Windows (pc) and Linux (sim)."
             echo
             echo "- With the CLI: \`shvi new\` (shvi $VERSION targets SDK $VERSION), or \`shvi sdk install $VERSION\` to fetch it."
             echo "- By hand: unpack the zip and point CMake at it (\`SHVI_SDK_DIR\`); see \`docs/SDK.md\` inside."
@@ -183,13 +178,11 @@ jobs:
         with:
           name: release-dist
           path: release
-      - name: Linux toolchain and ps5-payload-sdk
+      - name: Linux toolchain
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y clang-18 lld-18 unzip
+          sudo apt-get update && sudo apt-get install -y clang-18
           echo "CC=clang-18" >> "$GITHUB_ENV"; echo "CXX=clang++-18" >> "$GITHUB_ENV"
-          bun tools/shvi-cli/src/cli.ts doctor --install-ps5-sdk
-          echo "PS5_PAYLOAD_SDK=$HOME/.shvi/ps5-payload-sdk" >> "$GITHUB_ENV"
       - name: Unpack the SDK archive that will be published
         run: |
           archive="$PWD/release/dist/shvi-sdk-$VERSION.tar.gz"

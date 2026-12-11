@@ -1,7 +1,7 @@
 {
   "name": "shvi-cli",
   "version": "0.2.0",
-  "description": "ScriptHook VI command line: create, build, test, package and deploy mods for PC and PS5",
+  "description": "ScriptHook VI command line: create, build, test, package and deploy mods for PC",
   "type": "module",
   "private": true,
   "bin": {

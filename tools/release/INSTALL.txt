@@ -11,7 +11,7 @@ Which zip?
                                             a VIctory fork (cool_fox, ...) or darner.
   scripthook-vi-@VERSION@-game-folder.zip   Under a VIctory build with hosts/victory/load_host_dlls.patch
                                             (VICTORY_LOAD_DLLS), and the future PC build.
-  scripthook-vi-@VERSION@-ps5.zip           Jailbroken PS5, game 01.002.001.
+  PS5: see https://github.com/modpapi/scripthook-vi-ps5 (released separately).
 
 larp (LarpCity)
 ---------------
@@ -44,14 +44,6 @@ Game folder (patched VIctory)
      $env:VICTORY_LOAD_DLLS = "<game>\shvi\ScriptHookVI.dll"
      victory.exe run "<game>\game_scarlett_master.exe" --console series-s --execute
 3. Press F4. The log is <game>\shvi\shvi.log.
-
-PS5
----
-1. FTP one mod image (for example mods\trainer.elf) to /data/shvi/mods/. Keep only one .elf there.
-2. Start GTA VI in story mode, offline.
-3. Send ScriptHookVI.elf to the ELF loader:  nc -q0 <ps5-ip> 9021 < ScriptHookVI.elf
-   Send it once per game start.
-4. L1+R3 opens the menu.
 
 All trainer features (optional)
 -------------------------------

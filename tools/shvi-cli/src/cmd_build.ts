@@ -2,9 +2,9 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import type { Args } from "./args";
-import { type Project, type Target, findProject } from "./project";
+import { PS5_MOVED, type Project, type Target, findProject } from "./project";
 import { requireSdk } from "./sdk";
-import { hasWsl, isWindows, requireCmake, run, toWslPath } from "./toolchain";
+import { isWindows, requireCmake, run } from "./toolchain";
 import { CliError, c, log } from "./ui";
 import { makeZip, type ZipEntry } from "./zip";
 
@@ -34,8 +34,9 @@ function targetsOf(a: Args, p: Project, allowSim: boolean): BuildTarget[] {
   const out: BuildTarget[] = [];
   for (const t of raw.split(",").map((s) => s.trim())) {
     if (t === "sim" && allowSim) out.push("sim");
-    else if (t === "pc" || t === "ps5") out.push(t);
-    else throw new CliError(`unknown target "${t}" (use pc, ps5${allowSim ? ", sim" : ""})`);
+    else if (t === "pc") out.push(t);
+    else if (t === "ps5") throw new CliError(PS5_MOVED);
+    else throw new CliError(`unknown target "${t}" (use pc${allowSim ? ", sim" : ""})`);
   }
   return out;
 }
@@ -49,7 +50,6 @@ function buildDirFor(ctx: Ctx, t: BuildTarget): string {
 export function artifacts(ctx: Ctx, t: BuildTarget) {
   const id = ctx.project.manifest.id;
   const b = buildDirFor(ctx, t);
-  if (t === "ps5") return { mod: join(b, `${id}.elf`), run: join(b, "ScriptHookVI.elf") };
   // pc, and sim on Windows, are the same MSVC build (.asi); sim elsewhere is a .so.
   const ext = t === "sim" && !isWindows ? ".so" : ".asi";
   const sim = isWindows ? join(b, ctx.config, "shvi_sim.exe") : join(b, "shvi_sim");
@@ -62,31 +62,14 @@ async function buildOne(ctx: Ctx, t: BuildTarget): Promise<void> {
   log.step(`${c.bold(t)}: building ${ctx.project.manifest.id} (${ctx.config})`);
 
   if (t === "pc" || (t === "sim" && isWindows)) {
-    if (!isWindows) throw new CliError("the pc target builds on Windows with Visual Studio (MSVC); use --target sim or ps5 here");
+    if (!isWindows) throw new CliError("the pc target builds on Windows with Visual Studio (MSVC); use --target sim here");
     const cmake = await requireCmake();
     await run(cmake, ["-S", src, "-B", bdir, "-A", "x64", "-DSHVI_PLATFORM=win64", `-DSHVI_SDK_DIR=${ctx.sdk}`]);
     await run(cmake, ["--build", bdir, "--config", ctx.config, "--parallel"]);
-  } else if (t === "sim") {
+  } else {
     const cmake = await requireCmake();
     await run(cmake, ["-S", src, "-B", bdir, "-DSHVI_PLATFORM=sim", `-DSHVI_SDK_DIR=${ctx.sdk}`, `-DCMAKE_BUILD_TYPE=${ctx.config}`]);
     await run(cmake, ["--build", bdir, "--parallel"]);
-  } else {
-    const toolchain = (sdk: string) => `${sdk}/sdk/cmake/toolchains/ps5.cmake`;
-    if (isWindows) {
-      // ps5-payload-sdk is a Linux toolchain: build through WSL on the same files.
-      if (!(await hasWsl())) throw new CliError("PS5 builds on Windows need WSL (wsl --install -d Ubuntu-24.04), then: shvi doctor");
-      const w = { src: toWslPath(src), bdir: toWslPath(bdir), sdk: toWslPath(ctx.sdk) };
-      const script = [
-        'for d in "$PS5_PAYLOAD_SDK" "$HOME/.shvi/ps5-payload-sdk" /opt/ps5-payload-sdk; do [ -n "$d" ] && [ -d "$d/bin" ] && export PS5_PAYLOAD_SDK="$d" && break; done',
-        `cmake -S '${w.src}' -B '${w.bdir}' -DCMAKE_TOOLCHAIN_FILE='${toolchain(w.sdk)}' -DSHVI_SDK_DIR='${w.sdk}' -DCMAKE_BUILD_TYPE=${ctx.config}`,
-        `cmake --build '${w.bdir}' --parallel`,
-      ].join(" && ");
-      await run("wsl.exe", ["-e", "bash", "-lc", script]);
-    } else {
-      const cmake = await requireCmake();
-      await run(cmake, ["-S", src, "-B", bdir, `-DCMAKE_TOOLCHAIN_FILE=${toolchain(ctx.sdk)}`, `-DSHVI_SDK_DIR=${ctx.sdk}`, `-DCMAKE_BUILD_TYPE=${ctx.config}`]);
-      await run(cmake, ["--build", bdir, "--parallel"]);
-    }
   }
   const out = artifacts(ctx, t);
   for (const f of Object.values(out)) {
@@ -103,9 +86,8 @@ export async function cmdBuild(a: Args): Promise<void> {
 // shvi test: build (pc or sim) and run the mod's simulator test plus any tests the project adds.
 export async function cmdTest(a: Args): Promise<void> {
   const ctx = await context(a);
-  let ts = targetsOf(a, ctx.project, true).filter((t) => t !== "ps5");
+  let ts = targetsOf(a, ctx.project, true);
   if (!a.opt("target")) ts = [isWindows && ctx.project.manifest.targets.includes("pc") ? "pc" : "sim"];
-  if (!ts.length) throw new CliError("PS5 images are tested on the console (shvi deploy --dry-run); here use --target sim");
   for (const t of ts) {
     if (t === "pc" && !isWindows) throw new CliError("--target pc tests on Windows; use --target sim");
     await buildOne(ctx, t);
@@ -133,19 +115,6 @@ Install: copy the "shvi" folder of this zip into your game folder, so that
 exists. ScriptHook VI itself must be installed (dinput8.dll + shvi/ScriptHookVI.dll).
 Story mode / offline only. F4 opens the menu (if the mod has one).
 `;
-const PS5_README = (id: string, v: string) => `${id} ${v} for GTA VI (PS5), a ScriptHook VI mod
-
-Needs a console that runs homebrew with an ELF loader (elfldr, port 9021) and an FTP server.
-1. Copy data/shvi/mods/${id}.elf to /data/shvi/mods/ on the console (FTP).
-2. Start GTA VI in story mode, offline.
-3. Send ScriptHookVI.elf to the ELF loader (port 9021), e.g.  nc -q0 <console ip> 9021 < ScriptHookVI.elf
-   (once per game start: it starts the mod inside the game)
-   or let the CLI do 1-3:  shvi deploy --host <console ip>
-Dry run (no game): send ${id}.elf itself to the ELF loader; it runs a few seconds and reports.
-Controls: L1 + R3 opens the menu; d-pad moves, Cross selects, Circle goes back.
-Keep the console off PSN while modded. Story mode / offline only.
-`;
-
 export async function cmdPackage(a: Args): Promise<void> {
   const ctx = await context(a);
   const m = ctx.project.manifest;
@@ -165,10 +134,6 @@ export async function cmdPackage(a: Args): Promise<void> {
         else for (const f of walk(rt)) entries.push({ name: relative(rt, f).split(sep).join("/"), data: readFileSync(f) });
       }
       entries.push({ name: "README.txt", data: enc.encode(PC_README(m.id, m.version)) });
-    } else if (t === "ps5") {
-      entries.push({ name: "ScriptHookVI.elf", data: readFileSync(out.run!) });
-      entries.push({ name: `data/shvi/mods/${m.id}.elf`, data: readFileSync(out.mod!) });
-      entries.push({ name: "README.txt", data: enc.encode(PS5_README(m.id, m.version)) });
     }
     const zip = join(dist, `${m.id}-${m.version}-${t}.zip`);
     writeFileSync(zip, makeZip(entries));

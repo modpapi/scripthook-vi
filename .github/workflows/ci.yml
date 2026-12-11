@@ -42,7 +42,7 @@ jobs:
           if-no-files-found: error
 
   linux-sim:
-    name: sim (Linux engine, simulator)
+    name: sim (Linux engine, simulator, CLI)
     runs-on: ubuntu-24.04
     env:
       CC: clang-18
@@ -59,3 +59,8 @@ jobs:
       - name: CLI unit tests
         working-directory: tools/shvi-cli
         run: bun test test/unit.test.ts
+      - name: CLI end to end (every template -> sim build -> simulator)
+        working-directory: tools/shvi-cli
+        env:
+          SHVI_E2E: "1"
+        run: bun test test/e2e.test.ts

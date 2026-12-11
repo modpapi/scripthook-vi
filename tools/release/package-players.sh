@@ -3,19 +3,18 @@
 #   scripthook-vi-<v>-mods-folder.zip   cmake install prefix's mods/    (unpatched VIctory, forks, darner)
 #   scripthook-vi-<v>-game-folder.zip   cmake install prefix's game/    (patched VIctory, PC build)
 #   scripthook-vi-<v>-runner.zip        cmake install prefix's runner/  (beside larp.exe or another runner exe)
-#   scripthook-vi-<v>-ps5.zip           ScriptHookVI.elf and the sample mod images
 # Each zip also holds INSTALL.txt, LICENSE and extras/native_table_full.json.
+# The PS5 package is released from the separate scripthook-vi-ps5 repository.
 #
-#   tools/release/package-players.sh --version 0.1.0 --win64 <install prefix> --ps5 <dir of .elf> --out dist
+#   tools/release/package-players.sh --version 0.1.0 --win64 <install prefix> --out dist
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-VERSION="" WIN64="" PS5="" OUT="$ROOT/dist"
+VERSION="" WIN64="" OUT="$ROOT/dist"
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="$2"; shift 2 ;;
     --win64) WIN64="$(cd "$2" && pwd)"; shift 2 ;;
-    --ps5) PS5="$(cd "$2" && pwd)"; shift 2 ;;
     --out) mkdir -p "$2"; OUT="$(cd "$2" && pwd)"; shift 2 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
@@ -59,18 +58,4 @@ if [ -n "$WIN64" ]; then
       runner) pack runner "$d" ;;
     esac
   done
-fi
-
-if [ -n "$PS5" ]; then
-  d="$STAGE/ps5"
-  mkdir -p "$d/mods"
-  for f in ScriptHookVI.elf; do
-    [ -f "$PS5/$f" ] || { echo "$PS5/$f missing" >&2; exit 1; }
-    cp "$PS5/$f" "$d/$f"
-  done
-  for f in "$PS5"/*.elf; do
-    case "$(basename "$f")" in shvi_*|ScriptHookVI.elf) ;; *) cp "$f" "$d/mods/" ;; esac
-  done
-  common "$d"
-  pack ps5 "$d"
 fi

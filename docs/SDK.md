@@ -5,8 +5,10 @@ This SDK builds a GTA VI story-mode mod from **one source tree** for:
 | Target | Output | Runs in | Status |
 |---|---|---|---|
 | `pc` | `<mod>.asi` (Windows DLL) | ScriptHook VI core (`dinput8.dll` + `shvi/ScriptHookVI.dll`), today under the VIctory-based layer | in game ✅ |
-| `ps5` | `<mod>.elf` (mod + PS5 runtime + engine, one PIE ELF in payload format) and `shvi_loader.elf` | the console's ELF loader: dry run in its own process; injection into the game is the next milestone | builds ✅ · console 🧪 |
 | `sim` | `<mod>.so` / the PC `.asi` | `shvi_sim`, the offline simulator: no game, scripted keys, menu as text | ✅ (CI) |
+
+PS5 mods are built from the same source with the separate
+[scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5) repository, which uses this SDK as a submodule.
 
 Story mode and offline only. Every host stops all mods when it detects an online session.
 
@@ -21,25 +23,23 @@ irm https://github.com/modpapi/scripthook-vi/releases/latest/download/install.ps
 # or from a checkout:  cd tools/shvi-cli && bun link     (then `shvi` runs the sources)
 
 shvi doctor                 # what this machine can build, and how to fix the rest
-shvi new                    # guided: name, platforms (PC, PS5), language (C++ / C), template, CI workflow
+shvi new                    # guided: name, language (C++ / C), template, CI workflow
 cd my-mod
-shvi build                  # every target in shvi.json   (--target pc|ps5|sim)
+shvi build                  # every target in shvi.json   (--target pc|sim)
 shvi test                   # build + run the mod in the simulator (ctest)
 shvi sim                    # run it in the simulator and print the menu
-shvi package                # dist/<id>-<version>-pc.zip / -ps5.zip
-shvi deploy ps5 --host 192.168.1.50            # FTP the image, send shvi_loader.elf (asks first)
-shvi deploy ps5 --host 192.168.1.50 --dry-run  # send the mod image itself: runs outside the game
+shvi package                # dist/<id>-<version>-pc.zip
 shvi deploy pc --game "D:\Games\GTA VI"
 ```
 
-`shvi new` without flags asks everything. For scripts: `shvi new --yes --name "My Mod" --targets pc,ps5 --lang cpp --template trainer`.
+`shvi new` without flags asks everything. For scripts: `shvi new --yes --name "My Mod" --lang cpp --template trainer`.
 
 ### Templates
 
 | Template | Language | What you get |
 |---|---|---|
 | `blank` | C or C++ | one script loop that logs every 5 s |
-| `menu` | C++ | a menu (F4 / L1+R3) with Player, World and Settings pages |
+| `menu` | C++ | a menu (F4) with Player, World and Settings pages |
 | `trainer` | C++ | a mod-menu trainer: heal, god mode, never wanted, teleport, vehicle repair, lock time; a feature appears only when the running build binds its natives |
 
 ### A generated project
@@ -49,7 +49,7 @@ my-mod/
   shvi.json                    name, id, version, language, template, targets, SDK version
   CMakeLists.txt               include(ShviMod.cmake) + shvi_add_mod(my_mod SOURCES src/main.cpp)
   src/main.cpp                 your mod (src/features.hpp for the trainer)
-  .github/workflows/build.yml  simulate + pc (windows) + ps5 (ubuntu) jobs; zips attached to v* releases
+  .github/workflows/build.yml  simulate (ubuntu) + pc (windows) jobs; zips attached to v* releases
   README.md  .gitignore
 ```
 
@@ -58,10 +58,7 @@ my-mod/
 | Target | Host | Tools |
 |---|---|---|
 | `pc` | Windows | Visual Studio 2022+ with C++ (MSVC x64), CMake ≥ 3.24 (VS ships one) |
-| `ps5` | Linux, or WSL from Windows | [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) v0.50 (`shvi doctor --install-ps5-sdk`), clang-18, lld-18, CMake |
 | `sim` | Linux / macOS (on Windows the PC build is simulated) | any C++20 compiler, CMake |
-
-Only open-source homebrew tooling is used for PS5: no Sony SDK material.
 
 ## Without the CLI
 
@@ -70,14 +67,12 @@ cmake_minimum_required(VERSION 3.24)
 project(my_mod LANGUAGES C CXX)
 include($ENV{SHVI_SDK}/sdk/cmake/ShviMod.cmake)
 enable_testing()
-shvi_add_mod(my_mod SOURCES src/main.cpp)   # .asi / .elf / .so depending on the platform
-shvi_add_ps5_loader()                       # PS5 only: also build ScriptHookVI.elf and shvi_loader.elf
+shvi_add_mod(my_mod SOURCES src/main.cpp)   # .asi / .so depending on the platform
 ```
 
 ```sh
-cmake -S . -B build/pc -A x64 && cmake --build build/pc --config Release                                  # pc
-cmake -S . -B build/ps5 -DCMAKE_TOOLCHAIN_FILE=$SHVI_SDK/sdk/cmake/toolchains/ps5.cmake && cmake --build build/ps5   # ps5
-cmake -S . -B build/sim && cmake --build build/sim && ctest --test-dir build/sim                          # sim
+cmake -S . -B build/pc -A x64 && cmake --build build/pc --config Release           # pc
+cmake -S . -B build/sim && cmake --build build/sim && ctest --test-dir build/sim   # sim
 ```
 
 `shvi_add_mod(<name> SOURCES ... [INCLUDES ...] [DEFINES ...] [LIBS ...] [SIM_ARGS ...] [NO_INSTALL])`.
@@ -146,19 +141,11 @@ exactly (`STRING_HASH`). `--draw` prints the last frame's `UI_DRAW_TEXT` calls, 
 `--block-at` latches the online guard and checks that the mod stops. The exit status is non-zero if a plugin
 fails to load, a script crashes, or an `--expect` text never appears in the log.
 
-## PS5 specifics
+## PS5
 
-- A PS5 mod image links **one** mod with the runtime (`platforms/ps5/runtime`) and the portable engine
-  (`src/engine`) into a payload-format PIE ELF. The game process cannot `dlopen` our code, so we map it in
-  ourselves. There are no shared plugins on PS5: one mod is one image.
-- **Dry run.** Send `<mod>.elf` on its own to the ELF loader. It runs the mod for 10 s at 60 fps in its own
-  process (natives return zeros). It reports by notification and in `/data/shvi/shvi.log`. This checks
-  that the image loads, schedules, and takes pad input on the console before any game runs.
-- **`shvi_loader.elf`** finds the game process, proves it can run code inside it (milestone 1: the game writes
-  `/data/shvi/hello.log`), and lists the images in `/data/shvi/mods/`. The next milestone maps an image into
-  the game and hooks the script tick (see `platforms/ps5/README.md`).
-- Natives: no PS5 native table exists yet. So `native_exists` is 0 for everything on PS5, and gated
-  features stay hidden. The table comes from the PS5 NativeDB census, like the PC one.
+The PS5 runtime, ELF loader payload, toolchain file and deployment guide live in
+[scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5). A mod that follows the portability rules
+above builds there unchanged.
 
 ## Owner tick (ABI 1.10)
 

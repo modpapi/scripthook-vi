@@ -3,9 +3,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { CliError } from "./ui";
 
-export const TARGETS = ["pc", "sim"] as const;
-// PS5 builds are in the separate scripthook-vi-ps5 repository
+// Release targets a mod is built and packaged for. The simulator ("sim") is not one: build/test/sim
+// accept it on any project. PS5 mods are built with the separate scripthook-vi-ps5 repository.
+export const TARGETS = ["pc"] as const;
 export type Target = (typeof TARGETS)[number];
+export const PS5_MOVED = "PS5 support moved to its own repository: https://github.com/modpapi/scripthook-vi-ps5";
 export const LANGUAGES = ["c", "cpp"] as const;
 export type Language = (typeof LANGUAGES)[number];
 export const TEMPLATES = ["blank", "menu", "trainer"] as const;
@@ -56,6 +58,7 @@ export function validateManifest(m: unknown): Manifest {
   if (typeof o.version !== "string" || validateVersion(o.version)) bad('"version" must be semver');
   if (!LANGUAGES.includes(o.language as Language)) bad(`"language" must be one of ${LANGUAGES.join(", ")}`);
   if (!TEMPLATES.includes(o.template as TemplateId)) bad(`"template" must be one of ${TEMPLATES.join(", ")}`);
+  if (Array.isArray(o.targets) && o.targets.includes("ps5" as Target)) bad(`"targets" lists ps5. ${PS5_MOVED}`);
   if (!Array.isArray(o.targets) || !o.targets.length || !o.targets.every((t) => TARGETS.includes(t as Target)))
     bad(`"targets" must list some of ${TARGETS.join(", ")}`);
   if (!o.sdk || typeof o.sdk.version !== "string") bad('"sdk.version" is required');

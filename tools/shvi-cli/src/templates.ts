@@ -12,7 +12,7 @@ export interface TemplateInfo {
 
 export const TEMPLATE_INFO: TemplateInfo[] = [
   { id: "blank", label: "Blank script", hint: "one script loop that logs; the smallest mod", languages: ["c", "cpp"] },
-  { id: "menu", label: "Mod menu", hint: "a menu (F4 / L1+R3) with pages, toggles and actions", languages: ["cpp"] },
+  { id: "menu", label: "Mod menu", hint: "a menu (F4) with pages, toggles and actions", languages: ["cpp"] },
   {
     id: "trainer",
     label: "Trainer",
@@ -45,7 +45,7 @@ export function render(o: GenOptions): FileMap {
 
 function cmake(m: Manifest, ext: string): string {
   return `# ${m.name}: a ScriptHook VI mod. Built for every platform from this one file:
-#   shvi build --target pc|ps5|sim       (or plain CMake, see README.md)
+#   shvi build --target pc|sim           (or plain CMake, see README.md)
 cmake_minimum_required(VERSION 3.24)
 project(${m.id} VERSION ${m.version.split(/[-+]/)[0]} LANGUAGES C CXX)
 
@@ -59,13 +59,10 @@ include("\${SHVI_SDK_DIR}/sdk/cmake/ShviMod.cmake")
 
 enable_testing()
 shvi_add_mod(${m.id} SOURCES src/main.${ext})
-
-# PS5: also build the ELF loader payload that goes with the mod image.
-shvi_add_ps5_loader()
 `;
 }
 
-const targetNames: Record<Target, string> = { pc: "PC (Windows, .asi)", ps5: "PS5 (.elf mod image + ScriptHookVI.elf)" };
+const targetNames: Record<Target, string> = { pc: "PC (Windows, .asi)" };
 
 function readme(m: Manifest): string {
   return `# ${m.name}
@@ -79,25 +76,24 @@ Targets: ${m.targets.map((t) => targetNames[t]).join(", ")}. Language: ${m.langu
 \`\`\`sh
 shvi build                 # every target in shvi.json
 shvi build --target pc     # Windows: build/pc/shvi/plugins/${m.id}.asi
-shvi build --target ps5    # Linux/WSL with ps5-payload-sdk: build/ps5/${m.id}.elf + ScriptHookVI.elf
-shvi test                  # run the mod offline in the simulator (no game needed)
+shvi build --target sim    # Linux/macOS: build/sim/shvi/plugins/${m.id}.so for the simulator
+shvi test                 # run the mod offline in the simulator (no game needed)
 shvi package               # dist/${m.id}-${m.version}-<target>.zip, ready to share
 \`\`\`
 
 Without the CLI (SHVI_SDK = an SDK folder):
 
 \`\`\`sh
-cmake -S . -B build/pc -A x64 && cmake --build build/pc --config Release                       # PC
-cmake -S . -B build/ps5 -DCMAKE_TOOLCHAIN_FILE=$SHVI_SDK/sdk/cmake/toolchains/ps5.cmake && cmake --build build/ps5   # PS5
+cmake -S . -B build/pc -A x64 && cmake --build build/pc --config Release   # PC
+cmake -S . -B build/sim && cmake --build build/sim                         # simulator (Linux/macOS)
 \`\`\`
 
 ## Install
 
-- **PC**: copy \`${m.id}.asi\` to \`<game>/shvi/plugins/\` (ScriptHook VI must be installed).
-- **PS5**: copy \`${m.id}.elf\` to \`/data/shvi/mods/\` (FTP), then send \`ScriptHookVI.elf\` to the ELF loader
-  (port 9021), or \`shvi deploy --host <console ip>\`. Sending \`${m.id}.elf\` itself runs a dry run outside the game.
+- **PC**: copy \`${m.id}.asi\` to \`<game>/shvi/plugins/\` (ScriptHook VI must be installed), or
+  \`shvi deploy pc --game <game folder>\`.
 
-Controls: F4 on PC, L1 + R3 on the PS5 pad; arrows / d-pad move, Enter / Cross select, Backspace / Circle back.
+Controls: F4 opens the menu; arrows move, Enter selects, Backspace goes back.
 
 Story mode and offline only: ScriptHook VI stops every mod as soon as it detects an online session.
 `;
@@ -111,7 +107,7 @@ function source(m: Manifest): string {
 }
 
 const header = (m: Manifest) => `${m.name} (${m.id} ${m.version}): a ScriptHook VI mod.
-// One source for every platform: the SDK builds it as ${m.id}.asi (PC) or ${m.id}.elf (PS5).`;
+// One source for every platform: the SDK builds it as ${m.id}.asi (PC) or ${m.id}.so (simulator).`;
 
 function blankC(m: Manifest): string {
   return `/* ${header(m).replace("\n//", "\n *")}
@@ -179,8 +175,7 @@ function menuCpp(m: Manifest): string {
   const title = m.name.toUpperCase().replace(/"/g, "'");
   return `// ${header(m)}
 //
-// F4 (PC) or L1 + R3 (PS5) opens the menu. Arrows / d-pad move, Left/Right change a value,
-// Enter / Cross select, Backspace / Circle go back.
+// F4 opens the menu. Arrows move, Left/Right change a value, Enter selects, Backspace goes back.
 #include <shvi/natives_vi.hpp>  // typed natives (bound per game build by the host)
 #include <shvi/shvi.hpp>
 #include <shvi/ui.hpp>
@@ -226,7 +221,7 @@ void ScriptMain(void*) {
     settings.Toggle("Show status line", &showStatus).Int("Visible rows", &style.maxVisible, 4, 16, 1);
 
     vi::EngineBackend backend;
-    api()->log("${m.id}: started; F4 / L1+R3 opens the menu");
+    api()->log("${m.id}: started; F4 opens the menu");
     for (;;) {
         for (ui::Action a; (a = g_input.Pop()) != ui::Action::None;) menu.Handle(a);
         if (menu.IsOpen()) vi::DisableMenuControls();
@@ -325,7 +320,7 @@ function trainerCpp(m: Manifest): string {
   const title = m.name.toUpperCase().replace(/"/g, "'");
   return `// ${header(m)}
 //
-// A mod-menu trainer. F4 (PC) or L1 + R3 (PS5) opens it. Features are in features.hpp; each is
+// A mod-menu trainer. F4 opens it. Features are in features.hpp; each is
 // offered only when the running build binds the natives it needs, and the menu is rebuilt when the
 // host binds more (it binds its native table once the game is ready).
 #include "features.hpp"
@@ -382,7 +377,7 @@ void ScriptMain(void*) {
     int available = -1;
     unsigned frame = 0;
 
-    api()->log("${m.id}: started; F4 / L1+R3 opens the trainer");
+    api()->log("${m.id}: started; F4 opens the trainer");
     for (;; ++frame) {
         // Rebuild when what the host binds changes (checked twice a second).
         if (frame % 30 == 0) {
@@ -419,7 +414,6 @@ extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* a) {
 
 function workflow(m: Manifest, repo: string): string {
   const pc = m.targets.includes("pc");
-  const ps5 = m.targets.includes("ps5");
   let jobs = `  simulate:
     # The mod in the offline simulator: loads, runs 300 frames, walks the menu. No game needed.
     runs-on: ubuntu-latest
@@ -450,25 +444,6 @@ function workflow(m: Manifest, repo: string): string {
           name: ${m.id}-pc
           path: dist/*-pc.zip
 `;
-  if (ps5)
-    jobs += `
-  ps5:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install the shvi CLI, SDK and ps5-payload-sdk
-        run: |
-          curl -fsSL https://github.com/${repo}/releases/download/v${m.sdk.version}/install.sh | bash -s -- --version ${m.sdk.version}
-          echo "$HOME/.shvi/bin" >> "$GITHUB_PATH"
-          "$HOME/.shvi/bin/shvi" doctor --install-ps5-sdk
-          echo "PS5_PAYLOAD_SDK=$HOME/.shvi/ps5-payload-sdk" >> "$GITHUB_ENV"
-      - run: shvi build --target ps5
-      - run: shvi package --target ps5
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${m.id}-ps5
-          path: dist/*-ps5.zip
-`;
   return `# Builds ${m.name} for every target on each push, and attaches the packages to tagged releases.
 name: build
 
@@ -482,7 +457,7 @@ jobs:
 ${jobs}
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [${["simulate", pc ? "pc" : "", ps5 ? "ps5" : ""].filter(Boolean).join(", ")}]
+    needs: [${["simulate", pc ? "pc" : ""].filter(Boolean).join(", ")}]
     runs-on: ubuntu-latest
     permissions:
       contents: write

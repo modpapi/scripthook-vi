@@ -1,13 +1,12 @@
 #!/usr/bin/env bun
 // Assembles the ScriptHook VI SDK release: dist/shvi-sdk-<version>.tar.gz and .zip.
 //
-//   bun tools/release/package-sdk.ts --version 0.1.0 [--win64-runtime <cmake install prefix>]
-//                                    [--ps5-loader <shvi_loader.elf>] [--ps5-run <ScriptHookVI.elf>] [--out dist]
+//   bun tools/release/package-sdk.ts --version 0.1.0 [--win64-runtime <cmake install prefix>] [--out dist]
 //
-// The SDK is the subset of this repo a mod build needs (headers, CMake, the portable engine, the PS5
-// runtime and loader sources, the simulator) plus optional prebuilt runtimes for players:
+// The SDK is the subset of this repo a mod build needs (headers, CMake, the portable engine, the
+// simulator) plus an optional prebuilt runtime for players:
 //   runtime/win64/  dinput8.dll, shvi/ScriptHookVI.dll, shvi/natives/*.json   (from cmake --install, Windows CI)
-//   runtime/ps5/    ScriptHookVI.elf, shvi_loader.elf                     (from the PS5 CI build)
+// The PS5 runtime and loader are released from the separate scripthook-vi-ps5 repository.
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { makeZip, type ZipEntry } from "../shvi-cli/src/zip";
@@ -39,9 +38,6 @@ const INCLUDE = [
   "sdk",
   "src/engine",
   "tools/sim",
-  "platforms/ps5/runtime",
-  "platforms/ps5/payload",
-  "platforms/ps5/README.md",
   "samples",
   "docs/SDK.md",
   "README.md",
@@ -65,16 +61,6 @@ if (win64) {
   const tools = join(resolve(win64), "tools");
   if (existsSync(tools)) cpSync(tools, join(stage, "tools", "bin", "win64"), { recursive: true });
 }
-const loader = opt("ps5-loader");
-if (loader) {
-  mkdirSync(join(stage, "runtime", "ps5"), { recursive: true });
-  cpSync(resolve(loader), join(stage, "runtime", "ps5", "shvi_loader.elf"));
-}
-const run = opt("ps5-run");
-if (run) {
-  mkdirSync(join(stage, "runtime", "ps5"), { recursive: true });
-  cpSync(resolve(run), join(stage, "runtime", "ps5", "ScriptHookVI.elf"));
-}
 writeFileSync(join(stage, "VERSION"), version + "\n");
 writeFileSync(join(stage, "ABI"), abi + "\n");
 
@@ -90,5 +76,5 @@ const entries: ZipEntry[] = files.map((f) => ({ name: `${name}/${relative(stage,
 writeFileSync(join(outDir, `${name}.zip`), makeZip(entries));
 const tar = Bun.spawnSync(["tar", "-czf", `${name}.tar.gz`, name], { cwd: outDir, stdout: "inherit", stderr: "inherit" });
 if (tar.exitCode !== 0) throw new Error("tar failed");
-console.log(`${name} (plugin ABI ${abi}): ${files.length} files${win64 ? ", win64 runtime" : ""}${loader ? ", ps5 loader" : ""}`);
+console.log(`${name} (plugin ABI ${abi}): ${files.length} files${win64 ? ", win64 runtime" : ""}`);
 console.log(`  ${join(outDir, name + ".tar.gz")}\n  ${join(outDir, name + ".zip")}`);

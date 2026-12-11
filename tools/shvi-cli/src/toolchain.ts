@@ -1,6 +1,6 @@
-// External tools: cmake, MSVC (Visual Studio), WSL and the ps5-payload-sdk.
+// External tools: cmake and MSVC (Visual Studio).
 import { existsSync } from "node:fs";
-import { homedir, platform } from "node:os";
+import { platform } from "node:os";
 import { join } from "node:path";
 import { CliError, c, log } from "./ui";
 
@@ -74,28 +74,4 @@ export async function requireCmake(): Promise<string> {
   const p = await findCmake();
   if (!p) throw new CliError("cmake not found: install CMake >= 3.24 (or Visual Studio with C++ CMake tools)");
   return p;
-}
-
-// ---- PS5 toolchain
-export function ps5SdkDir(): string | null {
-  const candidates = [process.env.PS5_PAYLOAD_SDK, join(homedir(), ".shvi", "ps5-payload-sdk"), "/opt/ps5-payload-sdk"];
-  for (const d of candidates) if (d && existsSync(join(d, "bin"))) return d;
-  return null;
-}
-
-export const PS5_SDK_VERSION = "v0.50";
-export const PS5_SDK_URL = `https://github.com/ps5-payload-dev/sdk/releases/download/${PS5_SDK_VERSION}/ps5-payload-sdk.zip`;
-
-// ---- WSL (PS5 builds from Windows)
-export async function hasWsl(): Promise<boolean> {
-  if (!isWindows || !Bun.which("wsl.exe")) return false;
-  const r = await run("wsl.exe", ["-e", "true"], { quiet: true, allowFail: true });
-  return r.code === 0;
-}
-
-// C:\Users\me\mod -> /mnt/c/Users/me/mod (WSL's default automount).
-export function toWslPath(p: string): string {
-  const m = /^([A-Za-z]):[\\/](.*)$/.exec(p);
-  if (!m) return p.replace(/\\/g, "/");
-  return `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, "/")}`;
 }

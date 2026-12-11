@@ -110,5 +110,5 @@ export async function multiSelect<T extends string>(question: string, choices: C
 
 export function banner(version: string) {
   console.log(c.magenta(c.bold("  ScriptHook VI")) + c.dim(`  shvi ${version}`));
-  console.log(c.dim("  one mod source → PC (.asi) · PS5 (.elf + loader) · simulator\n"));
+  console.log(c.dim("  one mod source → PC (.asi) · simulator\n"));
 }

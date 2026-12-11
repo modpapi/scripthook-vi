@@ -44,7 +44,7 @@ Mark it `!` when any of these is true:
   projects stop building.
 - Players: the install layout, a file name or an option file changes, so that players have to install
   again or move files.
-- We stop supporting a game build or a host (larp, VIctory, darner, PS5 firmware).
+- We stop supporting a game build or a host (larp, VIctory, darner).
 
 Adding things is not breaking: a new function at the end of `shvi_api`, new wrappers, new options with
 defaults, support for a new game build.
@@ -74,12 +74,12 @@ PRs are squash-merged, and the title becomes the commit on `main` that release-p
 <type>(<scope>)<!>: <what changes, lowercase, no full stop>
 
 feat(core): plugin hot reload (shvi\hot_reload.on)
-fix(ps5): pad hook lost after the game resumes from rest mode
+fix(sim): --expect matched text logged after the run ended
 feat(sdk)!: shvi_api 2.0, script_wait takes milliseconds
 docs: install steps for darner
 ```
 
-- Scopes: `core`, `sdk`, `cli`, `ps5`, `pc`, `sim`, `nativedb`, `gta6`, `hosts`, `release`, `deps`. The
+- Scopes: `core`, `sdk`, `cli`, `pc`, `sim`, `nativedb`, `gta6`, `hosts`, `release`, `deps`. The
   scope is optional. Use the part that players or mod authors notice.
 - Write the subject for the changelog reader, a player or a mod author. Say what changes for them, not
   how you did it.
@@ -101,7 +101,7 @@ END_COMMIT_OVERRIDE
    called `chore: release vX.Y.Z`. It contains the version bump in all four files and the new
    `## [X.Y.Z]` section of `CHANGELOG.md`.
 2. When you want to release, review that PR. Check that the version and the changelog look right. Before
-   you merge, test the build from `main` on the hardware we support (PC game build, PS5). See
+   you merge, test the build from `main` on the hardware we support (PC game build). See
    `CONTRIBUTING.md`.
 3. Merge it. The release workflow runs CI, builds the player zips, the SDK and the CLI, and tests the
    packaged SDK (it builds, tests and packages a mod from every CLI template against the archive). Then it

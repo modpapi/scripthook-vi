@@ -3,7 +3,6 @@ import { inflateRawSync } from "node:zlib";
 import { Args, BOOLEAN_FLAGS } from "../src/args";
 import { type Manifest, TEMPLATES, toId, validateId, validateManifest, validateVersion } from "../src/project";
 import { TEMPLATE_INFO, render } from "../src/templates";
-import { toWslPath } from "../src/toolchain";
 import { crc32, makeZip } from "../src/zip";
 
 describe("project manifest", () => {
@@ -23,6 +22,7 @@ describe("project manifest", () => {
     const good: Manifest = { name: "A", id: "a", version: "0.1.0", language: "cpp", template: "menu", targets: ["pc"], sdk: { version: "0.2.0" } };
     expect(validateManifest(good)).toEqual(good);
     expect(() => validateManifest({ ...good, targets: ["xbox"] })).toThrow();
+    expect(() => validateManifest({ ...good, targets: ["pc", "ps5"] })).toThrow(/scripthook-vi-ps5/);
     expect(() => validateManifest({ ...good, id: "A B" })).toThrow();
     expect(() => validateManifest({ ...good, language: "lua" })).toThrow();
   });
@@ -36,14 +36,6 @@ describe("args", () => {
     expect(a.opt("targets")).toBe("pc");
     expect(a.opt("lang")).toBe("c");
     expect(a.passthrough).toEqual(["--frames", "10"]);
-  });
-});
-
-describe("paths", () => {
-  test("windows paths map to WSL mounts", () => {
-    expect(toWslPath("C:\\Users\\me\\my mod")).toBe("/mnt/c/Users/me/my mod");
-    expect(toWslPath("D:/x/y")).toBe("/mnt/d/x/y");
-    expect(toWslPath("/already/posix")).toBe("/already/posix");
   });
 });
 
@@ -98,7 +90,7 @@ describe("templates", () => {
   });
   for (const [tpl, lang] of combos) {
     test(`${tpl} / ${lang} renders a complete project`, () => {
-      const manifest: Manifest = { name: "Test Mod", id: "test_mod", version: "1.2.3", language: lang, template: tpl, targets: ["pc", "ps5"], sdk: { version: "0.2.0" } };
+      const manifest: Manifest = { name: "Test Mod", id: "test_mod", version: "1.2.3", language: lang, template: tpl, targets: ["pc"], sdk: { version: "0.2.0" } };
       const files = render({ manifest, ci: true, repo: "owner/repo" });
       const src = `src/main.${lang === "c" ? "c" : "cpp"}`;
       for (const f of ["shvi.json", "CMakeLists.txt", "README.md", ".gitignore", ".github/workflows/build.yml", src])
@@ -108,14 +100,17 @@ describe("templates", () => {
       expect(files[src]).toContain("shvi_plugin_load");
       expect(files[src]).toContain("SHVI_THIS_MODULE");
       expect(files[".github/workflows/build.yml"]).toContain("owner/repo");
-      expect(files[".github/workflows/build.yml"]).toContain("shvi build --target ps5");
+      expect(files[".github/workflows/build.yml"]).toContain("shvi build --target pc");
+      expect(files["CMakeLists.txt"]).not.toContain("ps5");
       if (tpl === "trainer") expect(files["src/features.hpp"]).toContain("native_exists");
     });
   }
-  test("pc-only project has no ps5 job", () => {
+  test("workflow has simulate and pc jobs, nothing for PS5", () => {
     const manifest: Manifest = { name: "P", id: "p", version: "0.1.0", language: "c", template: "blank", targets: ["pc"], sdk: { version: "0.2.0" } };
-    const wf = render({ manifest, ci: true, repo: "o/r" })[".github/workflows/build.yml"];
-    expect(wf).not.toContain("--target ps5");
+    const files = render({ manifest, ci: true, repo: "o/r" });
+    const wf = files[".github/workflows/build.yml"];
+    expect(wf).not.toContain("ps5");
+    expect(files["README.md"]).not.toContain("PS5");
     expect(wf).toContain("needs: [simulate, pc]");
   });
 });

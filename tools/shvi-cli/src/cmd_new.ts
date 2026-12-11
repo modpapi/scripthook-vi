@@ -6,6 +6,7 @@ import {
   LANGUAGES,
   type Language,
   type Manifest,
+  PS5_MOVED,
   TARGETS,
   type Target,
   type TemplateId,
@@ -17,13 +18,9 @@ import {
 import { SDK_REPO } from "./sdk";
 import { TEMPLATE_INFO, render } from "./templates";
 import { run } from "./toolchain";
-import { CliError, c, confirm, log, multiSelect, select, text } from "./ui";
+import { CliError, c, confirm, log, select, text } from "./ui";
 import { VERSION } from "./version";
 
-const TARGET_CHOICES = [
-  { value: "pc" as Target, label: "PC", hint: "Windows .asi, loaded by ScriptHook VI" },
-  { value: "sim" as Target, label: "Simulator", hint: "test without the game (.so on Linux, .dll on Windows)" },
-];
 const LANGUAGE_CHOICES = [
   { value: "cpp" as Language, label: "C++20", hint: "menus, typed natives, the full SDK (recommended)" },
   { value: "c" as Language, label: "C11", hint: "the stable C ABI only (shvi.h)" },
@@ -46,8 +43,8 @@ export async function cmdNew(a: Args): Promise<void> {
   if (interactive && !a.opt("id")) id = await text("Identifier (file name)", id, validateId);
   if (validateId(id)) throw new CliError(`--id: ${validateId(id)}`);
 
-  let targets = parseList(a.opt("targets"), TARGETS, "target");
-  if (!targets) targets = interactive ? await multiSelect("Which platforms?", TARGET_CHOICES, ["pc"]) : ["pc"];
+  if (a.opt("targets")?.toLowerCase().includes("ps5")) throw new CliError(PS5_MOVED);
+  const targets: Target[] = parseList(a.opt("targets"), TARGETS, "target") ?? ["pc"];
 
   let language = parseList(a.opt("lang"), LANGUAGES, "language")?.[0];
   if (!language) language = interactive ? await select("Language", LANGUAGE_CHOICES, "cpp") : "cpp";
@@ -101,8 +98,8 @@ export async function cmdNew(a: Args): Promise<void> {
   log.info(`
 Next:
   cd ${rel}
-  shvi build${targets.length > 1 ? "              # " + targets.join(" + ") : ""}
-  shvi test               # run it in the simulator, no game needed
+  shvi build
+  shvi test              # run it in the simulator, no game needed
   shvi package            # zip(s) in dist/, ready to share
 `);
 }
