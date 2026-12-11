@@ -37,7 +37,7 @@
   "tool": {
     "name": "shvi_nativedb",
     "schema": 1,
-    "version": "0.1.0",
+    "version": "@VERSION@",
     "zycore": "0b2432ced0884fd152b471d97ecf0258ff4d859f",
     "zydis": "a2278f1d254e492f6a6b39f6cb5d1f5d515659dc"
   }

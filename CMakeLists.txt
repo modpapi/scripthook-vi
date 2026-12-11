@@ -248,7 +248,8 @@ install(TARGETS shvi_nativedb RUNTIME DESTINATION tools)
 
 set(SHVI_NDB_WORK ${CMAKE_BINARY_DIR}/nativedb_test)
 set(SHVI_NDB_CHECK ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:shvi_nativedb> -DWORK=${SHVI_NDB_WORK}
-    -DEXE=${SHVI_NDB_WORK}/synth.exe -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/tests/nativedb/golden)
+    -DEXE=${SHVI_NDB_WORK}/synth.exe -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/tests/nativedb/golden
+    -DVERSION=${PROJECT_VERSION})
 add_test(NAME nativedb_synth_write COMMAND shvi_nativedb_synth ${SHVI_NDB_WORK}/synth.exe)
 set_tests_properties(nativedb_synth_write PROPERTIES FIXTURES_SETUP nativedb_synth)
 foreach(mode golden repro stale_out)

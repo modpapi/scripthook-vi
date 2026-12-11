@@ -1,5 +1,7 @@
 # nativedb ctest driver: cmake -DMODE=<mode> -DTOOL=<shvi_nativedb.exe> -DWORK=<dir> [...] -P check.cmake
-#   golden     -DEXE= -DGOLDEN=   build into WORK/run1, census.tsv and manifest.json equal the golden files
+#   golden     -DEXE= -DGOLDEN= -DVERSION=   build into WORK/run1, census.tsv and manifest.json equal the
+#              golden files (the golden manifest.json holds @VERSION@ for the tool version, so a release bump
+#              does not invalidate it)
 #   repro      -DEXE=             build into run2 twice (over itself) and run3 fresh; folders identical
 #   bad_input  -DEXE=             build must exit 1 and leave no census.tsv anywhere under WORK/bad
 #   stale_out  -DEXE= -DGOLDEN=   build over a folder holding junk census.tsv + unrelated notes.txt
@@ -27,7 +29,11 @@ if(MODE STREQUAL "golden")
   file(REMOVE_RECURSE "${WORK}/run1")
   run_build("${WORK}/run1" 0)
   same("${WORK}/run1/${KEY}/census.tsv" "${GOLDEN}/census.tsv")
-  same("${WORK}/run1/${KEY}/manifest.json" "${GOLDEN}/manifest.json")
+  if(NOT VERSION)
+    message(FATAL_ERROR "golden mode needs -DVERSION=<project version>")
+  endif()
+  configure_file("${GOLDEN}/manifest.json" "${WORK}/golden_manifest.json" @ONLY NEWLINE_STYLE UNIX)
+  same("${WORK}/run1/${KEY}/manifest.json" "${WORK}/golden_manifest.json")
 
 elseif(MODE STREQUAL "repro")
   file(REMOVE_RECURSE "${WORK}/run2" "${WORK}/run3")
