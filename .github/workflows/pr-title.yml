@@ -1,4 +1,4 @@
-# Checks that the PR title is a conventional commit ("feat(core): ...", "fix(ps5)!: ..."). PRs are
+# Checks that the PR title is a conventional commit ("feat(core): ...", "fix(sdk): ..."). PRs are
 # squash-merged with the title as the commit message, and release-please reads those messages to pick the
 # next version and write the changelog. See docs/VERSIONING.md.
 name: pr-title
@@ -33,7 +33,6 @@ jobs:
             core
             sdk
             cli
-            ps5
             pc
             sim
             nativedb
