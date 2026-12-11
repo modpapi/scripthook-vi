@@ -316,5 +316,13 @@ inline int draw_image(std::uint32_t id, float x, float y, float w, float h, std:
     const shvi_api* a = api();
     return SHVI_API_HAS(a, draw_image) ? a->draw_image(id, x, y, w, h, rgba) : SHVI_E_UNSUPPORTED;
 }
+// ABI 1.12. Script fibers only: waits for the game and returns the visible ped's reference in *out. `model` is the
+// full 64-bit key; timeout_ms 0 is 10 s. SHVI_E_UNSUPPORTED on a host without the function.
+inline int ped_create(std::uint64_t model, float x, float y, float z, float heading, std::uint32_t timeout_ms,
+                      shvi_entity_ref* out) {
+    const shvi_api* a = api();
+    return a && SHVI_API_HAS(a, ped_create) && a->ped_create ? a->ped_create(model, x, y, z, heading, timeout_ms, out)
+                                                             : SHVI_E_UNSUPPORTED;
+}
 
 }  // namespace shvi

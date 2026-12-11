@@ -231,6 +231,9 @@ public:
         nativeTask_ = [](std::uint64_t native, std::uint64_t type, const std::uint64_t* args, std::uint32_t argc, std::uint64_t* task) {
             return shvi::script_native_task(native, type, args, argc, task);
         };
+        pedCreate_ = [](ModelKey model, float x, float y, float z, float heading, Ref* out) {
+            return shvi::ped_create(model, x, y, z, heading, 0, out);
+        };
         pinScript_ = [](std::uint64_t obj, std::uint64_t* pin) { return shvi::script_object_pin(obj, pin); };
         unpinScript_ = [](std::uint64_t pin) { return shvi::script_object_unpin(pin); };
         clock_ = [] {
@@ -245,6 +248,8 @@ public:
     using ScriptCall = std::function<int(std::uint32_t, std::uint32_t, const std::uint64_t*, std::uint32_t, std::uint64_t*, std::uint32_t)>;
     void SetScriptCall(std::function<bool()> can, ScriptCall call) { canScriptCall_ = std::move(can); callScript_ = std::move(call); }
     void SetOwnerTick(std::function<int()> f) { ownerTick_ = std::move(f); }
+    using PedCreateFn = std::function<int(ModelKey, float, float, float, float, Ref*)>;
+    void SetPedCreate(PedCreateFn f) { pedCreate_ = std::move(f); }
     using NativeTaskFn = std::function<int(std::uint64_t, std::uint64_t, const std::uint64_t*, std::uint32_t, std::uint64_t*)>;
     void SetNativeTask(NativeTaskFn f) { nativeTask_ = std::move(f); }
     using PinFn = std::function<int(std::uint64_t, std::uint64_t*)>;
@@ -1101,6 +1106,23 @@ private:
     void SpawnPed(const Ctx& c, ModelKey model) {
         if (!model) { Log("trainer: no model selected"); return; }
         Vec3 p = Ahead(c);
+        // ABI 1.12: the core creates the ped, pins the task and waits for it. Needs a script fiber (the trainer runs in
+        // one). A host without it answers UNSUPPORTED and the request goes through the script wrapper below.
+        Ref made{};
+        const int created = pedCreate_(model, p.x, p.y, p.z, A::GET_ENTITY_HEADING(c.ped), &made);
+        if (created != SHVI_E_UNSUPPORTED) {
+            char m[200];
+            if (created == SHVI_OK && Valid(made)) {
+                Vec3 at = A::GET_ENTITY_COORDS(made, false);
+                std::snprintf(m, sizeof(m), "trainer: ped_create: reference %llX:%llX, model %s, at %.1f %.1f %.1f",
+                              static_cast<unsigned long long>(made.lo), static_cast<unsigned long long>(made.hi), M(model).c_str(), at.x, at.y, at.z);
+                lastSpawned_ = made;
+            } else {
+                std::snprintf(m, sizeof(m), "trainer: ped_create of %s failed: status %d (shvi.log has the reason)", M(model).c_str(), created);
+            }
+            Log(m);
+            return;
+        }
         StartSpawnWatch(SHVI_ENTITY_PED, model, p);
         std::uint64_t a[13] = {};
         a[0] = model;
@@ -1148,6 +1170,7 @@ private:
         int waits = 0;  // ticks the core answered "not ready" on
     };
     Retry retry_;
+    PedCreateFn pedCreate_;
     // Natives that act for "the script that is running" (delete an entity, PAUSE_CLOCK) only work on a tick
     // that follows a game script which may own entities (ABI 1.10 script_owner_tick). Work that needs them runs
     // at once on such a tick; otherwise it waits here for the tick the core then sends.

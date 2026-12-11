@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/modpapi/scripthook-vi/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/modpapi/scripthook-vi"></a>
   <img alt="status" src="https://img.shields.io/badge/status-pre--alpha-orange">
-  <img alt="abi" src="https://img.shields.io/badge/ABI-1.11-blue">
+  <img alt="abi" src="https://img.shields.io/badge/ABI-1.12-blue">
   <img alt="target" src="https://img.shields.io/badge/target-GTA%20VI%201.0.2.1%20(Xbox%20Series%20exe)-lightgrey">
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
   <img alt="scope" src="https://img.shields.io/badge/scope-story%20mode%20%2F%20offline%20only-green">
@@ -292,7 +292,7 @@ shvi deploy ps5 --host <ip>   # FTP the image, send the loader to the console's 
 
 - **Templates**: `blank` (C or C++), `menu`, `trainer` (a mod-menu trainer whose features appear only when the
   running build binds their natives). Each one is generated, built and run in CI on Windows, Linux and PS5.
-- **SDK**: `sdk/include` (the C ABI and C++ layers, ABI 1.11) plus `sdk/cmake/ShviMod.cmake`
+- **SDK**: `sdk/include` (the C ABI and C++ layers, ABI 1.12) plus `sdk/cmake/ShviMod.cmake`
   (`shvi_add_mod()`) and `sdk/cmake/toolchains/ps5.cmake` (ps5-payload-sdk). Mods register with `SHVI_THIS_MODULE`;
   `shvi/platform.h` gives the data folder on each platform; the PS5 pad arrives as the same key codes (L1+R3 = F4).
 - **Portable engine** (`src/engine`): the `shvi_api` table, a fiber/ucontext script scheduler, the plugin loader.
@@ -441,7 +441,7 @@ Legend: ✅ done and verified in game · 🧪 done, unit-tested, not yet confirm
 
 ```
  plugins (.asi)            samples/trainer, samples/menu_demo, samples/hello_engine, samples/script_tasks
-     │  C ABI  shvi.h (ABI 1.11)
+     │  C ABI  shvi.h (ABI 1.12)
  ┌───┴──────────────────────────────────────────────────────────────────────────────┐
  │ src/core (generic)                                                               │
  │  loader/hosted start · scanner + PE mapper · invoker · fibers · online guard     │

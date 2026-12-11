@@ -13,6 +13,7 @@
 #include "core/log.h"
 #include "core/joaat.h"
 #include "core/online_guard.h"
+#include "core/ped_create.h"
 #include "core/pattern.h"
 #include "core/pe.h"
 #include "shvi/shvi.hpp"
@@ -359,7 +360,17 @@ TEST(invoker_has_mapped_and_abi_1_5) {
     CHECK(offsetof(shvi_api, notify) == offsetof(shvi_api, input_block) + sizeof(void*));
     CHECK(offsetof(shvi_api, texture_load) == offsetof(shvi_api, notify) + sizeof(void*));
     CHECK(offsetof(shvi_api, draw_image) == offsetof(shvi_api, texture_load) + sizeof(void*));
-    CHECK(SHVI_ABI_MINOR >= 11 && sizeof(shvi_api) == offsetof(shvi_api, draw_image) + sizeof(void*));
+    CHECK(offsetof(shvi_api, ped_create) == offsetof(shvi_api, draw_image) + sizeof(void*));  // 1.12 follows
+    CHECK(SHVI_ABI_MINOR >= 12 && sizeof(shvi_api) == offsetof(shvi_api, ped_create) + sizeof(void*));
+    {
+        shvi_api h111{};
+        h111.size = static_cast<std::uint32_t>(offsetof(shvi_api, ped_create));  // a host table of ABI 1.11 size
+        CHECK(SHVI_API_HAS(&a, ped_create) && !SHVI_API_HAS(&h111, ped_create) && SHVI_API_HAS(&h111, draw_image));
+        shvi::api() = &h111;
+        shvi_entity_ref ped{};
+        CHECK(shvi::ped_create(1, 0, 0, 0, 0, 0, &ped) == SHVI_E_UNSUPPORTED);
+        shvi::api() = nullptr;
+    }
     CHECK(offsetof(shvi_api, script_context_enter) == offsetof(shvi_api, hud_help_clear) + sizeof(void*));  // 1.9 follows
     CHECK(offsetof(shvi_api, script_native_task) == offsetof(shvi_api, script_context_leave) + sizeof(void*));  // also 1.9
     CHECK(offsetof(shvi_api, script_task_is_completed) == offsetof(shvi_api, script_native_task) + sizeof(void*));
@@ -711,6 +722,112 @@ TEST(hot_reload_module_name_truncates_like_windows) {
     char a[4];
     CHECK(reload::CopyModuleName(std::string("abcdef"), a, 4) == 4 && std::string(a) == "abc");
     CHECK(reload::CopyModuleName(std::string("abc"), a, 0) == 0);
+}
+
+// ------------------------------------------------------------------ ped_create (ABI 1.12)
+namespace {
+// A fake game: the task finishes `finishAfter` waits after the request; refuse = no ped; ownerAfter = waits until
+// a tick that follows an owning script.
+struct FakePed {
+    int ownerAfter = 0, finishAfter = 2, waits = 0, pins = 0, unpins = 0, visible = 0, starts = 0;
+    bool refuse = false, canPin = true, fiber = true, blocked = false, supported = true;
+    std::uint64_t now = 0, startedAt = 0;
+    int startNotReady = 0;
+    std::vector<std::string> lines;
+    shvi::pedcreate::Ops Ops() {
+        shvi::pedcreate::Ops o;
+        o.blocked = [this] { return blocked; };
+        o.inFiber = [this] { return fiber; };
+        o.supported = [this] { return supported; };
+        o.ownerTick = [this] { return waits >= ownerAfter ? SHVI_OK : SHVI_E_NOT_READY; };
+        o.start = [this](std::uint64_t, float, float, float, float, std::uint64_t* t) {
+            if (startNotReady > 0) { --startNotReady; return SHVI_E_NOT_READY; }
+            ++starts;
+            startedAt = waits;
+            *t = 0x1000;
+            return SHVI_OK;
+        };
+        o.pin = [this](std::uint64_t, std::uint64_t* p) { if (!canPin) return SHVI_E_INVALID_ARG; ++pins; *p = 3; return SHVI_OK; };
+        o.unpin = [this](std::uint64_t) { ++unpins; return SHVI_OK; };
+        o.isCompleted = [this](std::uint64_t, std::int32_t* d) {
+            *d = starts && waits - startedAt >= static_cast<std::uint64_t>(finishAfter);
+            return SHVI_OK;
+        };
+        o.readTask = [this](std::uint64_t, std::int32_t* s, std::uint64_t ref[2]) {
+            const bool done = starts && waits - startedAt >= static_cast<std::uint64_t>(finishAfter);
+            *s = done ? 5 : 1;
+            ref[0] = done && !refuse ? 0xABCD : 0;
+            ref[1] = done && !refuse ? 0x7 : 0;
+            return SHVI_OK;
+        };
+        o.setVisible = [this](const std::uint64_t*) { ++visible; };
+        o.wait = [this](std::uint32_t) { ++waits; now += 16; };
+        o.nowMs = [this] { return now; };
+        o.log = [this](const std::string& m) { lines.push_back(m); };
+        return o;
+    }
+};
+}  // namespace
+
+TEST(ped_create_waits_pins_and_shows_the_ped) {
+    FakePed f;
+    shvi_entity_ref ped{};
+    CHECK(shvi::pedcreate::Run(f.Ops(), 0x6B13B6B43F959856ull, 1, 2, 3, 0.5f, 0, &ped) == SHVI_OK);
+    CHECK(ped.lo == 0xABCD && ped.hi == 7);
+    CHECK(f.pins == 1 && f.unpins == 1 && f.visible == 1 && f.waits == 2);
+    CHECK(f.lines.size() == 1 && f.lines[0].find("6B13B6B43F959856") != std::string::npos && f.lines[0].find("2 frames") != std::string::npos);
+}
+
+TEST(ped_create_gates_before_it_touches_the_game) {
+    FakePed f;
+    shvi_entity_ref ped{};
+    CHECK(shvi::pedcreate::Run(f.Ops(), 1, 0, 0, 0, 0, 0, nullptr) == SHVI_E_INVALID_ARG);
+    CHECK(shvi::pedcreate::Run(f.Ops(), 0, 0, 0, 0, 0, 0, &ped) == SHVI_E_INVALID_ARG);
+    CHECK(shvi::pedcreate::Run(f.Ops(), 1, NAN, 0, 0, 0, 0, &ped) == SHVI_E_INVALID_ARG);
+    f.fiber = false;  // a tick callback
+    CHECK(shvi::pedcreate::Run(f.Ops(), 1, 0, 0, 0, 0, 0, &ped) == SHVI_E_NOT_READY);
+    f.fiber = true;
+    f.supported = false;
+    CHECK(shvi::pedcreate::Run(f.Ops(), 1, 0, 0, 0, 0, 0, &ped) == SHVI_E_UNSUPPORTED);
+    f.blocked = true;
+    CHECK(shvi::pedcreate::Run(f.Ops(), 1, 0, 0, 0, 0, 0, &ped) == SHVI_E_BLOCKED);
+    CHECK(f.starts == 0 && f.pins == 0 && f.waits == 0);
+}
+
+TEST(ped_create_waits_for_an_owner_tick_and_gives_up_at_the_timeout) {
+    FakePed f;
+    shvi_entity_ref ped{};
+    f.ownerAfter = 5;
+    CHECK(shvi::pedcreate::Run(f.Ops(), 1, 0, 0, 0, 0, 0, &ped) == SHVI_OK && f.waits == 5 + 2);
+    FakePed g;
+    g.ownerAfter = 1000000;
+    CHECK(shvi::pedcreate::Run(g.Ops(), 1, 0, 0, 0, 0, 160, &ped) == SHVI_E_NOT_READY);
+    CHECK(g.starts == 0 && g.waits == 10 && g.pins == 0);
+    FakePed h;  // the wrapper finds the script on this tick unfit: wait and ask again
+    h.startNotReady = 3;
+    CHECK(shvi::pedcreate::Run(h.Ops(), 1, 0, 0, 0, 0, 0, &ped) == SHVI_OK);
+    CHECK(h.starts == 1 && h.waits == 3 + 2);
+}
+
+TEST(ped_create_never_unpins_a_running_task) {
+    FakePed f;
+    shvi_entity_ref ped{};
+    f.finishAfter = 1000000;
+    CHECK(shvi::pedcreate::Run(f.Ops(), 1, 0, 0, 0, 0, 320, &ped) == SHVI_E_FAILED);
+    CHECK(f.pins == 1 && f.unpins == 0 && f.visible == 0 && ped.lo == 0 && ped.hi == 0);
+    CHECK(f.lines.back().find("stays pinned") != std::string::npos);
+}
+
+TEST(ped_create_reports_a_refusal_and_a_failed_pin) {
+    FakePed f;
+    shvi_entity_ref ped{};
+    f.refuse = true;
+    CHECK(shvi::pedcreate::Run(f.Ops(), 1, 0, 0, 0, 0, 0, &ped) == SHVI_E_FAILED);
+    CHECK(f.unpins == 1 && f.visible == 0 && ped.lo == 0);  // finished, so it is released
+    CHECK(f.lines.back().find("refused") != std::string::npos);
+    FakePed g;
+    g.canPin = false;
+    CHECK(shvi::pedcreate::Run(g.Ops(), 1, 0, 0, 0, 0, 0, &ped) == SHVI_E_FAILED && g.unpins == 0 && g.waits == 0);
 }
 
 // ------------------------------------------------------------------ input_block (ABI 1.11)

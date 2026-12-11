@@ -148,6 +148,13 @@ static void TestHost() {
     // Unsupported surfaces say so instead of crashing.
     CHECK(g_api->world_get_all(SHVI_ENTITY_PED, nullptr, 0) == SHVI_E_UNSUPPORTED);
     CHECK(g_api->present_register(nullptr, nullptr) == SHVI_E_UNSUPPORTED);
+    {  // ABI 1.12: no game to create a ped in
+        shvi_entity_ref ped{};
+        CHECK(SHVI_API_HAS(g_api, ped_create));
+        CHECK(g_api->ped_create(0x6B13B6B43F959856ull, 0, 0, 0, 0, 0, &ped) == SHVI_E_UNSUPPORTED);
+        CHECK(g_api->ped_create(0x6B13B6B43F959856ull, 0, 0, 0, 0, 0, nullptr) == SHVI_E_INVALID_ARG);
+        CHECK(g_api->ped_create(0, 0, 0, 0, 0, 0, &ped) == SHVI_E_INVALID_ARG);
+    }
 
     // module_unregister removes scripts and callbacks of that owner.
     g_api->module_unregister(&owner);

@@ -1083,6 +1083,19 @@ bool SehSpawnDiag(std::uintptr_t base, std::uint64_t model, SpawnDiag* d) {
     }
 }
 
+// A creation Task (ABI 1.12 ped_create): status byte at +0x10 byte 2 (5 = finished), the entity reference at +0x28.
+bool SehReadCreationTask(std::uintptr_t task, std::int32_t* status, std::uint64_t* ref) {
+    __try {
+        const auto* q = reinterpret_cast<const std::uint64_t*>(task);
+        *status = static_cast<std::int32_t>((q[2] >> 16) & 0xFF);
+        ref[0] = q[5];
+        ref[1] = q[6];
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 std::uint64_t g_snapBefore[3][8192], g_snapAfter[3][8192];
 int g_pinMode = 0;  // shvi\pin_task.txt: 1 or 2
 
@@ -2379,6 +2392,28 @@ public:
         }
         *id = ret[0];
         return SHVI_OK;
+    }
+    // ABI 1.12: the arguments are the ones the sample trainer's SpawnPed verified in game (2026-11-26), where a
+    // shipped script calls the native directly (lib_C3607FD5 func_06F906): 13 cells, the third flag and the one
+    // after the int set, the rest zero.
+    bool SupportsPedCreate() const override { return build_ == 1794606036u && g_heaps.imageBase != 0; }
+    int PedCreateStart(std::uint64_t model, float x, float y, float z, float heading, std::uint64_t* task) override {
+        if (!SupportsPedCreate()) return SHVI_E_UNSUPPORTED;
+        std::uint32_t xb, yb, zb, hb;
+        std::memcpy(&xb, &x, 4); std::memcpy(&yb, &y, 4); std::memcpy(&zb, &z, 4); std::memcpy(&hb, &heading, 4);
+        std::uint64_t a[13] = {};
+        a[0] = model;
+        a[1] = xb | (static_cast<std::uint64_t>(yb) << 32);
+        a[2] = zb;
+        a[3] = hb;
+        a[6] = 1;
+        a[10] = 1;
+        *task = 0;
+        return CallScriptFunction(0x48391B87u, 0x18247u, a, 13, task, 1);
+    }
+    int ReadCreationTask(std::uint64_t task, std::int32_t* status, std::uint64_t* ref) override {
+        if (!task) return SHVI_E_INVALID_ARG;
+        return SehReadCreationTask(static_cast<std::uintptr_t>(task), status, ref) ? SHVI_OK : SHVI_E_INVALID_ARG;
     }
     int OwnerTick() override {
         if (!g_ownerCheckBase || !t_tickThread) return SHVI_OK;  // a build whose owner check we do not know: as before

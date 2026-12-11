@@ -61,7 +61,7 @@ extern "C" {
 #endif
 
 #define SHVI_ABI_MAJOR 1
-#define SHVI_ABI_MINOR 11
+#define SHVI_ABI_MINOR 12
 
 #define SHVI_OK               0
 #define SHVI_E_INVALID_ARG   -1
@@ -69,6 +69,7 @@ extern "C" {
 #define SHVI_E_BLOCKED       -3 /* online guard latched */
 #define SHVI_E_UNSUPPORTED   -4
 #define SHVI_E_ABI_MISMATCH  -5
+#define SHVI_E_FAILED        -6 /* ABI 1.12: the game refused the request, or it timed out */
 
 /* ABI 1.11 input_block flags */
 #define SHVI_INPUT_BLOCK_KEYBOARD 0x1u
@@ -294,6 +295,19 @@ typedef struct shvi_api {
        tints it (0xFFFFFFFF: as is; the low byte is the opacity).
        Script and tick callbacks only. Check SHVI_API_HAS(api, draw_image). */
     int       (*draw_image)(uint32_t id, float x, float y, float w, float h, uint32_t rgba);
+    /* --- ABI 1.12 ------------------------------------------------------ */
+    /* Creates a ped of `model` (the full 64-bit model key, not a 32-bit hash) at x, y, z facing `heading`
+       (radians), and waits for the game to finish it. Script fibers only: it waits (script_wait) and
+       returns when the ped exists or the request failed. On SHVI_OK, *out is the new ped's reference and the
+       ped is visible. timeout_ms 0: 10 s. Returns SHVI_E_INVALID_ARG (null out, model 0, a non-finite
+       number), SHVI_E_NOT_READY (not in a script fiber, or no owner tick within the timeout),
+       SHVI_E_UNSUPPORTED (no support for this game build), SHVI_E_BLOCKED (online guard), or
+       SHVI_E_FAILED (the game refused it, or it timed out; the log says which). A task that timed out
+       stays pinned on purpose: releasing one that still runs corrupts the heap. Model keys: the low 64
+       bits of MurmurHash3 x64_128 (seed 0) of the lowercase model name.
+       Check SHVI_API_HAS(api, ped_create). */
+    int       (*ped_create)(uint64_t model, float x, float y, float z, float heading, uint32_t timeout_ms,
+                            shvi_entity_ref* out);
 } shvi_api;
 
 /* Plugin entry points (exported by the plugin with these exact C names). */

@@ -39,6 +39,7 @@
 #include "invoker.h"
 #include "log.h"
 #include "online_guard.h"
+#include "ped_create.h"
 #include "title_finder.h"
 #include "trace.h"
 #include "overlay_d3d12.h"
@@ -537,6 +538,40 @@ int ApiDrawImage(std::uint32_t id, float x, float y, float w, float h, std::uint
     return SHVI_OK;
 }
 
+// ABI 1.12: the request itself is src/core/ped_create.h; this supplies its operations from the profile and core.
+int ApiPedCreate(std::uint64_t model, float x, float y, float z, float heading, std::uint32_t timeoutMs,
+                 shvi_entity_ref* out) {
+    if (!out || !model) return SHVI_E_INVALID_ARG;
+    if (!g || !g->profile) return SHVI_E_NOT_READY;
+    GameProfile& p = *g->profile;
+    pedcreate::Ops ops;
+    ops.blocked = [] { return g->guard.Latched(); };
+    ops.inFiber = [] { return FiberScheduler::InScript(); };
+    ops.supported = [&p] { return p.SupportsPedCreate(); };
+    ops.ownerTick = [&p] { return p.OwnerTick(); };
+    ops.start = [&p](std::uint64_t m, float px, float py, float pz, float h, std::uint64_t* task) {
+        return p.PedCreateStart(m, px, py, pz, h, task);
+    };
+    ops.pin = [&p](std::uint64_t task, std::uint64_t* pin) { return p.PinScriptObject(task, pin); };
+    ops.unpin = [&p](std::uint64_t pin) { return p.UnpinScriptObject(pin); };
+    ops.isCompleted = [&p](std::uint64_t task, std::int32_t* done) { return p.TaskIsCompleted(task, done); };
+    ops.readTask = [&p](std::uint64_t task, std::int32_t* status, std::uint64_t ref[2]) {
+        return p.ReadCreationTask(task, status, ref);
+    };
+    ops.setVisible = [](const std::uint64_t ref[2]) {
+        if (!g->invoker) return;
+        g->invoker->Begin(shvi_engine_hash("SET_ENTITY_VISIBLE"));
+        g->invoker->Push64(ref[0]);
+        g->invoker->Push64(ref[1]);
+        g->invoker->Push64(1);
+        g->invoker->Call();
+    };
+    ops.wait = [](std::uint32_t ms) { WaitInScript(ms); };
+    ops.nowMs = [] { return static_cast<std::uint64_t>(GetTickCount64()); };
+    ops.log = [](const std::string& m) { SHVI_LOG("%s", m.c_str()); };
+    return pedcreate::Run(ops, model, x, y, z, heading, timeoutMs, out);
+}
+
 // ABI 1.4: each plugin registration is its own overlay callback (a trampoline with
 // {fn, user} as its user pointer), so a faulting plugin is dropped alone. Entries
 // are never freed: a present in flight on this thread may still hold one.
@@ -631,6 +666,7 @@ const shvi_api g_api = {
     ApiScriptNativeTask, ApiScriptTaskIsCompleted,                             // 1.9
     ApiScriptOwnerTick,                                                        // 1.10
     ApiInputBlock, ApiNotify, ApiTextureLoad, ApiDrawImage,                    // 1.11
+    ApiPedCreate,                                                              // 1.12
 };
 
 // ------------------------------------------------------------------ startup

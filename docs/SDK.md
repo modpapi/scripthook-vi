@@ -180,9 +180,28 @@ Hosts without it report `SHVI_OK`. Async creation (`script_function_call` of the
 
 `world_get_all` may leave entries null when the game's script reference pool is nearly full. Skip them.
 
+## Creating a ped (ABI 1.12)
+
+GTA VI has no `CREATE_PED`: the async native returns a Task, which the game holds weakly, needs a script program's
+own task type, and works only on an owner tick. `ped_create` does all of it: it waits for an owner tick, runs the
+game's ped wrapper, pins the task, waits for it, reads the ped's reference, unpins, and makes the ped visible.
+
+```cpp
+shvi_entity_ref ped;
+if (shvi::ped_create(key, x, y, z, heading, 0, &ped) == SHVI_OK) { /* ped is a visible, live entity */ }
+```
+
+- Call it from a script fiber: it waits with `script_wait` (`SHVI_E_NOT_READY` from a tick or key callback).
+- `key` is the full 64-bit model key: the low 64 bits of MurmurHash3 x64_128 (seed 0) of the lowercase model name.
+  A 32-bit hash makes the game refuse the request. `heading` is in radians. `timeout_ms` 0 means 10 s.
+- `SHVI_E_FAILED` (-6): the game refused it, or it timed out. A task that timed out is left pinned (releasing one
+  that still runs corrupts the heap); the log (`shvi.log`, one `ped_create:` line per call) says why.
+- `SHVI_E_UNSUPPORTED` in the simulator, on PS5 and on game builds without the wrapper (only 1794606036 has it).
+  Check `SHVI_API_HAS(api, ped_create)` before relying on it.
+
 ## ABI and versions
 
-`shvi.h` is append-only (`SHVI_ABI_MAJOR`.`SHVI_ABI_MINOR`, 1.11 in this SDK). Every release ships an
+`shvi.h` is append-only (`SHVI_ABI_MAJOR`.`SHVI_ABI_MINOR`, 1.12 in this SDK). Every release ships an
 SDK, `shvi-sdk-<version>.tar.gz` / `.zip`, tested before it is published: a mod from every template is built
 against the archive itself. `shvi/version.h` (`SHVI_SDK_VERSION_STRING`, included by `shvi.h`) and the
 archive's `VERSION` and `ABI` files say which release you have. We release the CLI and the SDK together:

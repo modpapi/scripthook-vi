@@ -111,6 +111,14 @@ public:
     // ABI 1.10: 0 when this tick follows a script that may own entities (see shvi.h script_owner_tick); -2 after
     // asking for a tick that does.
     virtual int OwnerTick() { return 0; }
+    // ABI 1.12 ped_create: true when this build creates a ped through a script wrapper.
+    virtual bool SupportsPedCreate() const { return false; }
+    // Starts the creation through the game's own script wrapper and returns its Task (not yet finished).
+    // SHVI_E_NOT_READY when this tick's script may not own the ped; SHVI_E_UNSUPPORTED where not supported.
+    virtual int PedCreateStart(std::uint64_t /*model*/, float /*x*/, float /*y*/, float /*z*/, float /*heading*/,
+                               std::uint64_t* /*task*/) { return -4; }
+    // The task's status byte and the 16-byte entity reference it holds (zeros while there is none). Guarded read.
+    virtual int ReadCreationTask(std::uint64_t /*task*/, std::int32_t* /*status*/, std::uint64_t* /*ref*/) { return -4; }
 
     // The game's WAIT function, if one is bound. Plugin calls to it are turned
     // into a fiber yield: calling the real one would put the borrowed game
