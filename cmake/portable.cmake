@@ -9,6 +9,5 @@ shvi_add_mod(menu_demo SOURCES samples/menu_demo/menu_demo.cpp)
 shvi_add_mod(trainer SOURCES samples/trainer/trainer_main.cpp)
 
 # sim: build simulator and mods (tests are defined in cmake/engine.cmake when building with CMakeLists.txt)
-install(TARGETS shvi_sim RUNTIME DESTINATION tools)
 
 # PS5-specific tests have been moved to the separate scripthook-vi-ps5 repository.
