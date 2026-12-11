@@ -1,10 +1,13 @@
-# Publishes a GitHub release when main carries a version that has no release yet.
+# Publishes a GitHub release when main carries a version that has no release yet, and keeps the next
+# release PR open (release-please). See docs/VERSIONING.md.
 #
-# The version lives in three places that must agree: project(VERSION) in CMakeLists.txt,
-# tools/shvi-cli/package.json and sdk/include/shvi/version.h. Bump all three in the pull request, add a
-# "## [x.y.z]" section to CHANGELOG.md, and merge: this workflow then runs CI, builds every package, tags v<x.y.z> on the merge
-# commit and publishes the release with that changelog section as its notes. A push to main whose
-# version is already released does nothing. Pushing a v* tag by hand, or running the workflow by hand,
+# Nobody bumps versions by hand. release-please reads the conventional commits merged since the last
+# release and keeps a "chore: release vX.Y.Z" PR that bumps version.txt, project(VERSION) in
+# CMakeLists.txt, tools/shvi-cli/package.json and sdk/include/shvi/version.h, and adds the "## [X.Y.Z]"
+# section to CHANGELOG.md. Merging that PR is the release: this workflow then runs CI, builds every
+# package, tests the packaged SDK, tags vX.Y.Z on the merge commit and publishes the release with that
+# changelog section as its notes. A push to main whose version is already released publishes nothing
+# and only refreshes the release PR. Pushing a v* tag by hand, or running the workflow by hand,
 # (re)publishes that version.
 #
 # Assets: player zips (mods folder, game folder, runner, PS5), the SDK (tar.gz + zip, with the prebuilt
@@ -47,8 +50,9 @@ jobs:
           cli="$(jq -r .version tools/shvi-cli/package.json)"
           cmake="$(sed -nE 's/^project\(scripthook_vi VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)"
           sdk="$(sed -nE 's/^#define SHVI_SDK_VERSION_STRING "([0-9.]+)".*/\1/p' sdk/include/shvi/version.h)"
-          if [ "$cli" != "$cmake" ] || [ "$cli" != "$sdk" ]; then
-            echo "::error::versions disagree: tools/shvi-cli/package.json $cli, CMakeLists.txt $cmake, sdk/include/shvi/version.h $sdk" >&2; exit 1
+          txt="$(tr -d '[:space:]' < version.txt)"
+          if [ "$cli" != "$cmake" ] || [ "$cli" != "$sdk" ] || [ "$cli" != "$txt" ]; then
+            echo "::error::versions disagree: tools/shvi-cli/package.json $cli, CMakeLists.txt $cmake, sdk/include/shvi/version.h $sdk, version.txt $txt" >&2; exit 1
           fi
           version="$cli"; tag="v$version"
           if [ "${{ github.ref_type }}" = tag ] && [ "${{ github.ref_name }}" != "$tag" ]; then
@@ -204,6 +208,10 @@ jobs:
   publish:
     needs: [plan, package, sdk-test]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
     env:
       TAG: ${{ needs.plan.outputs.tag }}
       GH_REPO: ${{ github.repository }}
@@ -224,3 +232,36 @@ jobs:
             gh release create "$TAG" "${files[@]}" --target "$GITHUB_SHA" \
               --title "ScriptHook VI $TAG" --notes-file notes.md --latest
           fi
+      # release-please does not publish here (skip-github-release), so tell it this release PR is done;
+      # otherwise it refuses to open the next one while a merged PR is still "autorelease: pending".
+      - name: Mark the merged release PR as released
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create "autorelease: tagged" --color ededed --force
+          for pr in $(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/pulls" \
+                        --jq '.[] | select(any(.labels[]; .name == "autorelease: pending")) | .number'); do
+            gh pr edit "$pr" --remove-label "autorelease: pending" --add-label "autorelease: tagged"
+          done
+
+  # Opens or refreshes the "chore: release vX.Y.Z" PR from the commits merged since the last release. Runs
+  # after publish (or when there was nothing to publish), so it always sees the latest release.
+  # Repository settings: allow GitHub Actions to create pull requests. With a RELEASE_PLEASE_TOKEN secret
+  # (fine-grained PAT: contents + pull requests write) the release PR also gets the ci.yml checks, which
+  # PRs opened with the default token do not.
+  release-pr:
+    needs: [plan, publish]
+    if: >-
+      always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' &&
+      (needs.plan.outputs.release == 'false' || needs.publish.result == 'success')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: googleapis/release-please-action@v4
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

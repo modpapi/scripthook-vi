@@ -1,0 +1,46 @@
+# Checks that the PR title is a conventional commit ("feat(core): ...", "fix(ps5)!: ..."). PRs are
+# squash-merged with the title as the commit message, and release-please reads those messages to pick the
+# next version and write the changelog. See docs/VERSIONING.md.
+name: pr-title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  conventional:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: amannn/action-semantic-pull-request@v5
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          types: |
+            feat
+            fix
+            perf
+            revert
+            docs
+            refactor
+            test
+            build
+            ci
+            chore
+          scopes: |
+            core
+            sdk
+            cli
+            ps5
+            pc
+            sim
+            nativedb
+            gta6
+            hosts
+            release
+            deps
+          requireScope: false
+          subjectPattern: ^(?![A-Z]).+$
+          subjectPatternError: 'Start the subject with a lowercase letter, e.g. "feat(core): add plugin hot reload".'

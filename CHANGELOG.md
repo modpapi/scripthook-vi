@@ -1,7 +1,8 @@
 # Changelog
 
-Every release has a `## [x.y.z]` section here. The release workflow publishes that section as the
-release notes when a version bump reaches `main` (see `.github/workflows/release.yml`).
+Every release has a `## [x.y.z]` section here. From 0.1.0 on, release-please writes the sections from the
+PR titles merged since the last release (see `docs/VERSIONING.md`), and the release workflow publishes
+the section as the release notes. Don't edit this file by hand.
 
 ## [0.1.0] - 2026-12-10
 
