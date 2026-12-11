@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { CliError } from "./ui";
 
-export const TARGETS = ["pc", "ps5"] as const;
+export const TARGETS = ["pc", "sim"] as const;
+// PS5 builds are in the separate scripthook-vi-ps5 repository
 export type Target = (typeof TARGETS)[number];
 export const LANGUAGES = ["c", "cpp"] as const;
 export type Language = (typeof LANGUAGES)[number];

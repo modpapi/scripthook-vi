@@ -30,10 +30,10 @@ describe("project manifest", () => {
 
 describe("args", () => {
   test("options, flags, positionals, passthrough", () => {
-    const a = new Args(["new", "--yes", "My Mod", "--targets=pc,ps5", "--lang", "c", "--", "--frames", "10"], BOOLEAN_FLAGS);
+    const a = new Args(["new", "--yes", "My Mod", "--targets=pc", "--lang", "c", "--", "--frames", "10"], BOOLEAN_FLAGS);
     expect(a.positional).toEqual(["new", "My Mod"]);
     expect(a.flag("yes")).toBe(true);
-    expect(a.opt("targets")).toBe("pc,ps5");
+    expect(a.opt("targets")).toBe("pc");
     expect(a.opt("lang")).toBe("c");
     expect(a.passthrough).toEqual(["--frames", "10"]);
   });
