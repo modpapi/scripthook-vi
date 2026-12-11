@@ -186,9 +186,24 @@ if (shvi::ped_create(key, x, y, z, heading, 0, &ped) == SHVI_OK) { /* ped is a v
 - `SHVI_E_UNSUPPORTED` in the simulator, on PS5 and on game builds without the wrapper (only 1794606036 has it).
   Check `SHVI_API_HAS(api, ped_create)` before relying on it.
 
+## The game image (ABI 1.13)
+
+`game_image` is ScriptHookV's `getGameBase`: the first byte of the game's executable as the host mapped it, and its
+size. Plugins that read game data at known offsets (a build's own globals or tables) start from it.
+
+```cpp
+std::size_t size = 0;
+auto* base = static_cast<const std::uint8_t*>(shvi::game_image(&size));
+if (base && shvi::api()->game_build() == 1794606036u) { /* offsets of Xbox 1.0.2.1 */ }
+```
+
+- Offsets belong to one game build. Check `game_build`, or the image's own header, before reading at one.
+- `nullptr` (size 0) in the simulator, on platforms whose host does not expose the image (PS5 today), on hosts older
+  than ABI 1.13, and once the online guard has latched. Any thread.
+
 ## ABI and versions
 
-`shvi.h` is append-only (`SHVI_ABI_MAJOR`.`SHVI_ABI_MINOR`, 1.12 in this SDK). Every release ships an
+`shvi.h` is append-only (`SHVI_ABI_MAJOR`.`SHVI_ABI_MINOR`, 1.13 in this SDK). Every release ships an
 SDK, `shvi-sdk-<version>.tar.gz` / `.zip`. The shvi CLI repository (modpapi/shvi) builds a mod from every template
 against it. `shvi/version.h` (`SHVI_SDK_VERSION_STRING`, included by `shvi.h`) and the
 archive's `VERSION` and `ABI` files say which release you have. The CLI is released separately

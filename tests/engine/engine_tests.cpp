@@ -154,6 +154,12 @@ static void TestHost() {
         CHECK(g_api->ped_create(0x6B13B6B43F959856ull, 0, 0, 0, 0, 0, nullptr) == SHVI_E_INVALID_ARG);
         CHECK(g_api->ped_create(0, 0, 0, 0, 0, 0, &ped) == SHVI_E_INVALID_ARG);
     }
+    {  // ABI 1.13: no game image unless the platform gives one
+        std::size_t size = 123;
+        CHECK(SHVI_API_HAS(g_api, game_image));
+        CHECK(g_api->game_image(&size) == nullptr && size == 0);
+        CHECK(g_api->game_image(nullptr) == nullptr);
+    }
 
     // module_unregister removes scripts and callbacks of that owner.
     g_api->module_unregister(&owner);
@@ -169,6 +175,24 @@ static void TestHost() {
     h.Frame();
     CHECK(h.Scripts().Live() <= 1);  // reaped on the next scheduler tick
     CHECK(Logged("online guard latched"));
+}
+
+// ---- ABI 1.13 game_image
+static void TestGameImage() {
+    static unsigned char image[64];
+    HostConfig cfg;
+    cfg.gameImage = [](std::size_t* size) -> void* {
+        *size = sizeof(image);
+        return image;
+    };
+    Host h(std::move(cfg));
+    const shvi_api* api = h.Api();
+    std::size_t size = 0;
+    CHECK(api->game_image(&size) == image && size == sizeof(image));
+    CHECK(api->game_image(nullptr) == image);
+    h.Block("test");  // the guard latch hides it
+    size = 1;
+    CHECK(api->game_image(&size) == nullptr && size == 0);
 }
 
 // ---- ABI 1.12 ped_create
@@ -368,6 +392,7 @@ int main() {
     TestDrawPlatform();
     TestPedCreate();
     TestPedCreateFailures();
+    TestGameImage();
     if (g_failures) {
         std::printf("%d check(s) failed\n", g_failures);
         return 1;

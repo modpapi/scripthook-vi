@@ -361,7 +361,17 @@ TEST(invoker_has_mapped_and_abi_1_5) {
     CHECK(offsetof(shvi_api, texture_load) == offsetof(shvi_api, notify) + sizeof(void*));
     CHECK(offsetof(shvi_api, draw_image) == offsetof(shvi_api, texture_load) + sizeof(void*));
     CHECK(offsetof(shvi_api, ped_create) == offsetof(shvi_api, draw_image) + sizeof(void*));  // 1.12 follows
-    CHECK(SHVI_ABI_MINOR >= 12 && sizeof(shvi_api) == offsetof(shvi_api, ped_create) + sizeof(void*));
+    CHECK(offsetof(shvi_api, game_image) == offsetof(shvi_api, ped_create) + sizeof(void*));  // 1.13 follows
+    CHECK(SHVI_ABI_MINOR >= 13 && sizeof(shvi_api) == offsetof(shvi_api, game_image) + sizeof(void*));
+    {
+        shvi_api h112{};
+        h112.size = static_cast<std::uint32_t>(offsetof(shvi_api, game_image));  // a host table of ABI 1.12 size
+        CHECK(SHVI_API_HAS(&a, game_image) && !SHVI_API_HAS(&h112, game_image) && SHVI_API_HAS(&h112, ped_create));
+        shvi::api() = &h112;
+        std::size_t size = 7;
+        CHECK(shvi::game_image(&size) == nullptr && size == 0);  // the C++ wrapper on an older host
+        shvi::api() = nullptr;
+    }
     {
         shvi_api h111{};
         h111.size = static_cast<std::uint32_t>(offsetof(shvi_api, ped_create));  // a host table of ABI 1.11 size

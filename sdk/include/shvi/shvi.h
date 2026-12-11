@@ -61,7 +61,7 @@ extern "C" {
 #endif
 
 #define SHVI_ABI_MAJOR 1
-#define SHVI_ABI_MINOR 12
+#define SHVI_ABI_MINOR 13
 
 #define SHVI_OK               0
 #define SHVI_E_INVALID_ARG   -1
@@ -308,6 +308,13 @@ typedef struct shvi_api {
        Check SHVI_API_HAS(api, ped_create). */
     int       (*ped_create)(uint64_t model, float x, float y, float z, float heading, uint32_t timeout_ms,
                             shvi_entity_ref* out);
+    /* --- ABI 1.13 ------------------------------------------------------ */
+    /* The game's executable image as the host mapped it (ScriptHookV's getGameBase): its first byte,
+       and its size in bytes in *size when size is not NULL. NULL, and *size 0, when the host has no game
+       image (simulator), does not expose it on this platform, or the online guard latched. The layout
+       is the running build's own: check game_build, or the image's own header, before reading at an
+       offset. Read-only use is the safe default. Any thread. Check SHVI_API_HAS(api, game_image). */
+    void*     (*game_image)(size_t* size);
 } shvi_api;
 
 /* Plugin entry points (exported by the plugin with these exact C names). */

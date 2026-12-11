@@ -324,5 +324,12 @@ inline int ped_create(std::uint64_t model, float x, float y, float z, float head
     return a && SHVI_API_HAS(a, ped_create) && a->ped_create ? a->ped_create(model, x, y, z, heading, timeout_ms, out)
                                                              : SHVI_E_UNSUPPORTED;
 }
+// ABI 1.13. The game's mapped executable image, or nullptr (simulator, online guard latched, older host). Offsets
+// belong to one game build: check api()->game_build() before reading at one.
+inline void* game_image(std::size_t* size = nullptr) {
+    const shvi_api* a = api();
+    if (size) *size = 0;
+    return a && SHVI_API_HAS(a, game_image) && a->game_image ? a->game_image(size) : nullptr;
+}
 
 }  // namespace shvi
