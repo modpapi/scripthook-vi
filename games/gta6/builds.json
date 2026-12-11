@@ -1,0 +1,16 @@
+{
+  "_about": "The GTA VI builds this engine knows. id = <platform>-<title version>, the name used in issues, release notes, the shvi CLI and plugin manifests. fingerprint = how software recognises the build (exe name and PE timestamp, the value GameProfile::Build() and shvi_api.game_build() return). status: supported = plugins run; experimental = the profile resolves but is not fully checked; dropped = no longer supported. since = the first engine release that had the build. tools/release/release-manifest.ts --check keeps this file, nativedb/db/ and crossmap/ consistent. See docs/VERSIONING.md.",
+  "schema": 1,
+  "builds": [
+    {
+      "id": "xbox-1.0.2.1",
+      "platform": "xbox",
+      "title_version": "1.0.2.1",
+      "fingerprint": { "exe": "game_scarlett_master.exe", "pe_timestamp": 1794606036 },
+      "status": "supported",
+      "nativedb": "nativedb/db/1794606036",
+      "crossmap": "crossmap/gta6_xbox_1.0.2.1.json",
+      "since": "0.1.0"
+    }
+  ]
+}

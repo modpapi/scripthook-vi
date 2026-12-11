@@ -41,6 +41,9 @@ jobs:
       CXX: clang++-18
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Game build registry (games/gta6/builds.json, nativedb/db, crossmap)
+        run: bun tools/release/release-manifest.ts --check
       - name: Configure
         run: cmake -S . -B build/sim -DCMAKE_BUILD_TYPE=Release
       - name: Build

@@ -10,7 +10,7 @@ releases by merging the bot's release PR. Nobody edits a version number or `CHAN
 |---|---|---|
 | **Release** `X.Y.Z` | `version.txt`, `project(VERSION)` in `CMakeLists.txt`, `SHVI_SDK_VERSION_*` in `sdk/include/shvi/version.h` | The release PR only. The release workflow refuses to publish when they disagree. |
 | **Plugin ABI** `MAJOR.MINOR` | `SHVI_ABI_MAJOR` / `SHVI_ABI_MINOR` in `sdk/include/shvi/shvi.h` | You, in the PR that changes the ABI (see below). |
-| **Game build** | `nativedb/db/<PE timestamp>/`, `crossmap/*.json` | Not a version of ours. A supported game build is a feature (see below). |
+| **Game build** | `games/gta6/builds.json`, `nativedb/db/<PE timestamp>/`, `crossmap/*.json` | Not a version of ours. A supported game build is a feature (see [Game builds](#game-builds)). |
 
 One release number covers everything we ship together: the core (`ScriptHookVI.dll` / `.elf`), the
 player zips and the SDK (`shvi-sdk-X.Y.Z`). The `shvi` CLI lives in modpapi/shvi with its own versions; each CLI
@@ -63,6 +63,39 @@ it:
 The ABI and the release version are independent. A release can keep ABI 1.11, and a fix release can't
 change the ABI.
 
+## Game builds
+
+`games/gta6/builds.json` lists every game build the engine knows. A build's `id` is
+`<platform>-<title version>`, for example `xbox-1.0.2.1`. Use it in issues, PR descriptions and release notes.
+The `fingerprint` (exe name and PE timestamp) is how the engine and the `shvi` CLI recognise the build.
+
+| `status` | Meaning |
+|---|---|
+| `supported` | Plugins run on this build. We test releases on it. |
+| `experimental` | The profile resolves, but not everything is checked. Say so in the release notes. |
+| `dropped` | No longer supported. Keep the entry so that old reports stay readable. |
+
+Rules:
+
+- One release supports several builds. Add the signatures of a new build as more candidates for the same
+  target, and keep the candidates of the other supported builds. There are no branches per game version.
+- A new build gets its own `nativedb/db/<PE timestamp>/` folder. Do not edit another build's folder for it.
+- Adding a build is `feat(gta6): ...`. Correcting a signature or a native name is `fix(...)`. Setting a build
+  to `dropped` is breaking: `feat(gta6)!: ...`.
+- We support the latest build and the one before it.
+- A PR that changes a signature or an offset says, for every `supported` build of that platform, what
+  `shvi_scan` reported. CI has no game files, so it cannot check this for you.
+
+CI runs `bun tools/release/release-manifest.ts --check`. It fails when a `nativedb/db` folder or a crossmap
+has no entry in the registry, or when an entry disagrees with its crossmap.
+
+## The release manifest
+
+Every release has a `shvi-release.json` asset, written by `tools/release/release-manifest.ts`. It names the
+version, the plugin ABI, the game builds from the registry that are not `dropped`, and every package with its
+SHA-256 and the install layers of the `shvi` CLI that it serves. Tools read it instead of release notes. Its
+`schema` number goes up only when a reader of the old format could not ignore the change.
+
 ## Writing the PR title
 
 PRs are squash-merged, and the title becomes the commit on `main` that release-please reads. A check
@@ -77,7 +110,7 @@ feat(sdk)!: shvi_api 2.0, script_wait takes milliseconds
 docs: install steps for darner
 ```
 
-- Scopes: `core`, `sdk`, `pc`, `sim`, `nativedb`, `gta6`, `hosts`, `release`, `deps`. The
+- Scopes: `core`, `sdk`, `pc`, `sim`, `lua`, `js`, `dotnet`, `nativedb`, `gta6`, `hosts`, `release`, `deps`. The
   scope is optional. Use the part that players or mod authors notice.
 - Write the subject for the changelog reader, a player or a mod author. Say what changes for them, not
   how you did it.

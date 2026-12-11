@@ -11,7 +11,8 @@
 # (re)publishes that version.
 #
 # Assets: player zips (mods folder, game folder, runner), the SDK (tar.gz + zip, with the prebuilt
-# PC runtime), and SHA256SUMS.txt. The shvi CLI and its install scripts are released from modpapi/shvi.
+# PC runtime), SHA256SUMS.txt, and shvi-release.json (version, ABI, game builds and packages, for tools).
+# The shvi CLI and its install scripts are released from modpapi/shvi.
 #
 # The SDK is what every mod author builds against, so no release goes out without it, and none goes out
 # with an SDK whose version does not match: the package job unpacks the very shvi-sdk-<version>.tar.gz that
@@ -103,6 +104,12 @@ jobs:
           cd dist
           sha256sum scripthook-vi-*.zip shvi-sdk-*.tar.gz shvi-sdk-*.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
+      # shvi-release.json: version, plugin ABI, supported game builds, and each package with its install layers
+      # and SHA-256. The shvi CLI and the release index read it. It lists the hashes, so it is not in SHA256SUMS.txt.
+      - name: Release manifest
+        run: |
+          bun tools/release/release-manifest.ts --version "$VERSION" --dist dist
+          cat dist/shvi-release.json
       - name: Release notes from CHANGELOG.md
         run: |
           awk -v h="## [$VERSION]" '
@@ -148,6 +155,7 @@ jobs:
             dist/shvi-sdk-*.tar.gz
             dist/shvi-sdk-*.zip
             dist/SHA256SUMS.txt
+            dist/shvi-release.json
             notes.md
           if-no-files-found: error
 
@@ -170,7 +178,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          files=(dist/scripthook-vi-*.zip dist/shvi-sdk-*.tar.gz dist/shvi-sdk-*.zip dist/SHA256SUMS.txt)
+          files=(dist/scripthook-vi-*.zip dist/shvi-sdk-*.tar.gz dist/shvi-sdk-*.zip dist/SHA256SUMS.txt dist/shvi-release.json)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber
             gh release edit "$TAG" --notes-file notes.md

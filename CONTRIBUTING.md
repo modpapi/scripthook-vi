@@ -14,7 +14,8 @@ To add a change to this repository, send a pull request (PR). Do not push change
    title, such as `feat(core): ...` or `fix(sdk): ...`. We squash-merge, so the title picks the next
    version and becomes the changelog entry. See [Versioning](docs/VERSIONING.md).
 7. In the PR, tell us what you changed and why.
-8. Tell us how you did a test of the change. Give the platform and the game version.
+8. Tell us how you did a test of the change. Give the platform and the game build, by its id in
+   `games/gta6/builds.json` (for example `xbox-1.0.2.1`).
 
 We examine each PR. We can ask for changes before we merge it.
 
