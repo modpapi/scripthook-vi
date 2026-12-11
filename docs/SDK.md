@@ -180,6 +180,9 @@ Hosts without it report `SHVI_OK`. Async creation (`script_function_call` of the
 
 ## ABI and versions
 
-`shvi.h` is append-only (ABI 1.10). We release the CLI and the SDK together. `shvi.json` pins
-`sdk.version`. On first use, `shvi` downloads that SDK release into `~/.shvi/sdk/<version>`.
+`shvi.h` is append-only (`SHVI_ABI_MAJOR`.`SHVI_ABI_MINOR`, 1.11 in this SDK). Every release ships an
+SDK, `shvi-sdk-<version>.tar.gz` / `.zip`, tested before it is published: a mod from every template is built
+against the archive itself. `shvi/version.h` (`SHVI_SDK_VERSION_STRING`, included by `shvi.h`) and the
+archive's `VERSION` and `ABI` files say which release you have. We release the CLI and the SDK together:
+shvi x.y.z creates mods against SDK x.y.z. `shvi.json` pins `sdk.version`. On first use, `shvi` downloads that SDK release into `~/.shvi/sdk/<version>`.
 `--sdk <dir>` or `SHVI_SDK` points at a checkout instead.

@@ -1,8 +1,8 @@
 # Publishes a GitHub release when main carries a version that has no release yet.
 #
-# The version lives in two places that must agree: project(VERSION) in CMakeLists.txt and
-# tools/shvi-cli/package.json. Bump both in the pull request, add a "## [x.y.z]" section to
-# CHANGELOG.md, and merge: this workflow then runs CI, builds every package, tags v<x.y.z> on the merge
+# The version lives in three places that must agree: project(VERSION) in CMakeLists.txt,
+# tools/shvi-cli/package.json and sdk/include/shvi/version.h. Bump all three in the pull request, add a
+# "## [x.y.z]" section to CHANGELOG.md, and merge: this workflow then runs CI, builds every package, tags v<x.y.z> on the merge
 # commit and publishes the release with that changelog section as its notes. A push to main whose
 # version is already released does nothing. Pushing a v* tag by hand, or running the workflow by hand,
 # (re)publishes that version.
@@ -10,6 +10,11 @@
 # Assets: player zips (mods folder, game folder, runner, PS5), the SDK (tar.gz + zip, with the prebuilt
 # PC runtime and the PS5 loader), the shvi CLI for Windows / Linux / macOS, the install scripts, and
 # SHA256SUMS.txt.
+#
+# The SDK is what every mod author builds against, so no release goes out without it, and none goes out
+# with an SDK that has not been tested: sdk-test unpacks the very shvi-sdk-<version>.tar.gz that will be
+# published (as `shvi sdk install` does) and builds, tests and packages a mod from every CLI template
+# against it, on Windows (pc) and Linux (sim, ps5). publish waits for it.
 name: release
 
 on:
@@ -41,8 +46,9 @@ jobs:
         run: |
           cli="$(jq -r .version tools/shvi-cli/package.json)"
           cmake="$(sed -nE 's/^project\(scripthook_vi VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)"
-          if [ "$cli" != "$cmake" ]; then
-            echo "::error::tools/shvi-cli/package.json says $cli, CMakeLists.txt says $cmake" >&2; exit 1
+          sdk="$(sed -nE 's/^#define SHVI_SDK_VERSION_STRING "([0-9.]+)".*/\1/p' sdk/include/shvi/version.h)"
+          if [ "$cli" != "$cmake" ] || [ "$cli" != "$sdk" ]; then
+            echo "::error::versions disagree: tools/shvi-cli/package.json $cli, CMakeLists.txt $cmake, sdk/include/shvi/version.h $sdk" >&2; exit 1
           fi
           version="$cli"; tag="v$version"
           if [ "${{ github.ref_type }}" = tag ] && [ "${{ github.ref_name }}" != "$tag" ]; then
@@ -127,7 +133,85 @@ jobs:
             echo
             echo "Story mode only. Stay offline. You need your own legal copy of the game."
           } >> notes.md
+          abi="$(cat dist/shvi-sdk-$VERSION/ABI)"
+          {
+            echo
+            echo "## SDK for mod authors"
+            echo
+            echo "\`shvi-sdk-$VERSION\` (plugin ABI $abi): headers (\`shvi/version.h\` says \`$VERSION\`), CMake, the"
+            echo "simulator, samples, and the prebuilt PC runtime and PS5 loader. Tested before publishing: a mod from every"
+            echo "CLI template is built, tested and packaged against this archive on Windows and Linux (sim, PS5)."
+            echo
+            echo "- With the CLI: \`shvi new\` (shvi $VERSION targets SDK $VERSION), or \`shvi sdk install $VERSION\` to fetch it."
+            echo "- By hand: unpack the zip and point CMake at it (\`SHVI_SDK_DIR\`); see \`docs/SDK.md\` inside."
+            echo "- Mods built for plugin ABI $abi load on any host with ABI ${abi%%.*}.x where x >= ${abi#*.}."
+          } >> notes.md
           cat notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: |
+            dist/scripthook-vi-*.zip
+            dist/shvi-sdk-*.tar.gz
+            dist/shvi-sdk-*.zip
+            dist/cli/
+            dist/SHA256SUMS.txt
+            notes.md
+          if-no-files-found: error
+
+  # Builds, tests and packages a mod from every template against the packaged SDK, not the checkout.
+  sdk-test:
+    needs: [plan, package]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: release
+      - name: Linux toolchain and ps5-payload-sdk
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang-18 lld-18 unzip
+          echo "CC=clang-18" >> "$GITHUB_ENV"; echo "CXX=clang++-18" >> "$GITHUB_ENV"
+          bun tools/shvi-cli/src/cli.ts doctor --install-ps5-sdk
+          echo "PS5_PAYLOAD_SDK=$HOME/.shvi/ps5-payload-sdk" >> "$GITHUB_ENV"
+      - name: Unpack the SDK archive that will be published
+        run: |
+          archive="$PWD/release/dist/shvi-sdk-$VERSION.tar.gz"
+          tmp="$RUNNER_TEMP"; command -v cygpath >/dev/null && tmp="$(cygpath -u "$tmp")"
+          mkdir -p "$tmp/sdk" && cp "$archive" "$tmp/sdk/" && cd "$tmp/sdk"
+          tar -xzf "shvi-sdk-$VERSION.tar.gz"
+          test "$(cat "shvi-sdk-$VERSION/VERSION")" = "$VERSION"
+          grep -q "SHVI_SDK_VERSION_STRING \"$VERSION\"" "shvi-sdk-$VERSION/sdk/include/shvi/version.h"
+          echo "SHVI_E2E_SDK=$(pwd -W 2>/dev/null || pwd)/shvi-sdk-$VERSION" >> "$GITHUB_ENV"
+      - name: Every template against the packaged SDK
+        working-directory: tools/shvi-cli
+        env:
+          SHVI_E2E: "1"
+        run: bun test test/e2e.test.ts
+
+  publish:
+    needs: [plan, package, sdk-test]
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: .
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

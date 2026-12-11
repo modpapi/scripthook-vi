@@ -172,7 +172,7 @@ install(FILES $<TARGET_PDB_FILE:shvi_core> $<TARGET_PDB_FILE:shvi_crash> DESTINA
 install(TARGETS hello_engine menu_demo trainer RUNTIME DESTINATION game/shvi/plugins)
 install(FILES $<TARGET_PDB_FILE:hello_engine> $<TARGET_PDB_FILE:menu_demo> $<TARGET_PDB_FILE:trainer> DESTINATION game/shvi/plugins OPTIONAL)
 install(TARGETS shvi_pick_proxy shvi_scan RUNTIME DESTINATION tools)
-install(FILES sdk/include/shvi/shvi.h sdk/include/shvi/shvi.hpp sdk/include/shvi/ui.hpp
+install(FILES sdk/include/shvi/shvi.h sdk/include/shvi/version.h sdk/include/shvi/shvi.hpp sdk/include/shvi/ui.hpp
               sdk/include/shvi/vi_ui.hpp sdk/include/shvi/natives_vi.hpp DESTINATION sdk/include/shvi)
 # Native table (T2.3): the profile loads <game>\shvi\natives\<PE timestamp>.json.
 install(FILES crossmap/gta6_xbox_1.0.2.1.json DESTINATION game/shvi/natives RENAME 1794606036.json)

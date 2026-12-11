@@ -37,11 +37,15 @@ These rules apply to the contributions that we accept. They do not add condition
 
 Releases are made by CI when a version bump reaches `main`:
 
-1. In a pull request, set the new version in both `project(scripthook_vi VERSION x.y.z)` in `CMakeLists.txt`
-   and `"version"` in `tools/shvi-cli/package.json`. The two must match.
+1. In a pull request, set the new version in `project(scripthook_vi VERSION x.y.z)` in `CMakeLists.txt`,
+   `"version"` in `tools/shvi-cli/package.json` and the `SHVI_SDK_VERSION_*` macros in
+   `sdk/include/shvi/version.h`. All three must match. If the plugin ABI changed, bump `SHVI_ABI_MINOR`
+   (or `MAJOR`) in `sdk/include/shvi/shvi.h` too, and say so in the changelog.
 2. Add a `## [x.y.z] - <date>` section at the top of `CHANGELOG.md`. It becomes the release notes.
-3. Merge. `.github/workflows/release.yml` runs CI, builds the player zips, the SDK and the CLI, tags
-   `vx.y.z` on the merge commit and publishes the release.
+3. Merge. `.github/workflows/release.yml` runs CI, builds the player zips, the SDK and the CLI, tests the
+   packaged SDK (every CLI template built, tested and packaged against the unpacked archive on Windows and
+   Linux), then tags `vx.y.z` on the merge commit and publishes the release. No release goes out without a
+   tested SDK.
 
 A push to `main` whose version already has a release publishes nothing. To rebuild the assets of a
 release, run the release workflow by hand on `main`.

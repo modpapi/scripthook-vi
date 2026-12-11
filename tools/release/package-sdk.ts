@@ -21,6 +21,17 @@ const opt = (k: string) => {
 const version = opt("version") ?? JSON.parse(readFileSync(join(ROOT, "tools/shvi-cli/package.json"), "utf8")).version;
 const outDir = resolve(opt("out") ?? join(ROOT, "dist"));
 const name = `shvi-sdk-${version}`;
+
+// The headers carry the SDK version (sdk/include/shvi/version.h): an archive whose headers name another
+// release would tell mod authors the wrong thing, so refuse it.
+const hdr = (file: string, macro: string) => {
+  const m = readFileSync(join(ROOT, "sdk/include/shvi", file), "utf8").match(new RegExp(`#define ${macro} "?([^"\\s]+)"?`));
+  if (!m) throw new Error(`${macro} not found in sdk/include/shvi/${file}`);
+  return m[1];
+};
+const headerVersion = hdr("version.h", "SHVI_SDK_VERSION_STRING");
+if (headerVersion !== version) throw new Error(`sdk/include/shvi/version.h says ${headerVersion}, packaging ${version}: bump it`);
+const abi = `${hdr("shvi.h", "SHVI_ABI_MAJOR")}.${hdr("shvi.h", "SHVI_ABI_MINOR")}`;
 const stage = join(outDir, name);
 
 // What goes in, relative to the repo root.
@@ -65,6 +76,7 @@ if (run) {
   cpSync(resolve(run), join(stage, "runtime", "ps5", "ScriptHookVI.elf"));
 }
 writeFileSync(join(stage, "VERSION"), version + "\n");
+writeFileSync(join(stage, "ABI"), abi + "\n");
 
 // Archives: tar.gz (what `shvi sdk install` downloads) and zip (for people unpacking by hand).
 function walk(dir: string): string[] {
@@ -78,5 +90,5 @@ const entries: ZipEntry[] = files.map((f) => ({ name: `${name}/${relative(stage,
 writeFileSync(join(outDir, `${name}.zip`), makeZip(entries));
 const tar = Bun.spawnSync(["tar", "-czf", `${name}.tar.gz`, name], { cwd: outDir, stdout: "inherit", stderr: "inherit" });
 if (tar.exitCode !== 0) throw new Error("tar failed");
-console.log(`${name}: ${files.length} files${win64 ? ", win64 runtime" : ""}${loader ? ", ps5 loader" : ""}`);
+console.log(`${name} (plugin ABI ${abi}): ${files.length} files${win64 ? ", win64 runtime" : ""}${loader ? ", ps5 loader" : ""}`);
 console.log(`  ${join(outDir, name + ".tar.gz")}\n  ${join(outDir, name + ".zip")}`);

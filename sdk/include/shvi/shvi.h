@@ -24,6 +24,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "version.h" /* SHVI_SDK_VERSION_*: the SDK release these headers come from */
+
 /* Platforms -------------------------------------------------------------
    One SDK, one source tree per mod, one binary per platform:
      SHVI_PLATFORM_WIN64  PC / Windows x64: the mod is a DLL named <mod>.asi

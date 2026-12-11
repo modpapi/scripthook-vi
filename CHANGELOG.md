@@ -33,6 +33,9 @@ jailbroken console. There is no GTA VI PC build yet.
 - Typed NativeDB headers (`natives_full.hpp`, `natives_vi.hpp`) and a menu toolkit (`ui.hpp`, `vi_ui.hpp`).
 - `shvi` CLI: `shvi new`, `shvi build --target pc|ps5`, `shvi test` (simulator), `shvi package`,
   `shvi doctor`, `shvi sdk install`.
+- Every release ships the SDK (`shvi-sdk-<version>.tar.gz` / `.zip`) and publishes it only after a mod
+  from every CLI template has been built, tested and packaged against that archive on Windows and Linux.
+  `shvi/version.h` (`SHVI_SDK_VERSION_STRING`) and the archive's `VERSION` and `ABI` files name the release.
 
 ### NativeDB
 
