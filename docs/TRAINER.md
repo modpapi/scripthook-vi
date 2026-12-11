@@ -403,6 +403,15 @@ rest of the spawner uses the names too:
   `spawn.object a_td_dcdoor_double_frame`.
 - **Log.** Spawn lines name the model: `cs_mandy (0x95460BFDB3907738)`.
 
+**Vehicle classes.** The "Vehicle class" row filters the "Model" row. A line `CLASS - Name  0xKEY` of
+`trainer_models.txt` is shown as `Name` under `CLASS`; a known vehicle without a prefix is listed under its
+own class.
+
+**Vehicle pictures** (optional). Put pictures in `shvi\previews\`, one per model, named after the model:
+`banshee.jpg`, `sultan.png`. While the cursor is on the "Model" row or on a row of "Vehicles by name", the
+trainer shows the picture of that vehicle left of the menu. 640x360 is enough. A model without a picture shows
+none. The repository ships no pictures: they would be made from game files.
+
 "Add nearby vehicle models to the list" (Spawn page) adds the model of every vehicle within 150 m that is not
 listed yet, and appends it to `shvi\trainer_models.txt` as `name  0xKEY`.
 

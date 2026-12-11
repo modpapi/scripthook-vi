@@ -396,7 +396,7 @@ public:
             {C::Vehicle, "Personal vehicle", {"veh.jasonpersonal"}},
             {C::Spawn, "Story characters", {"spawn.character", "spawn.charspawn", "spawn.charlist", "spawn.charinfo", "spawn.charbring",
                                             "spawn.chardespawn"}},
-            {C::Spawn, "Models", {"spawn.model", "spawn.distance", "spawn.vehicle", "spawn.vehiclecopy", "spawn.collectvehicles", "spawn.ped", "spawn.pedcopy",
+            {C::Spawn, "Models", {"spawn.class", "spawn.model", "spawn.distance", "spawn.vehicle", "spawn.vehiclecopy", "spawn.collectvehicles", "spawn.ped", "spawn.pedcopy",
                                   "spawn.clone", "spawn.object", "spawn.objectcopy"}},
             {C::Spawn, "Clean up", {"spawn.deletepeds", "spawn.deletevehicles"}},
             {C::Teleport, "Quick", {"teleport.tosecond", "tp.waypoint", "tp.clearwaypoint", "tp.step", "tp.forward", "tp.up", "tp.down",
@@ -506,6 +506,7 @@ public:
         }
         Page& spawn = *pages[static_cast<int>(Category::Spawn)];
         spawn.Section("By name");
+        vehicleRows_.clear();
         AddModelPages(menu, spawn, "Peds by name", "Every known ped model, grouped by name prefix", kPedModels, "spawn.ped");
         AddModelPages(menu, spawn, "Vehicles by name", "Every vehicle model, grouped by class", kVehicleModels, "spawn.vehicle");
         set.Toggle("Allow experimental features", &settings.allowExperimental)
@@ -548,6 +549,7 @@ public:
                 const ModelKey key = rows[i]->key;
                 std::snprintf(buf, sizeof(buf), "%s  joaat 0x%08X", rows[i]->name, rows[i]->hash);
                 page.Button(std::string(text(rows[i])), [this, featureId, key] { SpawnModel(featureId, key); }).Hint(buf).Dim(!usable);
+                if (!std::strcmp(featureId, "spawn.vehicle")) vehicleRows_.emplace_back(buf, key);
             }
         }
     }
@@ -1882,6 +1884,8 @@ private:
         // ============================================================ SPAWN
         // Creation is asynchronous in GTA VI (docs/NATIVEDB.md, section 7): the natives return a task, and
         // the entity shows up in its pool some frames later. Nothing here reads the task.
+        ChoiceList(C::Spawn, "spawn.class", "Vehicle class (filters the model list)", {}, {"All"},
+                   [this](Ctx&, Feature&) { FilterModels(); });
         Feature& model = ChoiceList(C::Spawn, "spawn.model", "Model (shvi\\trainer_models.txt)", {}, {"(list is empty)"}, [](Ctx&, Feature&) {});
         (void)model;
         Float(C::Spawn, "spawn.distance", "Distance ahead (m)", {}, 6.0f, 1.0f, 50.0f, 1.0f, [](Ctx&, Feature&) {});
@@ -2551,6 +2555,8 @@ private:
             const std::string e = name.empty() ? std::string(hex) : name + "  " + hex;
             models_.push_back(key);
             m->options.push_back(name.empty() ? e : name);
+            listed_.push_back(MakeListed(name.empty() ? e : name, key));
+            menuDirty = true;
             if (!modelFile_.empty())
                 if (std::FILE* f = std::fopen(modelFile_.c_str(), "a")) { std::fprintf(f, "%s\n", e.c_str()); std::fclose(f); }
             ++added;
@@ -2562,24 +2568,75 @@ private:
         Log(b);
     }
     std::string modelFile_;
+    // Every entry of the model list; the "Vehicle class" row picks which of them the "Model" row shows.
+    struct Listed {
+        std::string text, group;  // group: the vehicle class, empty when unknown
+        ModelKey key;
+    };
+    std::vector<Listed> listed_;
+    // "CLASS - Name  0xKEY" shows as "Name" under CLASS. Without a prefix, a known vehicle gets its own class.
+    Listed MakeListed(const std::string& entry, ModelKey key) const {
+        const std::size_t dash = entry.find(" - ");
+        if (dash != std::string::npos) {
+            std::string text = entry.substr(dash + 3);
+            if (const std::size_t hex = text.rfind(" 0x"); hex != std::string::npos) text.erase(hex);
+            while (!text.empty() && text.back() == ' ') text.pop_back();
+            return {text, entry.substr(0, dash), key};
+        }
+        const ModelName* known = FindModelByKey(key);
+        return {entry, known && known->label ? known->group : "", key};
+    }
+    void FilterModels() {
+        const Feature* cls = Find("spawn.class");
+        Feature* m = Find("spawn.model");
+        const std::string want = cls->i > 0 && cls->i < static_cast<int>(cls->options.size())
+                                     ? cls->options[static_cast<std::size_t>(cls->i)] : std::string();
+        models_.clear();
+        m->options.clear();
+        for (const Listed& l : listed_) {
+            if (!want.empty() && l.group != want) continue;
+            models_.push_back(l.key);
+            m->options.push_back(l.text);
+        }
+        if (m->options.empty()) m->options.emplace_back("(list is empty)");
+        m->i = 0;
+        menuDirty = true;
+    }
+    std::vector<std::pair<std::string, ModelKey>> vehicleRows_;  // footer hint -> model, for PreviewModel
 
 public:
+    // The model list changed. A menu holds copies of the option lists, so the host must build it again.
+    bool menuDirty = false;
+    // The vehicle the selected menu row stands for, so the host can show a picture of it: the "Model" row of the
+    // Spawn page, or a row of "Vehicles by name". 0 for every other row.
+    ModelKey PreviewModel(const shvi::ui::Menu& menu) {
+        const auto& items = menu.Current().Items();
+        const int cursor = menu.Cursor();
+        if (!menu.IsOpen() || cursor < 0 || cursor >= static_cast<int>(items.size())) return 0;
+        const shvi::ui::Item& item = items[static_cast<std::size_t>(cursor)];
+        if (const Feature* m = Find("spawn.model"); m && item.label == m->label) return SelectedModel();
+        for (const auto& [hint, key] : vehicleRows_)
+            if (item.hint == hint) return key;
+        return 0;
+    }
     void SetModelFile(std::string path) { modelFile_ = std::move(path); }
     // Model list for the spawner, one model per entry: a name, the joaat of a known name ("0x" + up to 8 hex
     // digits), the 64-bit key, or "name  0xKEY" (ModelNames::Resolve). Call before BuildMenu().
     void SetModelList(const std::vector<std::string>& entries) {
-        models_.clear();
-        Feature* m = Find("spawn.model");
-        m->options.clear();
+        listed_.clear();
+        Feature* cls = Find("spawn.class");
+        cls->options = {"All"};
+        cls->i = 0;
         for (const auto& e : entries) {
             if (e.empty() || e[0] == '#' || e[0] == ';') continue;
             const ModelKey key = names_.Resolve(e);
             const std::string name = e[0] == '0' ? names_.Name(key) : std::string();  // a bare hash shows its name
-            models_.push_back(key);
-            m->options.push_back(name.empty() ? e : name);
+            listed_.push_back(MakeListed(name.empty() ? e : name, key));
+            const std::string& group = listed_.back().group;
+            if (!group.empty() && std::find(cls->options.begin(), cls->options.end(), group) == cls->options.end())
+                cls->options.push_back(group);
         }
-        if (m->options.empty()) m->options.emplace_back("(list is empty)");
-        m->i = 0;
+        FilterModels();
     }
 
     // More model names than the built-in ped and vehicle tables: one name per entry (a name list file).
