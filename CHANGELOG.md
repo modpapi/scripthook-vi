@@ -4,6 +4,13 @@ Every release has a `## [x.y.z]` section here. From 0.1.0 on, release-please wri
 PR titles merged since the last release (see `docs/VERSIONING.md`), and the release workflow publishes
 the section as the release notes. Don't edit this file by hand.
 
+## [0.3.0](https://github.com/modpapi/scripthook-vi/compare/v0.2.0...v0.3.0) (2026-12-11)
+
+
+### Features
+
+* run Lua, JavaScript and C# scripts as plugins ([#34](https://github.com/modpapi/scripthook-vi/issues/34)) ([2322ad6](https://github.com/modpapi/scripthook-vi/commit/2322ad63c986b1cd85075f2c15777b326d2474f5))
+
 ## [0.2.0](https://github.com/modpapi/scripthook-vi/compare/v0.1.0...v0.2.0) (2026-12-11)
 
 

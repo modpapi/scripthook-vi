@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(scripthook_vi VERSION 0.2.0 LANGUAGES C CXX) # x-release-please-version
+project(scripthook_vi VERSION 0.3.0 LANGUAGES C CXX) # x-release-please-version
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "ScriptHook VI is x64 only")
