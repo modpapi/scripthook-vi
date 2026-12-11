@@ -4,6 +4,13 @@ Every release has a `## [x.y.z]` section here. From 0.1.0 on, release-please wri
 PR titles merged since the last release (see `docs/VERSIONING.md`), and the release workflow publishes
 the section as the release notes. Don't edit this file by hand.
 
+## [0.3.1](https://github.com/modpapi/scripthook-vi/compare/v0.3.0...v0.3.1) (2026-12-11)
+
+
+### Fixes
+
+* **sdk:** restore shvi_add_ps5_loader and load the PS5 add-on ([#36](https://github.com/modpapi/scripthook-vi/issues/36)) ([38e93ce](https://github.com/modpapi/scripthook-vi/commit/38e93cea610078799276fec9cad53204b5def614))
+
 ## [0.3.0](https://github.com/modpapi/scripthook-vi/compare/v0.2.0...v0.3.0) (2026-12-11)
 
 
