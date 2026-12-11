@@ -177,7 +177,7 @@ class FakePedScripts final : public ScriptBackend {
 public:
     std::uint64_t lastModel = 0;
     int frames_ = 0, framesUntilDone_ = 3;
-    bool supported_ = true, ownerReady_ = true;
+    bool supported_ = true, ownerReady_ = true, refuse_ = false;  // refuse_: the task finishes with no ped
     int callCount = 0;
     std::uint64_t taskBuf_[7] = {};
 
@@ -197,8 +197,9 @@ public:
         if (!task) return SHVI_E_INVALID_ARG;
         auto* q = reinterpret_cast<std::uint64_t*>(task);
         *status = frames_ >= framesUntilDone_ ? 5 : 3;
-        ref[0] = frames_ >= framesUntilDone_ ? 0x1234567890ABCDEFull : 0;
-        ref[1] = frames_ >= framesUntilDone_ ? 0xFEDCBA0987654321ull : 0;
+        const bool ped = frames_ >= framesUntilDone_ && !refuse_;
+        ref[0] = ped ? 0x1234567890ABCDEFull : 0;
+        ref[1] = ped ? 0xFEDCBA0987654321ull : 0;
         q[2] = static_cast<std::uint64_t>(*status) << 16;
         q[5] = ref[0];
         q[6] = ref[1];
@@ -230,7 +231,7 @@ static void TestPedCreate() {
     g_lines.clear();
     FakePedNatives natives;
     FakePedScripts scripts;
-    HostConfig cfg(&natives);
+    HostConfig cfg = Config(&natives);
     cfg.scripts = &scripts;
     Host h(cfg);
     g_api = h.Api();
@@ -272,14 +273,15 @@ static void TestPedCreate() {
 static void TestPedCreateFailures() {
     g_lines.clear();
     FakePedScripts scripts;
-    HostConfig cfg;
+    HostConfig cfg = Config();
     cfg.scripts = &scripts;
     Host h(cfg);
     g_api = h.Api();
 
     // Task with no reference is a failure.
     int owner = 0;
-    scripts.framesUntilDone_ = 1;  // Task finishes immediately with status 5 but no ref.
+    scripts.framesUntilDone_ = 1;  // the task finishes with status 5 but no ref
+    scripts.refuse_ = true;
     static bool didFail = false;
     auto script = [](void*) {
         shvi_entity_ref ped{};

@@ -146,6 +146,10 @@ struct HostAbi {
         if (!g_host) return SHVI_E_NOT_READY;
         Host& h = H();
         if (h.Blocked()) return SHVI_E_BLOCKED;
+        if (!h.scripts_->SupportsPedCreate()) {  // no game to create a ped in (sim, null backend)
+            if (!out || !model) return SHVI_E_INVALID_ARG;
+            return SHVI_E_UNSUPPORTED;
+        }
 
         pedcreate::Ops ops;
         ops.blocked = [] { return H().Blocked(); };
@@ -171,7 +175,7 @@ struct HostAbi {
             h.natives_->Push(1);
             h.natives_->Call();
         };
-        ops.wait = [] { Scheduler::Wait(0); };
+        ops.wait = [](std::uint32_t ms) { Scheduler::Wait(ms); };
         ops.nowMs = [&h]() -> std::uint64_t {
             if (h.cfg_.clock) return h.cfg_.clock();
 #if defined(_WIN32)
