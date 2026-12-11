@@ -22,7 +22,7 @@ import { VERSION } from "./version";
 
 const TARGET_CHOICES = [
   { value: "pc" as Target, label: "PC", hint: "Windows .asi, loaded by ScriptHook VI" },
-  { value: "ps5" as Target, label: "PS5", hint: "self-contained .elf mod image + ScriptHookVI.elf (ELF loader payload)" },
+  { value: "sim" as Target, label: "Simulator", hint: "test without the game (.so on Linux, .dll on Windows)" },
 ];
 const LANGUAGE_CHOICES = [
   { value: "cpp" as Language, label: "C++20", hint: "menus, typed natives, the full SDK (recommended)" },
@@ -47,7 +47,7 @@ export async function cmdNew(a: Args): Promise<void> {
   if (validateId(id)) throw new CliError(`--id: ${validateId(id)}`);
 
   let targets = parseList(a.opt("targets"), TARGETS, "target");
-  if (!targets) targets = interactive ? await multiSelect("Which platforms?", TARGET_CHOICES, ["pc", "ps5"]) : ["pc", "ps5"];
+  if (!targets) targets = interactive ? await multiSelect("Which platforms?", TARGET_CHOICES, ["pc"]) : ["pc"];
 
   let language = parseList(a.opt("lang"), LANGUAGES, "language")?.[0];
   if (!language) language = interactive ? await select("Language", LANGUAGE_CHOICES, "cpp") : "cpp";
