@@ -11,8 +11,18 @@
 #
 # On win64 and sim the SDK also builds shvi_sim (the offline simulator) and, when the project calls
 # enable_testing(), adds a test "<mod>_sim" that loads the mod and runs 300 simulated frames.
-# PS5 builds use the separate scripthook-vi-ps5 repository.
+# PS5 builds use the separate scripthook-vi-ps5 repository: its SDK add-on (shvi-sdk-ps5-<v>, unpacked
+# over this SDK) adds sdk/cmake/ShviModPs5.cmake, sdk/cmake/toolchains/ps5.cmake and the ps5 platform.
 include_guard(GLOBAL)
+
+if(SHVI_PLATFORM STREQUAL "ps5")
+  if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/ShviModPs5.cmake")
+    include("${CMAKE_CURRENT_LIST_DIR}/ShviModPs5.cmake")
+    return()
+  endif()
+  message(FATAL_ERROR "SHVI_PLATFORM=ps5 needs the PS5 SDK add-on: unpack shvi-sdk-ps5-<version> from "
+                      "https://github.com/modpapi/scripthook-vi-ps5/releases over this SDK")
+endif()
 
 get_filename_component(SHVI_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 set(SHVI_SDK_INCLUDE "${SHVI_ROOT}/sdk/include")
@@ -147,4 +157,8 @@ function(shvi_add_mod name)
   endif()
 endfunction()
 
-# PS5 builds use the separate scripthook-vi-ps5 repository.
+# shvi_add_ps5_loader(): builds the PS5 loader payload. Only the PS5 add-on (ShviModPs5.cmake) defines a
+# real one; here it does nothing, so one project file configures on every platform (the shvi CLI's
+# templates call it unconditionally).
+function(shvi_add_ps5_loader)
+endfunction()
