@@ -138,7 +138,7 @@ shvi_add_mod(script_tasks SOURCES samples/script_tasks/script_tasks.cpp NO_INSTA
 # The trainer: mod-menu logic on the generated NativeDB wrappers (sdk/include/shvi/natives_full.hpp).
 shvi_add_mod(trainer SOURCES samples/trainer/trainer_main.cpp NO_INSTALL)
 
-# ---------------------------------------------------------------- portable engine (sim, PS5 runtime)
+# ---------------------------------------------------------------- portable engine (sim)
 include(cmake/engine.cmake)
 
 enable_testing()
