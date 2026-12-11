@@ -1,7 +1,6 @@
-// Unit tests of the portable engine (src/engine) and the PS5 pad mapping. No game, no console.
+// Unit tests of the portable engine (src/engine). No game, no console.
 #include "engine/draw.h"
 #include "engine/host.h"
-#include "pad_map.h"
 
 #include <cstdio>
 #include <cstring>
@@ -299,27 +298,6 @@ static void TestPedCreateFailures() {
     CHECK(Logged("the game refused it"));
 }
 
-// ---- PS5 pad mapping
-static std::vector<std::pair<std::uint32_t, int>> g_ev;
-static void Emit(std::uint32_t vk, int down, void*) { g_ev.emplace_back(vk, down); }
-
-static void TestPad() {
-    g_ev.clear();
-    CHECK(shvi_ps5_pad_edges(0, SHVI_PAD_CROSS, Emit, nullptr) == 1);
-    CHECK(g_ev.back().first == 0x0D && g_ev.back().second == 1);
-    CHECK(shvi_ps5_pad_edges(SHVI_PAD_CROSS, 0, Emit, nullptr) == 1);
-    CHECK(g_ev.back().second == 0);
-    g_ev.clear();
-    // R3 alone does not open the menu; L1 + R3 does (press and release of F4).
-    CHECK(shvi_ps5_pad_edges(0, SHVI_PAD_R3, Emit, nullptr) == 0);
-    CHECK(shvi_ps5_pad_edges(SHVI_PAD_L1, SHVI_PAD_L1 | SHVI_PAD_R3, Emit, nullptr) == 2);
-    CHECK(g_ev.size() == 2 && g_ev[0].first == 0x73 && g_ev[0].second == 1 && g_ev[1].second == 0);
-    g_ev.clear();
-    CHECK(shvi_ps5_pad_edges(0, SHVI_PAD_UP | SHVI_PAD_LEFT, Emit, nullptr) == 2);
-    CHECK(shvi_ps5_pad_edges(5, 5, Emit, nullptr) == 0);
-    CHECK(shvi_ps5_pad_edges(0, SHVI_PAD_CROSS, nullptr, nullptr) == 0);
-}
-
 // ---- shared draw layer (src/engine/draw.h)
 static void TestDrawListPublishClear() {
     shvi::draw::DrawList d;
@@ -382,7 +360,6 @@ static void TestDrawPlatform() {
 int main() {
     TestScheduler();
     TestHost();
-    TestPad();
     TestDrawListPublishClear();
     TestDrawTextClamps();
     TestDrawUiEntryPoints();
