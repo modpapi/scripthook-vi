@@ -6,11 +6,10 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 # ---------------------------------------------------------------- platform
-# One tree, three platforms (sdk/include/shvi/shvi.h, "Platforms"):
+# One tree, two platforms (sdk/include/shvi/shvi.h, "Platforms"):
 #   win64  MSVC on Windows: the game core, proxy loaders, tools, samples as .asi, all tests
-#   ps5    -DCMAKE_TOOLCHAIN_FILE=sdk/cmake/toolchains/ps5.cmake: the ELF loader payload and the
-#          samples as self-contained PS5 mod images (<mod>.elf)
 #   sim    any other desktop compiler (Linux/macOS): the engine, shvi_sim and the samples as .so
+# PS5 builds use the separate scripthook-vi-ps5 repository.
 include(sdk/cmake/ShviMod.cmake)
 message(STATUS "ScriptHook VI platform: ${SHVI_PLATFORM}")
 if(NOT SHVI_PLATFORM STREQUAL "win64")
