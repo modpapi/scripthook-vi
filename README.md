@@ -40,7 +40,7 @@
 - [Install](#install)
 - [Purpose and rules](#purpose-and-rules)
 - [What it is](#what-it-is)
-- [One engine, every platform: PC, PS5, simulator](#one-engine-every-platform-pc-ps5-simulator)
+- [One engine, every platform: PC and simulator](#one-engine-every-platform-pc-and-simulator)
 - [Screenshots](#screenshots)
 - [How it runs today: the VIctory host](#how-it-runs-today-the-victory-host)
 - [Current progress](#current-progress)
@@ -65,11 +65,11 @@ Date of this status: 2026-12-02. The project is pre-alpha.
 | Platform | State |
 |---|---|
 | **Xbox Series exe 1.0.2.1 on Windows** (VIctory-based layer) | The hook, the overlay and the sample trainer operate in story mode |
-| **PS5**, game version 01.002.001, jailbroken console | `ScriptHookVI.elf` starts the runtime in the game. The pad hook, the script tick and the menu operate. 177 of 182 trainer features were available in the hardware test. The online guard is not connected on PS5: stay offline |
+| **PS5** | Maintained in separate [scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5) repository |
 | **Simulator** | Builds and tests run in CI |
 | **PC** | There is no GTA VI PC build yet |
 
-For details, see [Current progress](#current-progress) and the [PS5 platform](platforms/ps5/README.md).
+For details, see [Current progress](#current-progress). **For PS5 support**, see the [scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5) repository.
 
 ## Install
 
@@ -77,102 +77,23 @@ For details, see [Current progress](#current-progress) and the [PS5 platform](pl
 > Story mode only. Stay offline. You need your own legal copy of the game. This is pre-alpha software:
 > keep a backup of your saves.
 
-### 1. Pick the package
+**Use the `shvi` CLI** to download, build and install ScriptHook VI:
 
-Download one zip from the [latest release](https://github.com/modpapi/scripthook-vi/releases/latest).
+```powershell
+irm https://github.com/modpapi/scripthook-vi/releases/latest/download/install.ps1 | iex   # Windows
+```
 
-| You run GTA VI… | Download | Section |
-|---|---|---|
-| Xbox exe 1.0.2.1 under **larp (LarpCity)** | `scripthook-vi-<version>-runner.zip` | [larp](#a-larp-larpcity) |
-| Xbox exe 1.0.2.1 under VIctory, a VIctory fork (cool_fox, p1nkman-VI…) or darner, **without patching the layer** | `scripthook-vi-<version>-mods-folder.zip` | [Mods folder](#b-mods-folder-victory-and-darner) |
-| Xbox exe 1.0.2.1 under a VIctory build with `hosts/victory/load_host_dlls.patch` | `scripthook-vi-<version>-game-folder.zip` | [Patched VIctory](#c-patched-victory-victory_load_dlls) |
-| PS5, game 01.002.001, jailbroken console with an ELF loader | `scripthook-vi-<version>-ps5.zip` | [PS5](#d-ps5) |
+```sh
+curl -fsSL https://github.com/modpapi/scripthook-vi/releases/latest/download/install.sh | bash   # Linux, macOS
+```
 
-Every zip has an `INSTALL.txt` with these steps, the licence, and `extras/native_table_full.json`
-([all trainer features](#all-trainer-features-optional)). Check a download against `SHA256SUMS.txt`
-(`Get-FileHash <zip>` in PowerShell).
+This installs the CLI to `~/.shvi/bin`. Then run `shvi doctor` to check prerequisites, and `shvi install` to
+download and set up ScriptHook VI for your platform. See [docs/SDK.md](docs/SDK.md) for details.
 
-Check your game build first. On the Xbox exe, right-click `game_scarlett_master.exe` → Properties → Details:
-the file version must be **1.0.2.1**. ScriptHook VI stays inert on other builds and says so in its log.
+**PS5?** The PS5 platform is in the separate [scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5)
+repository with its own build, install and deploy guides.
 
-### A. larp (LarpCity)
-
-larp loads `xinput1_4.dll` from beside `larp.exe`, so ScriptHook VI goes there. Nothing needs patching.
-
-1. Copy **the contents of the zip's `runner\` folder** into `Larp\bin\`, beside `larp.exe`. You should end
-   up with:
-
-   ```
-   Larp\bin\larp.exe
-   Larp\bin\xinput1_4.dll                  starts ScriptHook VI, then forwards to Windows' own xinput1_4.dll
-   Larp\bin\shvi\ScriptHookVI.dll
-   Larp\bin\shvi\shvi_crash.exe
-   Larp\bin\shvi\natives\1794606036.json
-   Larp\bin\shvi\plugins\trainer.asi       plugins: the core loads every .asi here
-   Larp\bin\shvi\plugins\menu_demo.asi
-   Larp\bin\shvi\plugins\hello_engine.asi
-   ```
-
-2. Start the game with `series-x.cmd` or `series-s.cmd` as usual.
-3. Press **F4** in the game window for the trainer. Arrows or numpad move, Enter selects, Backspace goes back.
-
-The log is `Larp\bin\shvi\shvi.log`; its first line ends in `(runner start)`. larp's UPDATE zip keeps these
-files; in a new FULL folder, copy them again. Other runner exes that map the game themselves and import
-`xinput1_4.dll` take the same files beside the exe.
-
-### B. Mods folder (VIctory and darner)
-
-The layer loads every DLL in its mods folder, so nothing needs patching.
-
-1. Open the layer's mods folder. Create it if it is missing.
-
-   | Layer | Mods folder |
-   |---|---|
-   | VIctory and its forks | `%LOCALAPPDATA%\victory\mods` |
-   | darner | `%DARNER_HOME%\mods`, else `%LOCALAPPDATA%\darner\mods` |
-
-2. Copy **the contents of the zip's `mods\` folder** into it. You should end up with:
-
-   ```
-   <mods>\ScriptHookVI.dll                 the only DLL the layer loads
-   <mods>\shvi\shvi_crash.exe              writes crash reports
-   <mods>\shvi\natives\1794606036.json     the native table
-   <mods>\shvi\plugins\trainer.asi         plugins: the core loads every .asi here
-   <mods>\shvi\plugins\menu_demo.asi
-   <mods>\shvi\plugins\hello_engine.asi
-   ```
-
-   Do not put `ScriptHookVI.dll` inside the `shvi` folder: there it waits for a proxy loader and never starts.
-
-3. Start the game under the layer as you normally do.
-4. Press **F4** in the game window for the trainer.
-
-### C. Patched VIctory (`VICTORY_LOAD_DLLS`)
-
-1. Copy the zip's `game\shvi\` folder next to `game_scarlett_master.exe`. (`game\dinput8.dll` is for the PC
-   build; the layer does not need it.)
-2. Start the layer with the hook:
-
-   ```powershell
-   $env:VICTORY_LOAD_DLLS = "<game>\shvi\ScriptHookVI.dll"
-   .\victory.exe run "<game>\game_scarlett_master.exe" --console series-s --execute
-   ```
-
-3. Press **F4** for the trainer.
-
-### D. PS5
-
-Ask yourself before every console action: this runs code inside the game process.
-
-1. FTP one mod image, for example `mods/trainer.elf`, to `/data/shvi/mods/` on the console. Keep only one
-   `.elf` in that folder.
-2. Start GTA VI in story mode. Stay offline and off PSN.
-3. Send `ScriptHookVI.elf` to the ELF loader: `nc -q0 <ps5-ip> 9021 < ScriptHookVI.elf`. Send it once per game start.
-4. Press **L1+R3** for the menu. D-pad moves, Cross selects, Circle goes back.
-
-The online guard is not connected on PS5 yet. More in the [PS5 platform README](platforms/ps5/README.md).
-
-### Check that it works
+## Check that it works
 
 ScriptHook VI writes `shvi.log` in its `shvi` folder (`Larp\bin\shvi\shvi.log`, `<mods>\shvi\shvi.log` or
 `<game>\shvi\shvi.log`). A good start logs the start kind (`(runner start)`, `(mods-folder start)` or
@@ -216,20 +137,6 @@ Put the plugin's `.asi` in `shvi\plugins\` and restart (or turn on hot reload).
 
 Delete `ScriptHookVI.dll` (or `dinput8.dll` / `xinput1_4.dll`) and the `shvi` folder.
 
-### For mod authors: the SDK and CLI
-
-```powershell
-irm https://github.com/modpapi/scripthook-vi/releases/latest/download/install.ps1 | iex   # Windows
-```
-
-```sh
-curl -fsSL https://github.com/modpapi/scripthook-vi/releases/latest/download/install.sh | bash   # Linux, macOS
-```
-
-That installs the `shvi` CLI into `~/.shvi/bin` and the matching SDK. Then `shvi doctor`, `shvi new`,
-`shvi build`. See [Writing a plugin](#writing-a-plugin) and [docs/SDK.md](docs/SDK.md). To build
-ScriptHook VI itself, see [Build](#build).
-
 ## Purpose and rules
 
 ScriptHook VI is a research and education project. It studies GTA VI with reverse engineering. It is
@@ -245,9 +152,6 @@ The project keeps these rules:
 - **Story mode and offline only.** The hook runs only in single-player story mode. The online guard
   turns the hook off for the session when it finds an online session or an anti-cheat client. The
   project adds no evasion code.
-- **PS5 support follows the community rules.** The PS5 platform uses only open-source homebrew tools.
-  It uses no Sony SDK material. It shares or distributes no proprietary files. Keep the console off
-  PSN.
 - **No affiliation.** Rockstar Games and Take-Two Interactive do not endorse this project. GTA VI is
   their trademark. The screenshots show the game only for identification and documentation.
 
@@ -272,36 +176,33 @@ entity handles are 16-byte GUIDs. So the hook comes from the VI binary. It is no
 | **Overlay** | Generic DXGI/D3D12 hooks + Dear ImGui DX12 backend; plugins draw through a double-buffered draw list |
 | **SDK** | Stable C ABI (`shvi.h`), C++ sugar (`shvi.hpp`), menu toolkit (`ui.hpp`), typed natives (`natives_full.hpp`) |
 
-## One engine, every platform: PC, PS5, simulator
+## One engine, every platform: PC and simulator
 
-One mod source builds for every platform. The SDK picks the binary format. The `shvi` CLI does the rest:
+One mod source builds for PC and simulator. The SDK picks the binary format. The `shvi` CLI does the rest:
 
 ```sh
-shvi new                      # guided: name, platforms (PC / PS5), language (C++ / C), template, CI workflow
-shvi build                    # pc -> <mod>.asi   ps5 -> <mod>.elf + shvi_loader.elf   (PS5 via WSL on Windows)
+shvi new                      # guided: name, language (C++ / C), template, CI workflow
+shvi build                    # pc -> <mod>.asi   sim -> <mod>.so
 shvi test                     # run the mod offline in the simulator: no game, scripted keys, menu as text
-shvi package                  # dist/<mod>-<version>-pc.zip / -ps5.zip
-shvi deploy ps5 --host <ip>   # FTP the image, send the loader to the console's ELF loader (asks first)
+shvi package                  # dist/<mod>-<version>-pc.zip
 ```
 
 | Platform | Mod binary | Host | State |
 |---|---|---|---|
 | **PC** (`win64`) | `<mod>.asi` | `src/core` (this README) | in game ✅ |
-| **PS5** (`ps5`) | `<mod>.elf`: the mod + PS5 runtime + portable engine, one payload ELF; plus `shvi_loader.elf` | [`platforms/ps5`](platforms/ps5/README.md) | builds ✅, host-tested ✅, in-game runtime and menu on console ✅, online guard 📐 |
 | **Simulator** (`sim`) | `<mod>.so`, or the PC `.asi` | `tools/sim` on `src/engine` | ✅ CI |
 
+**PS5?** Build and deploy PS5 mods using the separate [scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5) repository.
+
 - **Templates**: `blank` (C or C++), `menu`, `trainer` (a mod-menu trainer whose features appear only when the
-  running build binds their natives). Each one is generated, built and run in CI on Windows, Linux and PS5.
-- **SDK**: `sdk/include` (the C ABI and C++ layers, ABI 1.12) plus `sdk/cmake/ShviMod.cmake`
-  (`shvi_add_mod()`) and `sdk/cmake/toolchains/ps5.cmake` (ps5-payload-sdk). Mods register with `SHVI_THIS_MODULE`;
-  `shvi/platform.h` gives the data folder on each platform; the PS5 pad arrives as the same key codes (L1+R3 = F4).
+  running build binds their natives). Each one is generated, built and run in CI on Windows and Linux.
+- **SDK**: `sdk/include` (the C ABI and C++ layers, ABI 1.12) plus `sdk/cmake/ShviMod.cmake` (`shvi_add_mod()`).
+  Mods register with `SHVI_THIS_MODULE`; `shvi/platform.h` gives the data folder on each platform.
 - **Portable engine** (`src/engine`): the `shvi_api` table, a fiber/ucontext script scheduler, the plugin loader.
-  The simulator and the PS5 runtime use it; the Windows core keeps its in-game verified implementation of the same ABI.
-- **Install the CLI**: `curl -fsSL https://github.com/modpapi/scripthook-vi/releases/latest/download/install.sh | bash`
-  (or `install.ps1` with `irm … | iex` on Windows), or from a checkout `cd tools/shvi-cli && bun link`.
-- **GitHub automation**: `.github/workflows/ci.yml` builds and tests win64, sim and ps5 (with ps5-payload-sdk) and
-  runs the CLI end to end. `release.yml` publishes the SDK, the CLI binaries and the install scripts on `v*` tags.
-  Generated mods get their own `build.yml` (simulate, pc, ps5, release).
+  The simulator uses it; the Windows core keeps its in-game verified implementation of the same ABI.
+- **GitHub automation**: `.github/workflows/ci.yml` builds and tests win64 and sim, and runs the CLI end to end.
+  `release.yml` publishes the SDK, the CLI binaries and the install scripts on `v*` tags.
+  Generated mods get their own `build.yml` (simulate, pc, release).
 
 The mod developer guide is [docs/SDK.md](docs/SDK.md).
 
@@ -469,9 +370,8 @@ ctest --test-dir build -C Release --output-on-failure
 cmake --install build --config Release --prefix dist
 ```
 
-Other platforms (the same tree): `cmake -S . -B build/sim` on Linux/macOS (engine, simulator, samples as `.so`,
-tests), and `cmake -S . -B build/ps5 -DCMAKE_TOOLCHAIN_FILE=sdk/cmake/toolchains/ps5.cmake` with ps5-payload-sdk
-(`shvi_loader.elf` and the samples as PS5 mod images).
+**Other platforms**: For Linux/macOS simulator builds, use `cmake -S . -B build/sim` on Linux/macOS (engine,
+simulator, samples as `.so`, tests). For PS5 builds, see the [scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5) repository.
 
 The unit tests need no game. With your own copy of the exe, `-DSHVI_GTA6_XBOX_EXE=<path>` adds the offline
 signature checks and the crossmap checks as ctests.
@@ -775,20 +675,19 @@ See [Purpose and rules](#purpose-and-rules) for the full list. In short:
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layer diagram, layers A to G |
 | [docs/REFERENCE_ANALYSIS.md](docs/REFERENCE_ANALYSIS.md) | How ScriptHookV-era projects locate natives, invoke them, impersonate threads and schedule scripts |
 | [docs/SCRIPT_MODDING.md](docs/SCRIPT_MODDING.md) | The VI script runtime (C#-like IL, linked modules), the engine's script patch system, routes to mod scripts and draw menus |
-| [docs/SDK.md](docs/SDK.md) | Mod developer guide: the `shvi` CLI, templates, `shvi_add_mod`, portable mods, the simulator, PS5 |
-| [platforms/ps5/README.md](platforms/ps5/README.md) | The PS5 platform: runtime, loader payload, status; design notes in [docs/ps5/](docs/ps5/) |
+| [docs/SDK.md](docs/SDK.md) | Mod developer guide: the `shvi` CLI, templates, `shvi_add_mod`, portable mods, the simulator |
 | [docs/NATIVEDB.md](docs/NATIVEDB.md) | The NativeDB: files, hashes, naming method and confidence levels |
 | [docs/TRAINER.md](docs/TRAINER.md) | The sample trainer: features, gating, what was confirmed in game |
 | [docs/reference/TEXT_MARKUP.md](docs/reference/TEXT_MARKUP.md) | Game text markup for HUD text: styles, button icons and their modifiers, icons; token lists in [TEXT_MARKUP_TOKENS.md](docs/reference/TEXT_MARKUP_TOKENS.md) |
 | [hosts/victory/](hosts/victory/) | The host patch for VIctory-based layers |
+| **[scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5)** | PS5 platform repository: runtime, loader payload, build, test and deployment guides |
 
 ## Layout
 
 ```
 sdk/include/shvi/   shvi.h (C ABI), shvi.hpp, platform.h, ui.hpp, vi_ui.hpp, natives_vi.hpp, natives_full.hpp
-sdk/cmake/          ShviMod.cmake (shvi_add_mod, shvi_add_ps5_loader), toolchains/ps5.cmake
-src/engine/         PORTABLE engine: shvi_api host, fiber/ucontext scheduler, plugin loader (sim, PS5)
-platforms/ps5/      PS5: runtime (engine + pad + log), loader payload (shvi_loader.elf), self2elf, tests
+sdk/cmake/          ShviMod.cmake (shvi_add_mod)
+src/engine/         PORTABLE engine: shvi_api host, fiber/ucontext scheduler, plugin loader (sim)
 src/loader/         generic proxy: MASM jump stubs + per-DLL export lists
 src/core/           GENERIC: scanner, PE, invoker, fibers, guard, crossmap, native table, overlay, core DLL
 src/games/gta6/     PER BUILD: Xbox 1.0.2.1 signatures, script runtime model, PC placeholder
@@ -796,11 +695,14 @@ nativedb/db/        NativeDB per build (PE timestamp)
 crossmap/           default per-build native table
 hosts/victory/      host patch for VIctory-based compatibility layers
 tools/              shvi_scan, shvi_pick_proxy, shvi_nativedb, sim (shvi_sim), shvi-cli (bun), release
-.github/workflows/  ci.yml (win64 + sim + ps5 + CLI e2e), release.yml (SDK + CLI binaries on v* tags)
+.github/workflows/  ci.yml (win64 + sim + CLI e2e), release.yml (SDK + CLI binaries on v* tags)
 samples/            hello_engine (C), menu_demo (C++), script_tasks (C++, ABI 1.9), trainer (C++, 181 features)
 tests/              unit tests (no game), proxy forwarding, NativeDB, D3D12 overlay (WARP)
 assets/             README screenshots
 ```
+
+**PS5 platform**: See the [scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5) repository for
+the complete PS5 build infrastructure, runtime, loader payload, and deployment guides.
 
 ## Contribute
 
