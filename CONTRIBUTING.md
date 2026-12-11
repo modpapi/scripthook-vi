@@ -47,9 +47,9 @@ Don't change version numbers or `CHANGELOG.md` in your PR. The full rules are in
 - After each merge, release-please keeps a `chore: release vX.Y.Z` PR open. It holds the version bump and
   the changelog section.
 
-To release, a maintainer merges that release PR. `.github/workflows/release.yml` then runs CI, builds the
-player zips and the SDK, and checks the packaged SDK archive. Then it tags `vX.Y.Z` on the merge commit and
-publishes the release. The CLI and its template tests live in modpapi/shvi.
+To release, a maintainer merges that release PR. `.github/workflows/release.yml` then runs CI, collects the
+engine DLL and the native tables, builds the SDK archive and checks it. Then it tags `vX.Y.Z` on the merge commit and
+publishes the release. Installing those assets is the job of the shvi CLI, in modpapi/shvi.
 
 A push to `main` whose version already has a release publishes nothing, and only refreshes the
 release PR. To rebuild the assets of a release, run the release workflow by hand on `main`.

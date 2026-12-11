@@ -2,7 +2,7 @@
  * ScriptHook VI - SDK release version.
  *
  * The version of the SDK these headers come from: the same x.y.z as the release
- * (shvi-sdk-x.y.z), the shvi CLI and project(VERSION) in the top CMakeLists.txt.
+ * (shvi-sdk-x.y.z) and project(VERSION) in the top CMakeLists.txt. The shvi CLI has its own versions.
  * Never edit these by hand: the release PR (release-please, docs/VERSIONING.md)
  * bumps them, and the release workflow refuses to publish when they disagree.
  *

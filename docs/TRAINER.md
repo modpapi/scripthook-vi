@@ -31,7 +31,7 @@ Each feature lists the natives it calls. The trainer calls nothing on trust:
 1. **Bound?** `Trainer::Refresh()` asks the host for every needed name (`native_exists`, ABI 1.5). A
    feature with a missing native shows dimmed with an `N/A` badge and does nothing. The footer
    names what it needs. The default native table has 43 behaviour-checked names, so only a handful are
-   available. Install `nativedb/db/<build>/native_table_full.json` to bind all 181 (seen in game).
+   available. With `nativedb/db/<build>/native_table_full.json` as the native table, all 181 bind (seen in game).
 2. **Trusted?** The weakest name confidence among its natives decides. A feature is *experimental* when
    that confidence is `guide`, `inferred-medium` or `guide-order-conflict`, or when the code marks an
    argument as a guess (`guess = true`). An experimental feature carries a `LOCKED` badge until you switch
@@ -483,15 +483,15 @@ Not possible with natives (no native reaches that state; these stay code patches
 - No-clip uses GTA V's camera rotation order (2) and Euler convention.
 - Headings are radians in VI (seen in game). The spawner passes the raw heading on. The heading setter converts from degrees.
 
-## 8. Build and install
+## 8. Build
 
 ```bat
 cmake --build build --config Release --target trainer shvi_trainer_tests
 build\Release\shvi_trainer_tests.exe
 ```
 
-`cmake --install` puts `trainer.asi` in `game\shvi\plugins`. For the full feature set, copy
-`nativedb\db\1794606036\native_table_full.json` to `<game>\shvi\natives\1794606036.json`. That replaces
+The plugin is `build\shvi\plugins\trainer.asi`. For the full feature set, the engine needs
+`nativedb\db\1794606036\native_table_full.json` as its `shvi\natives\1794606036.json`. That replaces
 the behaviour-checked table with one whose names are mostly unchecked: see `NATIVEDB.md` §5.
 
 To add a feature, make one `Action` / `Toggle` / `Int` / `Float` / `Choice` call in `Trainer::Register()`

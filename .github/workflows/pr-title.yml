@@ -36,7 +36,6 @@ jobs:
             sim
             nativedb
             gta6
-            hosts
             release
             deps
           requireScope: false

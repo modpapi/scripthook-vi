@@ -1,7 +1,6 @@
 # Portable engine pieces built inside the Windows (win64) tree: the simulator and engine tests.
 shvi_engine_library()
 shvi_sim_runner()
-install(TARGETS shvi_sim RUNTIME DESTINATION tools)
 
 # hello_engine in the simulator: the sim answers STRING_HASH exactly, so the mod's own check must agree.
 add_test(NAME sim_hello_engine_hash COMMAND shvi_sim $<TARGET_FILE:hello_engine> --frames 400 --frame-ms 16

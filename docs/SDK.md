@@ -4,7 +4,7 @@ This SDK builds a GTA VI story-mode mod from **one source tree** for:
 
 | Target | Output | Runs in | Status |
 |---|---|---|---|
-| `pc` | `<mod>.asi` (Windows DLL) | ScriptHook VI core (`dinput8.dll` + `shvi/ScriptHookVI.dll`), today under the VIctory-based layer | in game ✅ |
+| `pc` | `<mod>.asi` (Windows DLL) | The engine, `ScriptHookVI.dll` (today the Xbox exe under a VIctory-based layer, larp or darner) | in game ✅ |
 | `sim` | `<mod>.so` / the PC `.asi` | `shvi_sim`, the offline simulator: no game, scripted keys, menu as text | ✅ (CI) |
 
 PS5 mods are built from the same source with the separate
@@ -16,12 +16,10 @@ Story mode and offline only. Every host stops all mods when it detects an online
 
 ## Quick start (the `shvi` CLI)
 
-```sh
-# install (single binary + SDK into ~/.shvi)
-curl -fsSL https://github.com/modpapi/shvi/releases/latest/download/install.sh | bash       # Linux / macOS / WSL
-irm https://github.com/modpapi/shvi/releases/latest/download/install.ps1 | iex              # Windows PowerShell
-# or from a checkout of https://github.com/modpapi/shvi:  bun run cli   (the CLI has its own repository and releases)
+The [`shvi` CLI](https://github.com/modpapi/shvi) has its own repository, releases and install guide. It fetches
+this SDK and the engine for you.
 
+```sh
 shvi doctor                 # what this machine can build, and how to fix the rest
 shvi new                    # guided: name, language (C++ / C), template, CI workflow
 cd my-mod
@@ -77,6 +75,102 @@ cmake -S . -B build/sim && cmake --build build/sim && ctest --test-dir build/sim
 
 `shvi_add_mod(<name> SOURCES ... [INCLUDES ...] [DEFINES ...] [LIBS ...] [SIM_ARGS ...] [NO_INSTALL])`.
 On `pc` and `sim` it also builds `shvi_sim`. It adds a `<name>_sim` test (300 frames, opens and walks the menu).
+
+## Writing a plugin
+
+### C
+
+```c
+#include <shvi/shvi.h>
+static const shvi_api* api;
+
+static void main_loop(void* user) {
+    for (;;) {
+        api->native_init(shvi_engine_hash("STRING_HASH"));  /* a function the profile bound */
+        api->native_push64(shvi_p2u("name"));
+        api->native_push64(0);
+        uint32_t h = (uint32_t)api->native_call()[0];
+        /* ... */
+        api->script_wait(0);
+    }
+}
+SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* a) {
+    if (!shvi_api_compatible(a)) return SHVI_E_ABI_MISMATCH;
+    api = a;
+    return a->script_register(SHVI_THIS_MODULE, main_loop, NULL);  /* same on PC and PS5 */
+}
+```
+
+You can call natives only from script callbacks (fibers) and `tick_register` callbacks. The host refuses
+calls from `shvi_plugin_load`, from keyboard callbacks and from your own threads.
+
+### C++ with the typed NativeDB and a menu
+
+```cpp
+#include <shvi/shvi.hpp>
+#include <shvi/natives_full.hpp>
+#include <shvi/ui.hpp>
+#include <shvi/vi_ui.hpp>
+
+shvi::ui::InputQueue g_input;  // a->keyboard_register(&shvi::ui::InputQueue::OnKey, &g_input) in shvi_plugin_load
+
+void ScriptMain(void*) {
+    using namespace shvi;
+    using namespace shvi::nativedb::all;
+    ui::Style style;
+    ui::Menu menu("MY MOD");
+    menu.Root().Button("Heal", [] { auto me = PLAYER_PED_ID(); SET_ENTITY_HEALTH(me, GET_ENTITY_MAX_HEALTH(me, false), {}, false, false); });
+    vi::EngineBackend backend;
+    for (;;) {
+        for (ui::Action a; (a = g_input.Pop()) != ui::Action::None;) menu.Handle(a);  // F4 opens
+        if (menu.IsOpen()) {
+            vi::DisableMenuControls();                                          // game control actions
+            input_block(SHVI_INPUT_BLOCK_KEYBOARD | SHVI_INPUT_BLOCK_PAD_NAV);  // ABI 1.11: keys, d-pad/A/B
+        }
+        ui::Submit(backend, menu.Layout(style));
+        wait(0);
+    }
+}
+```
+
+GTA VI natives have no name hashes, so the host binds names from the per-build table.
+`shvi_engine_hash("NAME")` / `shvi::sdk::EngineHash("NAME")` = `0x5649 << 48 | atStringHash(name)`.
+An unbound name returns zeros. `native_exists` (ABI 1.5) tells a plugin what is available.
+`samples/trainer` shows the full pattern: it gates by availability and name confidence, and holds per frame.
+
+`input_block` (ABI 1.11) keeps input from the game for one frame: call it on every tick the menu is open.
+The core answers the host's `GetAsyncKeyState` and `XInputGetState` calls with "not pressed" (every key; the
+pad's d-pad, A and B; the sticks still pass). Your keyboard callbacks still get every key. A block lapses
+about 500 ms after the last tick, and it is off while the game-ready gate is closed or the guard has latched.
+
+A native that faults three plugin calls in a row is cut off for the session: its calls return zeros at once,
+and `shvi.log` names it once. A call that returns resets the count. Each fault leaves the game mid-call, and
+many of them make it assert.
+
+### Notifications and images (ABI 1.11)
+
+```cpp
+shvi::notify("Trainer loaded");                  // any thread; duration <= 0: about 4.5 s
+std::uint32_t logo = 0;
+shvi::texture_load("trainer/logo.png", &logo);   // at load; relative to the plugin's folder
+// in a script or tick callback, every frame it should show:
+shvi::draw_image(logo, 0.02f, 0.05f, 0.12f, 0.0f);  // h <= 0 keeps the aspect ratio
+shvi::draw_image(logo, 0.02f, 0.30f, 0.12f, 0.0f, 0xFFFFFF80u);  // rgba tint: half opaque
+```
+
+- `notify` shows a one-line message bottom-left, above the minimap: up to 5 at once, newest at the bottom,
+  the oldest pushed out first, each fading over its last 0.4 s (at most a minute). They are drawn by the
+  tick, so they need the game's script thread running; they also show while plugins are paused by the
+  ready gate (loading screens, pause menu), not after the online guard latched. Hot reload uses them to
+  say which plugin was loaded, reloaded, unloaded, or failed.
+- `texture_load` takes PNG, JPEG, BMP (anything WIC decodes), up to 4096 px a side. It only checks that the
+  file exists; the overlay decodes it the first time a frame draws it. A file that fails to decode is
+  logged once in `shvi.log` and never drawn. Textures belong to the plugin and are freed when it unloads.
+- `draw_image` draws like `UI_DRAW_RECT`, in call order with rects and text: coordinates are 0..1 of the
+  screen, script and tick callbacks only. The PS5 renderers skip images.
+
+While you develop, turn on [hot reload](RUNTIME.md#hot-reload): the engine reloads a plugin when its `.asi`
+changes.
 
 ## Writing portable mods
 
@@ -188,9 +282,12 @@ if (shvi::ped_create(key, x, y, z, heading, 0, &ped) == SHVI_OK) { /* ped is a v
 
 ## ABI and versions
 
-`shvi.h` is append-only (`SHVI_ABI_MAJOR`.`SHVI_ABI_MINOR`, 1.12 in this SDK). Every release ships an
-SDK, `shvi-sdk-<version>.tar.gz` / `.zip`. The shvi CLI repository (modpapi/shvi) builds a mod from every template
-against it. `shvi/version.h` (`SHVI_SDK_VERSION_STRING`, included by `shvi.h`) and the
-archive's `VERSION` and `ABI` files say which release you have. The CLI is released separately
-(modpapi/shvi); each CLI release names the SDK it targets by default. `shvi.json` pins `sdk.version`. On first use, `shvi` downloads that SDK release into `~/.shvi/sdk/<version>`.
-`--sdk <dir>` or `SHVI_SDK` points at a checkout instead.
+`shvi.h` is append-only (`SHVI_ABI_MAJOR`.`SHVI_ABI_MINOR`, 1.12 in this SDK). A mod built for ABI 1.N loads
+on any engine with ABI 1.M where M ≥ N.
+
+Every release of this repository publishes the SDK as `shvi-sdk-<version>.tar.gz`, next to the engine
+(`ScriptHookVI.dll`). `shvi/version.h` (`SHVI_SDK_VERSION_STRING`, included by `shvi.h`) and the archive's
+`VERSION` and `ABI` files say which release you have. The CLI (modpapi/shvi) has its own versions: each CLI
+release names the SDK it targets by default, `shvi.json` pins `sdk.version`, and the CLI downloads that SDK
+into `~/.shvi/sdk/<version>`. `--sdk <dir>` or `SHVI_SDK` points it at a checkout of this repository instead.
+The CLI repository's CI builds a mod from every template against this SDK.

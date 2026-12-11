@@ -1,6 +1,6 @@
 # Builds and tests the engine and SDK on every platform. The shvi CLI and its tests live in modpapi/shvi, whose CI
 # builds a mod from every template against this repository.
-# Also called by release.yml, which packages what these jobs upload.
+# Also called by release.yml, which publishes the engine DLL this workflow uploads.
 name: ci
 
 on:
@@ -25,12 +25,12 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
-      - name: Install (game folder layout + tools)
-        run: cmake --install build --config Release --prefix dist/win64
       - uses: actions/upload-artifact@v4
         with:
-          name: win64-runtime
-          path: dist/win64
+          name: engine-win64
+          path: |
+            build/Release/ScriptHookVI.dll
+            build/Release/ScriptHookVI.pdb
           if-no-files-found: error
 
   linux-sim:

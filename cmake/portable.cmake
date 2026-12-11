@@ -8,7 +8,6 @@ shvi_add_mod(menu_demo SOURCES samples/menu_demo/menu_demo.cpp)
 shvi_add_mod(trainer SOURCES samples/trainer/trainer_main.cpp)
 
 # The same engine checks as the Windows tree runs (cmake/engine.cmake), minus the Windows core.
-install(TARGETS shvi_sim RUNTIME DESTINATION tools)
 add_test(NAME sim_hello_engine_hash COMMAND shvi_sim $<TARGET_FILE:hello_engine> --frames 400
          --expect "SDK = 0x" --expect "hello_engine: running on GTA VI (simulated)")
 add_test(NAME sim_trainer_menu COMMAND shvi_sim $<TARGET_FILE:trainer> --frames 240 --bind-all --draw

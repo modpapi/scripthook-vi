@@ -12,8 +12,8 @@ releases by merging the bot's release PR. Nobody edits a version number or `CHAN
 | **Plugin ABI** `MAJOR.MINOR` | `SHVI_ABI_MAJOR` / `SHVI_ABI_MINOR` in `sdk/include/shvi/shvi.h` | You, in the PR that changes the ABI (see below). |
 | **Game build** | `nativedb/db/<PE timestamp>/`, `crossmap/*.json` | Not a version of ours. A supported game build is a feature (see below). |
 
-One release number covers everything we ship together: the core (`ScriptHookVI.dll` / `.elf`), the
-player zips and the SDK (`shvi-sdk-X.Y.Z`). The `shvi` CLI lives in modpapi/shvi with its own versions; each CLI
+One release number covers everything this repository ships together: the engine (`ScriptHookVI.dll`), the
+default native tables and the SDK (`shvi-sdk-X.Y.Z`). The `shvi` CLI lives in modpapi/shvi with its own versions; each CLI
 release names the SDK it targets by default (`shvi.sdk` in its `packages/cli/package.json`).
 
 ## Which number goes up
@@ -23,7 +23,7 @@ number, not the major.
 
 | Change | PR title | Before 1.0 | From 1.0 |
 |---|---|---|---|
-| Something a mod, a player setup or a script can rely on breaks | `feat(scope)!: ...` or a `BREAKING CHANGE:` footer | 0.**Y**.0 | **X**.0.0 |
+| Something a mod, the CLI or a script can rely on breaks | `feat(scope)!: ...` or a `BREAKING CHANGE:` footer | 0.**Y**.0 | **X**.0.0 |
 | New feature, new native wrapper, new supported game build | `feat(scope): ...` | 0.**Y**.0 | X.**Y**.0 |
 | Bug fix, crash fix, a corrected native name or signature | `fix(scope): ...` | 0.Y.**Z** | X.Y.**Z** |
 | Faster with no behaviour change | `perf(scope): ...` | 0.Y.**Z** | X.Y.**Z** |
@@ -40,8 +40,8 @@ Mark it `!` when any of these is true:
 - C++ SDK: something in `shvi.hpp`, `ui.hpp`, `vi_ui.hpp` or `natives_*.hpp` is removed or renamed, or
   its signature changes so that mod code no longer compiles. A native that only gets a better name keeps
   its old name as a deprecated alias for one minor release. After that, removing the alias is breaking.
-- Players: the install layout, a file name or an option file changes, so that players have to install
-  again or move files.
+- Runtime: what the engine reads on disk (the `shvi` folder layout, a file name, an option file or a start
+  kind, see `docs/RUNTIME.md`) changes, so that the shvi CLI or existing installs must change.
 - We stop supporting a game build or a host (larp, VIctory, darner).
 
 Adding things is not breaking: a new function at the end of `shvi_api`, new wrappers, new options with
@@ -74,12 +74,12 @@ PRs are squash-merged, and the title becomes the commit on `main` that release-p
 feat(core): plugin hot reload (shvi\hot_reload.on)
 fix(sim): --expect matched text logged after the run ended
 feat(sdk)!: shvi_api 2.0, script_wait takes milliseconds
-docs: install steps for darner
+docs: the start kinds in docs/RUNTIME.md
 ```
 
-- Scopes: `core`, `sdk`, `pc`, `sim`, `nativedb`, `gta6`, `hosts`, `release`, `deps`. The
-  scope is optional. Use the part that players or mod authors notice.
-- Write the subject for the changelog reader, a player or a mod author. Say what changes for them, not
+- Scopes: `core`, `sdk`, `pc`, `sim`, `nativedb`, `gta6`, `release`, `deps`. The
+  scope is optional. Use the part that mod authors or the CLI notice.
+- Write the subject for the changelog reader, a mod author or a CLI maintainer. Say what changes for them, not
   how you did it.
 - One subject per PR, as `CONTRIBUTING.md` asks. A PR that fixes one thing and adds another should be
   two PRs. Otherwise the changelog shows only one of them.
@@ -101,7 +101,7 @@ END_COMMIT_OVERRIDE
 2. When you want to release, review that PR. Check that the version and the changelog look right. Before
    you merge, test the build from `main` on the hardware we support (PC game build). See
    `CONTRIBUTING.md`.
-3. Merge it. The release workflow runs CI, builds the player zips and the SDK, and checks the
+3. Merge it. The release workflow runs CI, collects the engine DLL and the native tables, builds the SDK, and checks the
    packaged SDK archive. Then it
    tags `vX.Y.Z` and publishes the release, with the changelog section and an "SDK for mod authors"
    section as the notes. If any step fails, nothing is published. Fix the problem in a new PR and merge

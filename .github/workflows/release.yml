@@ -3,20 +3,18 @@
 #
 # Nobody bumps versions by hand. release-please reads the conventional commits merged since the last
 # release and keeps a "chore: release vX.Y.Z" PR that bumps version.txt, project(VERSION) in
-# CMakeLists.txt and sdk/include/shvi/version.h, and adds the "## [X.Y.Z]"
-# section to CHANGELOG.md. Merging that PR is the release: this workflow then runs CI, builds every
-# package, checks the packaged SDK's version, tags vX.Y.Z on the merge commit and publishes the release with that
-# changelog section as its notes. A push to main whose version is already released publishes nothing
-# and only refreshes the release PR. Pushing a v* tag by hand, or running the workflow by hand,
-# (re)publishes that version.
+# CMakeLists.txt and sdk/include/shvi/version.h, and adds the "## [X.Y.Z]" section to CHANGELOG.md.
+# Merging that PR is the release: this workflow then runs CI, collects the assets, checks the SDK's
+# version, tags vX.Y.Z on the merge commit and publishes the release with that changelog section as its
+# notes. A push to main whose version is already released publishes nothing and only refreshes the
+# release PR. Running the workflow by hand on main (re)publishes that version.
 #
-# Assets: player zips (mods folder, game folder, runner), the SDK (tar.gz + zip, with the prebuilt
-# PC runtime), and SHA256SUMS.txt. The shvi CLI and its install scripts are released from modpapi/shvi.
-#
-# The SDK is what every mod author builds against, so no release goes out without it, and none goes out
-# with an SDK whose version does not match: the package job unpacks the very shvi-sdk-<version>.tar.gz that
-# will be published and checks it. Building a mod from every template against the SDK is the CI of the shvi
-# CLI repository (modpapi/shvi). PS5 releases come from the separate scripthook-vi-ps5 repository.
+# Assets, and nothing else (installing them is the shvi CLI's job, modpapi/shvi):
+#   ScriptHookVI.dll, ScriptHookVI.pdb   the engine (win64)
+#   natives-<PE timestamp>.json          the default native table for each supported game build
+#   shvi-sdk-<version>.tar.gz            the SDK: headers, CMake, portable engine, simulator, samples
+#   SHA256SUMS.txt
+# PS5 releases come from the separate scripthook-vi-ps5 repository.
 name: release
 
 on:
@@ -79,29 +77,29 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.plan.outputs.version }}
-      TAG: ${{ needs.plan.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
       - uses: actions/download-artifact@v4
         with:
-          name: win64-runtime
-          path: artifacts/win64
-      - name: Player packages
-        run: bash tools/release/package-players.sh --version "$VERSION" --win64 artifacts/win64 --out dist
-      - name: SDK archives
+          name: engine-win64
+          path: dist
+      - name: Native tables
         run: |
-          bun tools/release/package-sdk.ts --version "$VERSION" \
-            --win64-runtime artifacts/win64 --out dist
-      - name: Check the SDK archive that will be published
+          # crossmap/<table>.json -> natives-<PE timestamp>.json, the name the engine loads it by.
+          cp crossmap/gta6_xbox_1.0.2.1.json dist/natives-1794606036.json
+      - name: SDK archive
+        run: bun tools/release/package-sdk.ts --version "$VERSION" --out dist
+      - name: Check the assets that will be published
         run: |
+          test -s dist/ScriptHookVI.dll && test -s dist/ScriptHookVI.pdb
           tmp="$(mktemp -d)"; tar -xzf "dist/shvi-sdk-$VERSION.tar.gz" -C "$tmp"
           test "$(cat "$tmp/shvi-sdk-$VERSION/VERSION")" = "$VERSION"
           grep -q "SHVI_SDK_VERSION_STRING \"$VERSION\"" "$tmp/shvi-sdk-$VERSION/sdk/include/shvi/version.h"
       - name: Checksums
         run: |
           cd dist
-          sha256sum scripthook-vi-*.zip shvi-sdk-*.tar.gz shvi-sdk-*.zip > SHA256SUMS.txt
+          sha256sum ScriptHookVI.dll ScriptHookVI.pdb natives-*.json shvi-sdk-*.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Release notes from CHANGELOG.md
         run: |
@@ -110,43 +108,32 @@ jobs:
             on && index($0, "## [") == 1 { exit }
             on { print }
           ' CHANGELOG.md > notes.md
-          {
-            echo
-            echo "## Install"
-            echo
-            echo "Download the zip for your setup and follow \`INSTALL.txt\` inside it, or the"
-            echo "[install guide](https://github.com/${{ github.repository }}/blob/$TAG/README.md#install)."
-            echo
-            echo "| Zip | For |"
-            echo "|---|---|"
-            echo "| \`scripthook-vi-$VERSION-runner.zip\` | Xbox exe 1.0.2.1 under larp (LarpCity), beside \`larp.exe\` |"
-            echo "| \`scripthook-vi-$VERSION-mods-folder.zip\` | Xbox exe 1.0.2.1 under an unpatched VIctory, a VIctory fork or darner |"
-            echo "| \`scripthook-vi-$VERSION-game-folder.zip\` | VIctory with \`load_host_dlls.patch\`; the future PC build |"
-            echo "| \`shvi-sdk-$VERSION.zip\` / \`.tar.gz\` | SDK for mod authors (the \`shvi\` CLI is released from [modpapi/shvi](https://github.com/modpapi/shvi)) |"
-            echo
-            echo "Story mode only. Stay offline. You need your own legal copy of the game."
-          } >> notes.md
           abi="$(cat dist/shvi-sdk-$VERSION/ABI)"
           {
             echo
-            echo "## SDK for mod authors"
+            echo "## Assets"
             echo
-            echo "\`shvi-sdk-$VERSION\` (plugin ABI $abi): headers (\`shvi/version.h\` says \`$VERSION\`), CMake, the"
-            echo "simulator, samples, and the prebuilt PC runtime. The shvi CLI repository builds a mod from"
-            echo "every template against it."
+            echo "Install with the [shvi CLI](https://github.com/modpapi/shvi): it downloads these and sets them up for your host."
             echo
-            echo "- With the [shvi CLI](https://github.com/modpapi/shvi): \`shvi new\`, or \`shvi sdk install $VERSION\` to fetch it."
-            echo "- By hand: unpack the zip and point CMake at it (\`SHVI_SDK_DIR\`); see \`docs/SDK.md\` inside."
-            echo "- Mods built for plugin ABI $abi load on any host with ABI ${abi%%.*}.x where x >= ${abi#*.}."
+            echo "| Asset | What |"
+            echo "|---|---|"
+            echo "| \`ScriptHookVI.dll\` / \`.pdb\` | The engine (win64), plugin ABI $abi |"
+            echo "| \`natives-1794606036.json\` | Default native table for GTA VI Xbox exe 1.0.2.1 |"
+            echo "| \`shvi-sdk-$VERSION.tar.gz\` | SDK for mod authors: headers, CMake, simulator, samples |"
+            echo "| \`SHA256SUMS.txt\` | Checksums |"
+            echo
+            echo "Mods built for plugin ABI $abi load on any engine with ABI ${abi%%.*}.x where x >= ${abi#*.}."
+            echo "Story mode only. Stay offline. You need your own legal copy of the game."
           } >> notes.md
           cat notes.md
       - uses: actions/upload-artifact@v4
         with:
           name: release-dist
           path: |
-            dist/scripthook-vi-*.zip
+            dist/ScriptHookVI.dll
+            dist/ScriptHookVI.pdb
+            dist/natives-*.json
             dist/shvi-sdk-*.tar.gz
-            dist/shvi-sdk-*.zip
             dist/SHA256SUMS.txt
             notes.md
           if-no-files-found: error
@@ -170,7 +157,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          files=(dist/scripthook-vi-*.zip dist/shvi-sdk-*.tar.gz dist/shvi-sdk-*.zip dist/SHA256SUMS.txt)
+          files=(dist/ScriptHookVI.dll dist/ScriptHookVI.pdb dist/natives-*.json dist/shvi-sdk-*.tar.gz dist/SHA256SUMS.txt)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber
             gh release edit "$TAG" --notes-file notes.md

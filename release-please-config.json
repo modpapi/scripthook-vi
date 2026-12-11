@@ -6,7 +6,7 @@
   "bump-minor-pre-major": true,
   "skip-github-release": true,
   "pull-request-title-pattern": "chore: release v${version}",
-  "pull-request-header": "Merging this PR releases this version: `.github/workflows/release.yml` builds every package, checks the packaged SDK and publishes the release. See docs/VERSIONING.md.",
+  "pull-request-header": "Merging this PR releases this version: `.github/workflows/release.yml` publishes the engine DLL, the native tables and the SDK. See docs/VERSIONING.md.",
   "changelog-sections": [
     { "type": "feat", "section": "Features" },
     { "type": "fix", "section": "Fixes" },

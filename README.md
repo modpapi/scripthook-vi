@@ -1,7 +1,7 @@
 <h1 align="center">ScriptHook VI</h1>
 
 <p align="center">
-  <b>A script hook, native SDK and mod-menu toolkit for GTA VI story mode.</b><br>
+  <b>The script hook engine and native SDK for GTA VI story mode.</b><br>
   C ABI for plugins · typed NativeDB · fiber scripts · D3D12 overlay · fail-closed online guard
 </p>
 
@@ -25,188 +25,73 @@
 </p>
 
 > [!IMPORTANT]
-> **There is no GTA VI PC build yet.** Everything here runs today against the **Xbox Series executable
-> (`game_scarlett_master.exe`, version 1.0.2.1)**. Windows runs that executable through a
-> work-in-progress **Xbox-to-PC compatibility layer based on [VIctory](#how-it-runs-today-the-victory-host)**
-> (the fork in use is cool_fox). A small host patch loads the hook into that process.
->
-> All signatures, offsets and native tables are **per game build**. You must re-derive them for every
-> version, and for the PC release. The project's goal is a **generic hook**: one core, plus a small
-> per-build profile that the tools in this repository produce. The hook is not tied to a single build.
+> **There is no GTA VI PC build yet.** Everything here runs against the **Xbox Series executable
+> (`game_scarlett_master.exe`, version 1.0.2.1)**, which Windows runs through an Xbox-to-PC compatibility
+> layer based on [VIctory](https://github.com/Marvisak/VIctory). Signatures, offsets and native tables are
+> per game build; the goal is one generic core plus a small per-build profile.
 
-## Contents
+## What this repository is
 
-- [Current status](#current-status)
-- [Install](#install)
-- [Purpose and rules](#purpose-and-rules)
-- [What it is](#what-it-is)
-- [One engine, every platform: PC and simulator](#one-engine-every-platform-pc-and-simulator)
-- [Screenshots](#screenshots)
-- [How it runs today: the VIctory host](#how-it-runs-today-the-victory-host)
-- [Current progress](#current-progress)
-- [Roadmap](#roadmap)
-- [Architecture](#architecture)
-- [Build](#build)
-- [Run it](#run-it)
-- [Writing a plugin](#writing-a-plugin)
-- [NativeDB](#nativedb)
-- [Native console](#native-console)
-- [Native call tracer](#native-call-tracer)
-- [What is (and is not) in this repository](#what-is-and-is-not-in-this-repository)
-- [Scope and rules](#scope-and-rules)
-- [Docs](#docs)
-- [Contribute](#contribute)
-- [License](#license)
+This repository is the **engine** and the **SDK**. It builds and releases exactly two things:
 
-## Current status
+| Output | What it is |
+|---|---|
+| `ScriptHookVI.dll` | The engine: loads plugins (`.asi`) into the game, runs their scripts every frame, calls the game's natives, draws their overlay, and turns itself off outside story mode |
+| `shvi-sdk-<version>.tar.gz` | The SDK mods build against: C ABI and C++ headers, `shvi_add_mod()` CMake, the portable engine and the offline simulator |
 
-Date of this status: 2026-12-02. The project is pre-alpha.
+**Installing is not done here.** The [`shvi` CLI](https://github.com/modpapi/shvi) downloads the engine and the
+SDK from this repository's releases, sets the engine up for your host, and creates, builds, tests and packages
+mods. What the engine expects to find on disk is specified in [docs/RUNTIME.md](docs/RUNTIME.md).
+
+**PS5?** The PS5 runtime lives in [scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5), which
+uses this SDK.
+
+## Status
+
+Pre-alpha. Details and roadmap: [docs/PROGRESS.md](docs/PROGRESS.md).
 
 | Platform | State |
 |---|---|
-| **Xbox Series exe 1.0.2.1 on Windows** (VIctory-based layer) | The hook, the overlay and the sample trainer operate in story mode |
-| **PS5** | Maintained in separate [scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5) repository |
+| **Xbox Series exe 1.0.2.1 on Windows** (VIctory-based layers, larp, darner) | The engine, the overlay and the sample trainer work in story mode |
 | **Simulator** | Builds and tests run in CI |
 | **PC** | There is no GTA VI PC build yet |
+| **PS5** | [scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5) |
 
-For details, see [Current progress](#current-progress). **For PS5 support**, see the [scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5) repository.
+## How it works
 
-## Install
-
-> [!WARNING]
-> Story mode only. Stay offline. You need your own legal copy of the game. This is pre-alpha software:
-> keep a backup of your saves.
-
-**Use the `shvi` CLI** to download, build and install ScriptHook VI:
-
-```powershell
-irm https://github.com/modpapi/shvi/releases/latest/download/install.ps1 | iex   # Windows
-```
-
-```sh
-curl -fsSL https://github.com/modpapi/shvi/releases/latest/download/install.sh | bash   # Linux, macOS
-```
-
-This installs the CLI to `~/.shvi/bin`. Then run `shvi doctor` to check prerequisites, and `shvi install` to
-download and set up ScriptHook VI for your platform. See [docs/SDK.md](docs/SDK.md) for details.
-
-**PS5?** The PS5 platform is in the separate [scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5)
-repository with its own build, install and deploy guides.
-
-## Check that it works
-
-ScriptHook VI writes `shvi.log` in its `shvi` folder (`Larp\bin\shvi\shvi.log`, `<mods>\shvi\shvi.log` or
-`<game>\shvi\shvi.log`). A good start logs the start kind (`(runner start)`, `(mods-folder start)` or
-`(hosted start)`), the
-scan report, the DXGI hooks and one line per plugin. If the menu does not open:
-
-| Log says | Fix |
-|---|---|
-| no `shvi.log` at all | The core was not loaded: check where you copied the files (step A.1 or B.2), or `VICTORY_LOAD_DLLS` |
-| `required signatures missing … staying inert` | Your game build is not 1.0.2.1 |
-| `title not found … staying inert` | The layer did not map the game where the core looks for it: open an issue with the log |
-| `online guard LATCHED: …` | The game left story mode or an anti-cheat client loaded. Restart the game in story mode, offline |
-| `plugin …: LoadLibrary failed` / `faulted` | That plugin is broken or built for another ABI: remove it from `shvi\plugins` |
-| trainer entries show as unavailable | Their natives are not in the default table: see [all trainer features](#all-trainer-features-optional) |
-
-Crash reports go to `shvi\crashes\`. Open an issue with the log and the report.
-
-### All trainer features (optional)
-
-The installed native table holds only names checked against the game's behaviour, so some trainer features
-show as unavailable. To bind every feature, copy `extras\native_table_full.json` from the zip over
-`shvi\natives\1794606036.json`. Most of its names are not checked yet (see [NativeDB](#nativedb)).
-
-### Options
-
-Create an empty file with this name in the `shvi` folder:
-
-| File | Effect |
-|---|---|
-| `console.on` | [Native console](#native-console) (key left of 1) and [call tracer](#native-call-tracer) |
-| `hot_reload.on` | [Hot reload](#hot-reload): plugins reload when their `.asi` changes |
-| `overlay.off` | No overlay |
-| `crash_report.off` | No crash reports |
-| `overlay_test.on` | Draws a magenta rectangle every frame, to check the overlay |
-
-### Add more plugins
-
-Put the plugin's `.asi` in `shvi\plugins\` and restart (or turn on hot reload).
-
-### Uninstall
-
-Delete `ScriptHookVI.dll` (or `dinput8.dll` / `xinput1_4.dll`) and the `shvi` folder.
-
-## Purpose and rules
-
-ScriptHook VI is a research and education project. It studies GTA VI with reverse engineering. It is
-a modding engine. Its design comes from an earlier modding engine that older titles used.
-
-The project keeps these rules:
-
-- **Research and education only.** The project is non-commercial. It shows how the game loads and
-  runs script mods.
-- **No proprietary files.** The repository holds no game files and no game-derived content. The
-  project never shares or distributes such files. To run or rebuild anything, you use your own legal
-  copy of the game.
-- **Story mode and offline only.** The hook runs only in single-player story mode. The online guard
-  turns the hook off for the session when it finds an online session or an anti-cheat client. The
-  project adds no evasion code.
-- **No affiliation.** Rockstar Games and Take-Two Interactive do not endorse this project. GTA VI is
-  their trademark. The screenshots show the game only for identification and documentation.
-
-## What it is
-
-ScriptHook VI does for GTA VI what ScriptHookV did for GTA V. It loads plugins (`.asi`) into the game.
-The plugins run script code every frame, call the game's natives, read the world and draw a menu.
-
-GTA VI is not GTA V with new content. Its script VM is a C#-like IL runtime with linked modules. The
-natives have no stable name hashes, because the VM calls handlers by a build-specific code offset. The
-entity handles are 16-byte GUIDs. So the hook comes from the VI binary. It is not a port of GTA V:
+GTA VI is not GTA V with new content. Its script VM is a C#-like IL runtime with linked modules, natives have
+no stable name hashes (the VM calls handlers by a build-specific code offset), and entity handles are 16-byte
+GUIDs. So the engine is built from the VI binary, not ported from ScriptHookV:
 
 | Piece | What it does |
 |---|---|
-| **Loader** | A proxy DLL (`dinput8.dll` / `version.dll`, or any DLL the exe imports via `shvi_pick_proxy`), or a *hosted start* when a compatibility layer loads the core directly |
-| **Scanner + profiles** | Multi-candidate signatures with validators locate ~18 engine targets per build (script VM, script manager update, string hash, TLS thread slot, opcode permutation, native base, ...). If one is missing the hook stays inert and logs which |
+| **Start** | A proxy DLL, a host layer that loads the engine directly, or a mods folder: see [Start kinds](docs/RUNTIME.md#start-kinds) |
+| **Scanner + profiles** | Multi-candidate signatures with validators locate ~18 engine targets per build. If one is missing the engine stays inert and logs which |
 | **Tick** | A detour on the script manager update runs plugin scripts once per frame, on a script thread, behind a game-ready gate |
 | **Invoker** | Calls native handlers with the VI 24-byte native context, vector fix-up, SEH guards and a denylist |
 | **Native table** | Per-build `shvi/natives/<PE timestamp>.json`; the loader refuses other builds and checks each handler id before binding a name |
 | **Fiber scheduler** | `script_wait`, crash isolation per script, removal |
-| **Online guard** | Reads the game mode; plugins run only in story mode, and the guard latches off for the session on an online session or a loaded anti-cheat client |
+| **Online guard** | Plugins run only in story mode; the guard latches off for the session on an online session or a loaded anti-cheat client |
 | **Overlay** | Generic DXGI/D3D12 hooks + Dear ImGui DX12 backend; plugins draw through a double-buffered draw list |
-| **SDK** | Stable C ABI (`shvi.h`), C++ sugar (`shvi.hpp`), menu toolkit (`ui.hpp`), typed natives (`natives_full.hpp`) |
+| **SDK** | Stable C ABI (`shvi.h`), C++ layer (`shvi.hpp`), menu toolkit (`ui.hpp`), typed natives (`natives_full.hpp`) |
 
-## One engine, every platform: PC and simulator
-
-One mod source builds for PC and simulator. The SDK picks the binary format. The `shvi` CLI does the rest:
-
-```sh
-shvi new                      # guided: name, language (C++ / C), template, CI workflow
-shvi build                    # pc -> <mod>.asi   sim -> <mod>.so
-shvi test                     # run the mod offline in the simulator: no game, scripted keys, menu as text
-shvi package                  # dist/<mod>-<version>-pc.zip
+```
+ plugins (.asi)            samples/trainer, samples/menu_demo, samples/hello_engine, samples/script_tasks
+     │  C ABI  shvi.h (ABI 1.12)
+ ┌───┴──────────────────────────────────────────────────────────────────────────────┐
+ │ src/core (generic)                                                               │
+ │  start · scanner + PE mapper · invoker · fibers · online guard                   │
+ │  native table loader · denylist · keyboard · D3D12 overlay · log                 │
+ └───┬──────────────────────────────────────────────────────────────────────────────┘
+     │  game profile interface
+ ┌───┴──────────────────────────────────────────────┐   ┌──────────────────────────┐
+ │ src/games/gta6 (per build)                       │   │ nativedb/db/<PE stamp>/  │
+ │  Xbox 1.0.2.1 signatures, script runtime model,  │   │  natives.json, table     │
+ │  mode values, thread context      PC: ⏳         │   │  → sdk natives_full.hpp  │
+ └──────────────────────────────────────────────────┘   └──────────────────────────┘
 ```
 
-| Platform | Mod binary | Host | State |
-|---|---|---|---|
-| **PC** (`win64`) | `<mod>.asi` | `src/core` (this README) | in game ✅ |
-| **Simulator** (`sim`) | `<mod>.so`, or the PC `.asi` | `tools/sim` on `src/engine` | ✅ CI |
-
-**PS5?** Build and deploy PS5 mods using the separate [scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5) repository.
-
-- **Templates**: `blank` (C or C++), `menu`, `trainer` (a mod-menu trainer whose features appear only when the
-  running build binds their natives). Each one is generated, built and run in CI on Windows and Linux.
-- **SDK**: `sdk/include` (the C ABI and C++ layers, ABI 1.12) plus `sdk/cmake/ShviMod.cmake` (`shvi_add_mod()`).
-  Mods register with `SHVI_THIS_MODULE`; `shvi/platform.h` gives the data folder on each platform.
-- **Portable engine** (`src/engine`): the `shvi_api` table, a fiber/ucontext script scheduler, the plugin loader.
-  The simulator uses it; the Windows core keeps its in-game verified implementation of the same ABI.
-- **Install the CLI**: `curl -fsSL https://github.com/modpapi/shvi/releases/latest/download/install.sh | bash`
-  (or `install.ps1` with `irm … | iex` on Windows), or from a checkout of [modpapi/shvi](https://github.com/modpapi/shvi) (`bun run cli`). The CLI has its own repository and releases.
-- **GitHub automation**: `.github/workflows/ci.yml` builds and tests win64 and sim. `release.yml` publishes the
-  player zips and the SDK; the CLI binaries and install scripts are released from modpapi/shvi.
-  Generated mods get their own `build.yml` (simulate, pc, release).
-
-The mod developer guide is [docs/SDK.md](docs/SDK.md).
+Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Screenshots
 
@@ -223,493 +108,91 @@ The mod developer guide is [docs/SDK.md](docs/SDK.md).
   </tr>
 </table>
 
-Captured on 2026-11-26 (Xbox exe 1.0.2.1 under the VIctory-based layer, RTX 3090, 1920×1080, about 20 fps).
-The menu, the overlay and the coordinate line at the top left come from ScriptHook VI and the sample
-trainer. The root page counts the features bound for this build in each category. In that run 171 of
-181 were available, 51 of them experimental. F4 opened the menu, and the keyboard drove it.
-
-## How it runs today: the VIctory host
-
-[VIctory](https://github.com/Marvisak/VIctory) is an open-source (GPL-3.0) layer. It runs the Xbox Series
-build of GTA VI on Windows. It maps the title, provides the Xbox system libraries and translates the GPU
-work to D3D12. The fork used for the current runs is **cool_fox** by codec-d (snapshot `f4b48ad`, 2026-11-26; itself based on community VIctory forks). Earlier runs used p1nkman-VI `9aaa9ec`.
-
-```
- victory.exe ─ maps game_scarlett_master.exe
-     │
-     ├─ VICTORY_LOAD_DLLS=…\shvi\ScriptHookVI.dll      (hosts/victory/load_host_dlls.patch)
-     │       └─ shvi_core!victory_on_title_mapped(image base, size, exe path)   ← "hosted start"
-     │             scan the mapped image → install tick detour, DXGI hooks, guard
-     │
-     └─ title code runs → script manager ticks → plugins (trainer.asi, …) run on script threads
-```
-
-- The layer has **no plugin loading upstream**. `hosts/victory/load_host_dlls.patch` (about 60 lines,
-  GPL-3.0 like the code it patches) adds `VICTORY_LOAD_DLLS`. The layer loads each listed DLL and calls its
-  `victory_on_title_mapped` export once the title is mapped, before any title code runs.
-- The hook needs nothing else from the layer. It copes with the layer's rewrites. For example, `gs:[58h]`
-  TLS reads become a thunk call, and the hook calls the same thunk.
-- The layer itself changes fast, and each fork or commit behaves differently in frame rate, in which data
-  folder works and in which scenes play. The run recipe in [Run it](#run-it) is the one that works on the
-  commit above.
-
-**Why per-version adaptation is needed.** Three things are tied to one build of one platform:
-
-1. the **signature profile** (`src/games/gta6/gta6_profile.cpp`): patterns, validators, operand keys,
-   opcode multiplier and offsets for the Xbox 1.0.2.1 exe;
-2. the **native table** (`nativedb/db/1794606036/`): handler ids and RVAs differ in every build;
-3. the **host glue**: the hosted start for the layer today, the proxy DLL for the PC build later.
-
-The generic part (scanner, invoker, fibers, guard, overlay, ABI, SDK, menu toolkit) is already
-build-independent. The roadmap below makes the per-build part *generated* instead of hand-written. You run
-`shvi_scan` and the NativeDB census on a new exe, and you get a profile and a table.
-
-## Current progress
-
-Legend: ✅ done and verified in game · 🧪 done, unit-tested, not yet confirmed in game · 🚧 in progress · 📐 designed · ⏳ waiting on the PC release
-
-### Core and SDK
-
-| Part | State | Notes |
-|---|---|---|
-| Hosted start under the VIctory-based layer | ✅ | Every run since 2026-11-24 |
-| Signature scan of the live image (18 targets) | ✅ | Same profile resolves offline with `shvi_scan` (ctest `scan_gta6_xbox`) |
-| Per-frame tick, game-ready gate, worker-thread pinning | ✅ | Scripts run on worker threads; the gate follows them |
-| Online guard (story mode = `joaat("Story000")`, read live) | ✅ | Reports offline in story mode; latch unit-tested |
-| Native table binding with handler-id check | ✅ | 41/41 default names; all 181 trainer features bound with the full table |
-| Natives called and read back | ✅ | Clock, health, wanted cap, coordinates, visibility, alpha, collision, accuracy, weather, vehicles |
-| Fiber scheduler, `script_wait`, crash isolation | ✅ | |
-| Keyboard (`keyboard_register`, window subclass) | ✅ | F4 / arrows / Enter / Backspace drive the trainer |
-| D3D12 overlay + `present_register` + `UI_DRAW_RECT/TEXT` | ✅ | WARP ctests + in game (screenshots above) |
-| Entity API (`world_get_all`, `entity_ptr`), `static_ptr` | ✅ / 🧪 | Pool walk seen in game (peds, vehicles, objects); statics only unit-tested |
-| `script_function_call` (ABI 1.6): call a function of a linked script | ✅ | Runs on the borrowed script thread |
-| Async natives (`Task<T>`): spawning peds, objects and vehicles | ✅ | ABI 1.7 `script_object_pin` holds the task with a strong GC handle; models are 64-bit keys ([TRAINER.md](docs/TRAINER.md) §5). The game has no script wrapper for vehicles, so the core builds one from the ped wrapper. Single-item give still needs its script wrapper |
-| Game HUD text (ABI 1.8): help box and mission subtitle line with the mod's own text | ✅ | `hud_help_show` / `hud_subtitle_show`; button icons (`~INPUT_...~`) render. Help box gated on build 1794606036 |
-| Proxy loader for the PC build | 🧪 | Forwarding verified by test; no PC exe to load into yet |
-| GTA VI PC profile | ⏳ | Placeholder, starts from the Xbox signature set |
-
-### NativeDB and samples
-
-| Part | State | Notes |
-|---|---|---|
-| Native census of the exe | ✅ | 6,829 handlers, matched against an independent IDA census with nothing unexplained |
-| Typed NativeDB (`natives.json`, alloc8or layout) | ✅ | All 6,829 typed; 2,053 named with a confidence level; names checked by code-layout order |
-| Generated C++ wrappers `natives_full.hpp` | ✅ | 6,823 wrappers, `shvi::nativedb::<NS>::<NAME>` |
-| Sample trainer (`samples/trainer`) | ✅ / 🚧 | 181 features in 9 categories, sectioned menu with status badges; 176 usable, 44 still experimental; confirmed features are marked in the code with what the read-back showed |
-| Sample menu (`samples/menu_demo`), C sample (`samples/hello_engine`) | ✅ | `hello_engine` calls the game's string hash in game and matches the SDK |
-| Script contexts, script arrays, native tasks (ABI 1.9), sample `samples/script_tasks` | ✅ | Build 1794606036. `script_tasks` reads the worn kits, loads a model and fetches an outfit in game (3 of 3 checks) |
-| Script inventory (logs every linked program) | ✅ | |
-| Script function hooks (in-VM detours) | 📐 | `docs/SCRIPT_MODDING.md` |
-| .NET / Lua hosts | 📐 | `tick_register` (ABI 1.1) is the entry point |
-
-## Roadmap
-
-### Phase A: Xbox build under the layer (now)
-
-- [x] Hook, tick, guard, overlay, native table and trainer working in the first gameplay scene
-- [x] NativeDB census, typing, naming, generated SDK headers
-- [x] Async natives (`Task<T>`): spawn peds and objects through the game's own script wrappers, task pinned (ABI 1.7)
-- [x] Game HUD text: the help box and the mission subtitle line with a mod's own text (ABI 1.8)
-- [x] Owner tick (ABI 1.10): natives that act for the calling script (delete, pause clock, cameras); the native lock is released after a native faults
-- [ ] Help box: find its script function by signature instead of a fixed offset
-- [x] Vehicle spawning: a wrapper the core builds from the ped wrapper, no opt-in needed
-- [ ] Single-item give: locate its script wrapper
-- [ ] Confirm the remaining trainer features by read-back (wanted level, abilities, vitals, weather overrides)
-- [ ] Name more natives (behaviour checks; the 2,813 ranked candidates)
-
-### Phase B: make the per-build part generic
-
-- [ ] `shvi_scan --emit-profile`: resolve targets on any build and write a data profile instead of C++ code
-- [ ] One-command NativeDB census + table for a new exe (`shvi_nativedb`), carrying names over by handler
-      layout and call-site shape
-- [ ] Host-agnostic start: the same core under the proxy loader, the VIctory hosted start, and other
-      layers, with no `#ifdef` per host
-- [ ] Profile/table versioning in `shvi/natives/<PE timestamp>.json`; refuse unknown builds by default
-
-### Phase C: PC release day
-
-- [ ] Triage the PC exe: graphics API, proxy DLL (`shvi_pick_proxy`), build id, anti-cheat presence
-- [ ] Port the Xbox signature set to a `Gta6Pc` profile until `shvi_scan` passes
-- [ ] First boot in story mode, offline; check tick, guard, mode values and layouts in the log
-- [ ] Verify the online latch on the PC build's online entry points
-
-### Phase D: parity and beyond
-
-- [ ] Plugin unload / reload hotkeys with fiber teardown
-- [ ] Script function hooks (`script_hook`) and story statics by module + field
-- [ ] CoreCLR host (ScriptHookVDotNet style), then Lua
-- [ ] Release packaging and a user-facing install guide
-
-## Architecture
-
-```
- plugins (.asi)            samples/trainer, samples/menu_demo, samples/hello_engine, samples/script_tasks
-     │  C ABI  shvi.h (ABI 1.12)
- ┌───┴──────────────────────────────────────────────────────────────────────────────┐
- │ src/core (generic)                                                               │
- │  loader/hosted start · scanner + PE mapper · invoker · fibers · online guard     │
- │  native table loader · denylist · keyboard · D3D12 overlay · log                 │
- └───┬──────────────────────────────────────────────────────────────────────────────┘
-     │  game profile interface
- ┌───┴──────────────────────────────────────────────┐   ┌──────────────────────────┐
- │ src/games/gta6 (per build)                       │   │ nativedb/db/<PE stamp>/  │
- │  Xbox 1.0.2.1 signatures, script runtime model,  │   │  natives.json, table     │
- │  mode values, thread context      PC: ⏳         │   │  → sdk natives_full.hpp  │
- └──────────────────────────────────────────────────┘   └──────────────────────────┘
-```
-
-Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Captured on 2026-11-26 (Xbox exe 1.0.2.1 under the VIctory-based layer, RTX 3090, 1920×1080). The menu,
+the overlay and the coordinate line come from ScriptHook VI and the sample trainer.
 
 ## Build
 
-You need Visual Studio 2022 or 2026 (MSVC, MASM) and CMake ≥ 3.24. CMake fetches MinHook v1.3.4 and Dear
-ImGui v1.93.0 at configure time. It pins each one by commit.
+You need Visual Studio 2022 or 2026 (MSVC, MASM) and CMake ≥ 3.24. CMake fetches MinHook, Dear ImGui and
+Zydis at configure time, each pinned by commit.
 
 ```bat
-cmake -S . -B build -G "Visual Studio 18 2026" -A x64
+cmake -S . -B build -A x64
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
-cmake --install build --config Release --prefix dist
 ```
 
-**Other platforms**: For Linux/macOS simulator builds, use `cmake -S . -B build/sim` on Linux/macOS (engine,
-simulator, samples as `.so`, tests). For PS5 builds, see the [scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5) repository.
+The engine is `build\Release\ScriptHookVI.dll`. The same tree builds the proxy loaders, the crash report
+helper, the samples, the research tools (`shvi_scan`, `shvi_pick_proxy`, `shvi_nativedb`) and the simulator.
 
-The unit tests need no game. With your own copy of the exe, `-DSHVI_GTA6_XBOX_EXE=<path>` adds the offline
-signature checks and the crossmap checks as ctests.
+On Linux or macOS, `cmake -S . -B build/sim` builds the portable engine, the simulator, the samples as `.so`
+and their tests. The unit tests need no game. With your own copy of the exe, `-DSHVI_GTA6_XBOX_EXE=<path>`
+adds the offline signature and native table checks.
 
-### Check signatures offline
+To package the SDK as a release does: `bun tools/release/package-sdk.ts` (writes `dist/shvi-sdk-<version>.tar.gz`).
 
-```bat
-dist\tools\shvi_scan.exe <path>\game_scarlett_master.exe          :: resolve the matching profile's targets
-dist\tools\shvi_scan.exe <exe> --all                                :: every profile's targets
-dist\tools\shvi_scan.exe <exe> --hash 144FC21D0 "Models\Adder"     :: call a pure u32(const char*, seed) by IDA VA
-dist\tools\shvi_scan.exe <exe> --crossmap <table.json> --hookable  :: handler ids match; the tracer can detour each
-```
+## Writing mods
 
-The tool maps the exe like the loader does, with sections at their RVAs and relocations applied. It never
-starts the exe. It calls only pure functions, such as the string hash.
-
-## Run it
-
-### Under the VIctory-based layer (today)
-
-You need your own legal copy of the Xbox build. You also need a build of the layer with
-`hosts/victory/load_host_dlls.patch` applied.
-
-1. Download `scripthook-vi-<version>-game-folder.zip` ([Install](#install)), or build and install ScriptHook VI (above).
-2. Copy `dist\game\shvi\` next to `game_scarlett_master.exe`:
-   `<game>\shvi\ScriptHookVI.dll`, `<game>\shvi\plugins\*.asi`, `<game>\shvi\natives\1794606036.json`.
-   For the trainer's full feature set use `nativedb\db\1794606036\native_table_full.json` as that json.
-3. Optional: an empty `<game>\shvi\overlay_test.on` draws a magenta rect every frame (proves the overlay).
-   An empty `<game>\shvi\hot_reload.on` turns on [hot reload](#hot-reload) for plugin development.
-   An empty `<game>\shvi\console.on` turns on the [native console](#native-console) and the
-   [call tracer](#native-call-tracer).
-4. Start the layer with the hook:
-
-   ```powershell
-   $env:VICTORY_LOAD_DLLS = "<game>\shvi\ScriptHookVI.dll"
-   .\target\diag\victory.exe run "<game>\game_scarlett_master.exe" --console series-s --execute
-   ```
-
-5. Press **F4** in the game window to open the trainer. Arrows / numpad move, Enter selects, Backspace goes
-   back.
-
-`<game>\shvi\shvi.log` shows `(hosted start)`, the scan report, the DXGI hooks, the guard's mode changes,
-the script inventory and the plugin results. The layer's own README warnings apply: it runs your copy of
-the game and can hang the GPU.
-
-### Under an unpatched VIctory, VIctory fork or darner
-
-No host patch needed. These layers load every DLL in their mods folder: `%LOCALAPPDATA%\victory\mods` for
-VIctory and its forks, `%DARNER_HOME%\mods` (else `%LOCALAPPDATA%\darner\mods`) for darner. For larp, see
-[larp](#a-larp-larpcity): it has no mods folder.
-
-1. Download `scripthook-vi-<version>-mods-folder.zip` ([Install](#install)), or build and install
-   ScriptHook VI (above): `dist\mods\` holds this layout.
-2. Copy `dist\mods\*` into the layer's mods folder (make it if it isn't there):
-
-   ```
-   <mods>\ScriptHookVI.dll                      the only file the layer loads
-   <mods>\shvi\shvi.log
-   <mods>\shvi\shvi_crash.exe
-   <mods>\shvi\natives\1794606036.json
-   <mods>\shvi\plugins\*.asi                 loaded by the core, not by the layer
-   ```
-
-   The optional `.on` / `.off` / `.txt` files go in `<mods>\shvi\` as well.
-3. Start the game under the layer as usual.
-
-The core starts a thread when the layer loads it, waits for the title image (the largest module whose
-debug record names `game_scarlett_master.pdb`, or named `victory-image-*` / `darner-image-*`, at least
-64 MB) and starts from there. `<mods>\shvi\shvi.log` shows `(mods-folder start)` and the module it found.
-The title may already be running by then; the hook copes, as it does for the runner start. Keep
-`ScriptHookVI.dll` out of a folder named `shvi` here: there the core waits for the proxy loader to start it.
-The same holds when `VICTORY_LOAD_DLLS` names `ScriptHookVI.dll` (the hosted start above).
-
-### On the PC build (when it exists)
-
-Copy `dist/game/*` into the game folder (`dinput8.dll`, `shvi\ScriptHookVI.dll`, `shvi\plugins\*.asi`). Start
-story mode offline, and read `shvi\shvi.log`. Until a PC profile exists, the hook stays inert and reports
-which target is missing.
-
-## Writing a plugin
-
-### C
-
-```c
-#include <shvi/shvi.h>
-static const shvi_api* api;
-
-static void main_loop(void* user) {
-    for (;;) {
-        api->native_init(shvi_engine_hash("STRING_HASH"));  /* a function the profile bound */
-        api->native_push64(shvi_p2u("name"));
-        api->native_push64(0);
-        uint32_t h = (uint32_t)api->native_call()[0];
-        /* ... */
-        api->script_wait(0);
-    }
-}
-SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* a) {
-    if (!shvi_api_compatible(a)) return SHVI_E_ABI_MISMATCH;
-    api = a;
-    return a->script_register(SHVI_THIS_MODULE, main_loop, NULL);  /* same on PC and PS5 */
-}
-```
-
-You can call natives only from script callbacks (fibers) and `tick_register` callbacks. The host refuses
-calls from `shvi_plugin_load`, from keyboard callbacks and from your own threads.
-
-### C++ with the typed NativeDB and a menu
-
-```cpp
-#include <shvi/shvi.hpp>
-#include <shvi/natives_full.hpp>
-#include <shvi/ui.hpp>
-#include <shvi/vi_ui.hpp>
-
-shvi::ui::InputQueue g_input;  // a->keyboard_register(&shvi::ui::InputQueue::OnKey, &g_input) in shvi_plugin_load
-
-void ScriptMain(void*) {
-    using namespace shvi;
-    using namespace shvi::nativedb::all;
-    ui::Style style;
-    ui::Menu menu("MY MOD");
-    menu.Root().Button("Heal", [] { auto me = PLAYER_PED_ID(); SET_ENTITY_HEALTH(me, GET_ENTITY_MAX_HEALTH(me, false), {}, false, false); });
-    vi::EngineBackend backend;
-    for (;;) {
-        for (ui::Action a; (a = g_input.Pop()) != ui::Action::None;) menu.Handle(a);  // F4 opens
-        if (menu.IsOpen()) {
-            vi::DisableMenuControls();                                          // game control actions
-            input_block(SHVI_INPUT_BLOCK_KEYBOARD | SHVI_INPUT_BLOCK_PAD_NAV);  // ABI 1.11: keys, d-pad/A/B
-        }
-        ui::Submit(backend, menu.Layout(style));
-        wait(0);
-    }
-}
-```
-
-GTA VI natives have no name hashes, so the host binds names from the per-build table.
-`shvi_engine_hash("NAME")` / `shvi::sdk::EngineHash("NAME")` = `0x5649 << 48 | atStringHash(name)`.
-An unbound name returns zeros. `native_exists` (ABI 1.5) tells a plugin what is available.
-`samples/trainer` shows the full pattern: it gates by availability and name confidence, and holds per frame.
-
-`input_block` (ABI 1.11) keeps input from the game for one frame: call it on every tick the menu is open.
-The core answers the host's `GetAsyncKeyState` and `XInputGetState` calls with "not pressed" (every key; the
-pad's d-pad, A and B; the sticks still pass). Your keyboard callbacks still get every key. A block lapses
-about 500 ms after the last tick, and it is off while the game-ready gate is closed or the guard has latched.
-
-A native that faults three plugin calls in a row is cut off for the session: its calls return zeros at once,
-and `shvi.log` names it once. A call that returns resets the count. Each fault leaves the game mid-call, and
-many of them make it assert.
-
-### Notifications and images (ABI 1.11)
-
-```cpp
-shvi::notify("Trainer loaded");                  // any thread; duration <= 0: about 4.5 s
-std::uint32_t logo = 0;
-shvi::texture_load("trainer/logo.png", &logo);   // at load; relative to the plugin's folder
-// in a script or tick callback, every frame it should show:
-shvi::draw_image(logo, 0.02f, 0.05f, 0.12f, 0.0f);  // h <= 0 keeps the aspect ratio
-shvi::draw_image(logo, 0.02f, 0.30f, 0.12f, 0.0f, 0xFFFFFF80u);  // rgba tint: half opaque
-```
-
-- `notify` shows a one-line message bottom-left, above the minimap: up to 5 at once, newest at the bottom,
-  the oldest pushed out first, each fading over its last 0.4 s (at most a minute). They are drawn by the
-  tick, so they need the game's script thread running; they also show while plugins are paused by the
-  ready gate (loading screens, pause menu), not after the online guard latched. Hot reload uses them to
-  say which plugin was loaded, reloaded, unloaded, or failed.
-- `texture_load` takes PNG, JPEG, BMP (anything WIC decodes), up to 4096 px a side. It only checks that the
-  file exists; the overlay decodes it the first time a frame draws it. A file that fails to decode is
-  logged once in `shvi.log` and never drawn. Textures belong to the plugin and are freed when it unloads.
-- `draw_image` draws like `UI_DRAW_RECT`, in call order with rects and text: coordinates are 0..1 of the
-  screen, script and tick callbacks only. The PS5 renderers skip images.
-
-### Hot reload
-
-For plugin development on Windows, create an empty `<game>\shvi\hot_reload.on`. Then:
-
-- Plugins load from copies in `%TEMP%\shvi-plugins\<pid>-<n>\` (with their `.pdb`), so the files in
-  `shvi\plugins` stay free: build straight into that folder while the game runs.
-- About a second after an `.asi` changes, the core reloads that plugin alone, on the game thread
-  between ticks. A new `.asi` is loaded and a deleted one is unloaded. `shvi.log` logs each step.
-- `GetModuleFileName` still gives a plugin its path in `shvi\plugins` (so `shvi_mod_path` finds the files
-  beside the `.asi`), also inside its `DllMain`.
-
-The unload of a plugin:
-
-1. calls its optional `shvi_plugin_unload` export;
-2. removes its scripts, tick, keyboard and present callbacks, and its images (`texture_load`);
-3. frees its script fibers at once;
-4. waits for a keyboard callback that is still running on the window thread;
-5. calls `FreeLibrary`.
-
-A script fiber is freed where it waits: destructors of objects on its stack don't run. So put cleanup in
-`shvi_plugin_unload`, and there stop every thread the plugin started, and release what it holds
-(D3D resources from `present_register`, script object pins, entities it should not leave behind).
-Dependent DLLs are searched in `shvi\plugins`, the process exe's folder and System32 (not `PATH`).
-Without `hot_reload.on` nothing changes: plugins load in place and stay loaded.
+Start with the [`shvi` CLI](https://github.com/modpapi/shvi) (`shvi new`), or read
+[docs/SDK.md](docs/SDK.md): the C ABI, the C++ layer, the menu toolkit, portable mods and the simulator. The
+samples in [`samples/`](samples/) are built with the same `shvi_add_mod()` as any mod.
 
 ## NativeDB
 
-`nativedb/db/1794606036/natives.json` follows the layout of the GTA V / RDR2 NativeDBs
-(`{NAMESPACE: {"0x<hash>": {name, params, return_type, comment}}}`). It adds a `vi` object per native. That
-object holds the handler RVA, the argument and return cell counts, the name confidence and the evidence
-behind each type.
+[`nativedb/db/1794606036/natives.json`](nativedb/db/1794606036/) types every one of the 6,829 natives in the
+1.0.2.1 exe and names 2,053 of them, each with a confidence level, in the layout of the GTA V / RDR2
+NativeDBs. Method and confidence levels: [docs/NATIVEDB.md](docs/NATIVEDB.md). The data is licensed under
+[CC BY 4.0](nativedb/db/LICENSE); attribution in [nativedb/README.md](nativedb/README.md).
 
-| | |
-|---|---|
-| Natives | 6,829 (every handler in the 1.0.2.1 exe) |
-| Typed (params, return type, cell counts) | 6,829 |
-| Named | 2,053, each with a confidence level |
-| Unnamed with ranked candidate names | 2,813 |
-
-Every name carries a confidence level (`behaviour-checked`, `corroborated`, `guide`, `inferred-*`, ...).
-The trainer enables a feature only when its natives meet a confidence bar. For the details and the method,
-see [docs/NATIVEDB.md](docs/NATIVEDB.md).
-
-The data in [`nativedb/db/`](nativedb/db/) is licensed under [CC BY 4.0](nativedb/db/LICENSE). The code
-has a different license: see [License](#license). For attribution and the origin of the names, see
-[nativedb/README.md](nativedb/README.md).
-
-## Native console
-
-A research tool: call any native by name in game and keep a record of what it did. It is off unless an
-empty `<game>\shvi\console.on` exists, because it lets you call any native.
-
-Press **`** (the key left of 1) to open or close it (Esc closes it too). While it is open, key presses go
-to the console, not to the game or plugins. Type a native's name and its arguments; the result shows
-below and is kept as `$1`, `$2`, ... Every command and result also goes to `shvi\console.log`.
+## Layout
 
 ```
-SET_CLOCK_TIME 12 0 0
-GET_ENTITY_COORDS me false                  $1 = (123.400, -456.700, 21.030)
-SET_ENTITY_COORDS me $1 false false false false -1.0
-GET_GROUND_Z_FOR_3D_COORD here &0 true      $2 = true, &0 = ... (the buffer it wrote)
-DISABLE_CONTROL_ACTION 0 "INPUT_JUMP" true
+src/core/           GENERIC engine: scanner, PE, invoker, fibers, guard, native table, overlay, console, core DLL
+src/games/gta6/     PER BUILD: Xbox 1.0.2.1 signatures, script runtime model, PC placeholder
+src/engine/         PORTABLE engine: shvi_api host, fiber/ucontext scheduler, plugin loader (simulator)
+src/loader/         proxy loaders: MASM jump stubs + per-DLL export lists
+src/crash/          crash guard and the crash report helper (shvi_crash.exe)
+sdk/                the SDK: include/shvi (C ABI, C++ layer, natives), cmake/ShviMod.cmake (shvi_add_mod)
+nativedb/db/        NativeDB per game build (PE timestamp)
+crossmap/           default native table per game build
+samples/            hello_engine (C), menu_demo, script_tasks, trainer (C++)
+tools/              sim (shvi_sim), scan, pick_proxy, nativedb, entity_names, docgen, fontbake, release (SDK archive)
+tests/              unit tests (no game), proxy forwarding, NativeDB, D3D12 overlay (WARP)
+docs/               architecture, runtime, SDK, NativeDB, trainer, progress, versioning
 ```
-
-Arguments are read by the native's parameter types from the native table (`shvi\natives\<build>.json`):
-numbers (`12`, `-1`, `0x1F`, `1.5`), `true`/`false`, `"text"` (its joaat for an `int`/`uint`
-parameter, else a pointer to the UTF-8 text), `me` (the player ped), `veh` (the player's vehicle),
-`here` (the player's position), `x y z` for a vector, `HI:LO` (hex) for an entity reference, `$n` for an
-earlier result, and `&0` ... `&7` for a zeroed 64-byte buffer that is shown after the call.
-
-Other commands: `call 0xID cells...` (any native by its id, raw cells, four result cells), `find TEXT`,
-`info NAME`, `peek ADDR|$n|&n [bytes]` (hex dump of readable memory only), `trace ...` / `untrace`
-(below), `# note`, `clear`, `help`. Tab completes a name, Up/Down recall earlier lines, PgUp/PgDn scroll.
-
-`shvi\console.run` makes a session repeatable: whenever the file changes, its lines run as commands, even
-with the console closed. `wait MS` pauses between lines. The lines wait until the game is in play.
-
-The console calls natives only on the game thread, in the core's tick, through the same gated invoker as
-plugins. While the game is not in play its natives are off. Once the online guard latches, the console
-closes for good and tracing stops.
-
-## Native call tracer
-
-From the console (so `shvi\console.on` is needed):
-
-- `trace NAME`, `trace PREFIX*` or `trace 0xID` logs the game scripts' own calls to those natives to
-  `shvi\trace.log`: each distinct call once (at most 40 per native), with the arguments and the result
-  decoded by the table's types, and the calling script (its program's name hash) and VM thread.
-- `trace count [SECONDS]` counts the game's calls to every native for a while (10 s by default) and logs
-  the 60 most called. Do something in game meanwhile (open a door, start a car) to see which natives it
-  uses.
-- `trace find V1 V2 ...` hooks every native and logs each call that has one of the values in the low 32
-  bits of an argument or result cell (each distinct argument list once per native, at most 6,000 lines).
-- `trace` shows the status; `untrace` stops.
-
-Calls made by ScriptHook VI itself and by plugins are left out. This is the quickest way to find out what
-an unnamed native (`_0x...` in the table) does. Each traced handler gets a detour (MinHook, or for 122
-handlers whose prologue MinHook can't decode, the tracer's own); `untrace` switches the detours off. See
-`src/core/trace.h`.
-
-## What is (and is not) in this repository
-
-The repository follows what the GTA V / RDR2 modding projects publish: **code, and metadata about
-natives (names, ids, parameter types)**. It holds **no** game files and **no** game-derived content:
-
-- no game executables, archives, assets, shaders or script programs;
-- no decompiled game scripts, no game code, and no tables copied from third-party script dumps;
-- no encryption keys, and nothing that decrypts game archives;
-- no anti-cheat bypass and no DRM bypass.
-
-To run or re-derive anything, you need your own copy of the game. The research tools that work on the exe
-(IDA databases, query scripts) stay outside the repository. See also [Purpose and rules](#purpose-and-rules).
-
-## Scope and rules
-
-See [Purpose and rules](#purpose-and-rules) for the full list. In short:
-
-- **Story mode, offline, non-commercial.** The online guard switches the hook off for the session when it
-  detects an online session or a loaded anti-cheat client. The project adds no evasion code.
-- The hook isolates and removes a plugin that crashes. It catches and logs a fault in a native call, and
-  stops calling a native that faulted three calls in a row.
-- Rockstar Games and Take-Two Interactive do not endorse this project. GTA VI is their trademark. The
-  screenshots show the game only for identification and documentation.
 
 ## Docs
 
 | Doc | What it covers |
 |---|---|
+| [docs/RUNTIME.md](docs/RUNTIME.md) | What the engine reads and writes on disk: start kinds, the `shvi` folder, option files, log, hot reload, native console, call tracer |
+| [docs/SDK.md](docs/SDK.md) | Writing mods: C ABI, C++ layer, `shvi_add_mod`, portable mods, HUD text, the simulator |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layer diagram, layers A to G |
-| [docs/REFERENCE_ANALYSIS.md](docs/REFERENCE_ANALYSIS.md) | How ScriptHookV-era projects locate natives, invoke them, impersonate threads and schedule scripts |
-| [docs/SCRIPT_MODDING.md](docs/SCRIPT_MODDING.md) | The VI script runtime (C#-like IL, linked modules), the engine's script patch system, routes to mod scripts and draw menus |
-| [docs/SDK.md](docs/SDK.md) | Mod developer guide: the `shvi` CLI, templates, `shvi_add_mod`, portable mods, the simulator |
+| [docs/PROGRESS.md](docs/PROGRESS.md) | What works in game, what is tested, the roadmap |
 | [docs/NATIVEDB.md](docs/NATIVEDB.md) | The NativeDB: files, hashes, naming method and confidence levels |
 | [docs/TRAINER.md](docs/TRAINER.md) | The sample trainer: features, gating, what was confirmed in game |
-| [docs/reference/TEXT_MARKUP.md](docs/reference/TEXT_MARKUP.md) | Game text markup for HUD text: styles, button icons and their modifiers, icons; token lists in [TEXT_MARKUP_TOKENS.md](docs/reference/TEXT_MARKUP_TOKENS.md) |
-| [hosts/victory/](hosts/victory/) | The host patch for VIctory-based layers |
-| **[scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5)** | PS5 platform repository: runtime, loader payload, build, test and deployment guides |
+| [docs/SCRIPT_MODDING.md](docs/SCRIPT_MODDING.md) | The VI script runtime and routes to mod scripts |
+| [docs/REFERENCE_ANALYSIS.md](docs/REFERENCE_ANALYSIS.md) | How ScriptHookV-era projects locate and invoke natives and schedule scripts |
+| [docs/reference/TEXT_MARKUP.md](docs/reference/TEXT_MARKUP.md) | Game text markup for HUD text |
+| [docs/VERSIONING.md](docs/VERSIONING.md) | Versions, the plugin ABI, and how a release happens |
 
-## Layout
+## Purpose and rules
 
-```
-sdk/include/shvi/   shvi.h (C ABI), shvi.hpp, platform.h, ui.hpp, vi_ui.hpp, natives_vi.hpp, natives_full.hpp
-sdk/cmake/          ShviMod.cmake (shvi_add_mod)
-src/engine/         PORTABLE engine: shvi_api host, fiber/ucontext scheduler, plugin loader (sim)
-src/loader/         generic proxy: MASM jump stubs + per-DLL export lists
-src/core/           GENERIC: scanner, PE, invoker, fibers, guard, crossmap, native table, overlay, core DLL
-src/games/gta6/     PER BUILD: Xbox 1.0.2.1 signatures, script runtime model, PC placeholder
-nativedb/db/        NativeDB per build (PE timestamp)
-crossmap/           default per-build native table
-hosts/victory/      host patch for VIctory-based compatibility layers
-tools/              shvi_scan, shvi_pick_proxy, shvi_nativedb, sim (shvi_sim), release (the shvi CLI is in modpapi/shvi)
-.github/workflows/  ci.yml (win64 + sim), release.yml (player zips + SDK on v* tags)
-samples/            hello_engine (C), menu_demo (C++), script_tasks (C++, ABI 1.9), trainer (C++, 181 features)
-tests/              unit tests (no game), proxy forwarding, NativeDB, D3D12 overlay (WARP)
-assets/             README screenshots
-```
+ScriptHook VI is a research and education project. It studies GTA VI with reverse engineering.
 
-**PS5 platform**: See the [scripthook-vi-ps5](https://github.com/modpapi/scripthook-vi-ps5) repository for
-the complete PS5 build infrastructure, runtime, loader payload, and deployment guides.
+- **Research and education only.** The project is non-commercial.
+- **No proprietary files.** The repository holds no game files and no game-derived content: no executables,
+  archives, assets or script programs, no decompiled game code, no encryption keys, and no anti-cheat or DRM
+  bypass. It holds code, and metadata about natives (names, ids, parameter types). To run or re-derive
+  anything, you use your own legal copy of the game.
+- **Story mode and offline only.** The online guard turns the engine off for the session when it finds an
+  online session or an anti-cheat client. The project adds no evasion code.
+- **No affiliation.** Rockstar Games and Take-Two Interactive do not endorse this project. GTA VI is their
+  trademark. The screenshots show the game only for identification and documentation.
 
 ## Contribute
 
-You can use, change and share this source code. To add a change to this repository, send a pull request.
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+Send a pull request; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
@@ -718,6 +201,5 @@ Copyright (C) 2026 the ScriptHook VI contributors.
 - The source code is licensed under the [GNU General Public License](LICENSE), version 3 or (at your option)
   any later version (`GPL-3.0-or-later`). It comes with no warranty.
 - The NativeDB data in [`nativedb/db/`](nativedb/db/) is licensed under [CC BY 4.0](nativedb/db/LICENSE).
-  See [nativedb/README.md](nativedb/README.md).
 - Third-party components keep their own licenses.
 - No license here gives rights to GTA VI, to its files or to third-party trademarks.
