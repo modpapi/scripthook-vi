@@ -13,8 +13,8 @@
 #define SHVI_VERSION_H
 
 #define SHVI_SDK_VERSION_MAJOR 0 /* x-release-please-major */
-#define SHVI_SDK_VERSION_MINOR 3 /* x-release-please-minor */
-#define SHVI_SDK_VERSION_PATCH 1 /* x-release-please-patch */
-#define SHVI_SDK_VERSION_STRING "0.3.1" /* x-release-please-version */
+#define SHVI_SDK_VERSION_MINOR 4 /* x-release-please-minor */
+#define SHVI_SDK_VERSION_PATCH 0 /* x-release-please-patch */
+#define SHVI_SDK_VERSION_STRING "0.4.0" /* x-release-please-version */
 
 #endif /* SHVI_VERSION_H */

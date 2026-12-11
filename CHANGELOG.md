@@ -4,6 +4,13 @@ Every release has a `## [x.y.z]` section here. From 0.1.0 on, release-please wri
 PR titles merged since the last release (see `docs/VERSIONING.md`), and the release workflow publishes
 the section as the release notes. Don't edit this file by hand.
 
+## [0.4.0](https://github.com/modpapi/scripthook-vi/compare/v0.3.1...v0.4.0) (2026-12-11)
+
+
+### Features
+
+* **release:** game build registry and a release manifest for tools ([#38](https://github.com/modpapi/scripthook-vi/issues/38)) ([6833933](https://github.com/modpapi/scripthook-vi/commit/6833933ff12d77ec8c6a8c1d38f8466c3b174eb6))
+
 ## [0.3.1](https://github.com/modpapi/scripthook-vi/compare/v0.3.0...v0.3.1) (2026-12-11)
 
 
