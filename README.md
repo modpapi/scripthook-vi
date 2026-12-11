@@ -80,11 +80,11 @@ For details, see [Current progress](#current-progress). **For PS5 support**, see
 **Use the `shvi` CLI** to download, build and install ScriptHook VI:
 
 ```powershell
-irm https://github.com/modpapi/scripthook-vi/releases/latest/download/install.ps1 | iex   # Windows
+irm https://github.com/modpapi/shvi/releases/latest/download/install.ps1 | iex   # Windows
 ```
 
 ```sh
-curl -fsSL https://github.com/modpapi/scripthook-vi/releases/latest/download/install.sh | bash   # Linux, macOS
+curl -fsSL https://github.com/modpapi/shvi/releases/latest/download/install.sh | bash   # Linux, macOS
 ```
 
 This installs the CLI to `~/.shvi/bin`. Then run `shvi doctor` to check prerequisites, and `shvi install` to
@@ -200,8 +200,10 @@ shvi package                  # dist/<mod>-<version>-pc.zip
   Mods register with `SHVI_THIS_MODULE`; `shvi/platform.h` gives the data folder on each platform.
 - **Portable engine** (`src/engine`): the `shvi_api` table, a fiber/ucontext script scheduler, the plugin loader.
   The simulator uses it; the Windows core keeps its in-game verified implementation of the same ABI.
-- **GitHub automation**: `.github/workflows/ci.yml` builds and tests win64 and sim, and runs the CLI end to end.
-  `release.yml` publishes the SDK, the CLI binaries and the install scripts on `v*` tags.
+- **Install the CLI**: `curl -fsSL https://github.com/modpapi/shvi/releases/latest/download/install.sh | bash`
+  (or `install.ps1` with `irm … | iex` on Windows), or from a checkout of [modpapi/shvi](https://github.com/modpapi/shvi) (`bun run cli`). The CLI has its own repository and releases.
+- **GitHub automation**: `.github/workflows/ci.yml` builds and tests win64 and sim. `release.yml` publishes the
+  player zips and the SDK; the CLI binaries and install scripts are released from modpapi/shvi.
   Generated mods get their own `build.yml` (simulate, pc, release).
 
 The mod developer guide is [docs/SDK.md](docs/SDK.md).
@@ -694,8 +696,8 @@ src/games/gta6/     PER BUILD: Xbox 1.0.2.1 signatures, script runtime model, PC
 nativedb/db/        NativeDB per build (PE timestamp)
 crossmap/           default per-build native table
 hosts/victory/      host patch for VIctory-based compatibility layers
-tools/              shvi_scan, shvi_pick_proxy, shvi_nativedb, sim (shvi_sim), shvi-cli (bun), release
-.github/workflows/  ci.yml (win64 + sim + CLI e2e), release.yml (SDK + CLI binaries on v* tags)
+tools/              shvi_scan, shvi_pick_proxy, shvi_nativedb, sim (shvi_sim), release (the shvi CLI is in modpapi/shvi)
+.github/workflows/  ci.yml (win64 + sim), release.yml (player zips + SDK on v* tags)
 samples/            hello_engine (C), menu_demo (C++), script_tasks (C++, ABI 1.9), trainer (C++, 181 features)
 tests/              unit tests (no game), proxy forwarding, NativeDB, D3D12 overlay (WARP)
 assets/             README screenshots

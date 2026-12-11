@@ -48,9 +48,8 @@ Don't change version numbers or `CHANGELOG.md` in your PR. The full rules are in
   the changelog section.
 
 To release, a maintainer merges that release PR. `.github/workflows/release.yml` then runs CI, builds the
-player zips, the SDK and the CLI, and tests the packaged SDK (every CLI template is built, tested and
-packaged against the unpacked archive on Windows and Linux). Then it tags `vX.Y.Z` on the merge commit and
-publishes the release. No release goes out without a tested SDK.
+player zips and the SDK, and checks the packaged SDK archive. Then it tags `vX.Y.Z` on the merge commit and
+publishes the release. The CLI and its template tests live in modpapi/shvi.
 
 A push to `main` whose version already has a release publishes nothing, and only refreshes the
 release PR. To rebuild the assets of a release, run the release workflow by hand on `main`.

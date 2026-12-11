@@ -1,5 +1,6 @@
-# Builds and tests the engine, SDK and CLI on every platform. Also called by release.yml, which
-# packages what these jobs upload.
+# Builds and tests the engine and SDK on every platform. The shvi CLI and its tests live in modpapi/shvi, whose CI
+# builds a mod from every template against this repository.
+# Also called by release.yml, which packages what these jobs upload.
 name: ci
 
 on:
@@ -18,7 +19,6 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
       - name: Configure
         run: cmake -S . -B build -A x64
       - name: Build
@@ -27,14 +27,6 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Install (game folder layout + tools)
         run: cmake --install build --config Release --prefix dist/win64
-      - name: CLI unit tests
-        working-directory: tools/shvi-cli
-        run: bun test test/unit.test.ts
-      - name: CLI end to end (every template -> pc build -> simulator -> zip)
-        working-directory: tools/shvi-cli
-        env:
-          SHVI_E2E: "1"
-        run: bun test test/e2e.test.ts
       - uses: actions/upload-artifact@v4
         with:
           name: win64-runtime
@@ -42,25 +34,16 @@ jobs:
           if-no-files-found: error
 
   linux-sim:
-    name: sim (Linux engine, simulator, CLI)
+    name: sim (Linux engine, simulator)
     runs-on: ubuntu-24.04
     env:
       CC: clang-18
       CXX: clang++-18
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
       - name: Configure
         run: cmake -S . -B build/sim -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build/sim --parallel
       - name: Test
         run: ctest --test-dir build/sim --output-on-failure
-      - name: CLI unit tests
-        working-directory: tools/shvi-cli
-        run: bun test test/unit.test.ts
-      - name: CLI end to end (every template -> sim build -> simulator)
-        working-directory: tools/shvi-cli
-        env:
-          SHVI_E2E: "1"
-        run: bun test test/e2e.test.ts

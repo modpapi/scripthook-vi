@@ -1,6 +1,6 @@
 // Minimal ZIP writer (store / deflate, no zip64) for `shvi package`: no dependencies, readable by
 // Windows Explorer, macOS, unzip and bsdtar.
-import { deflateRawSync } from "node:zlib";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
@@ -87,6 +87,38 @@ export function makeZip(entries: ZipEntry[], when = new Date(2026, 0, 1)): Uint8
   for (const b of parts) {
     out.set(b, p);
     p += b.length;
+  }
+  return out;
+}
+
+// Reads a zip (stored / deflate, the kind makeZip and zip tools write). Names use forward slashes; directories are skipped.
+export function readZip(z: Uint8Array): ZipEntry[] {
+  const dv = new DataView(z.buffer, z.byteOffset, z.byteLength);
+  let end = z.byteLength - 22;
+  while (end >= 0 && dv.getUint32(end, true) !== 0x06054b50) end--; // an archive comment moves the record
+  if (end < 0) throw new Error("not a zip file");
+  const count = dv.getUint16(end + 10, true);
+  let p = dv.getUint32(end + 16, true);
+  const out: ZipEntry[] = [];
+  for (let i = 0; i < count; i++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) throw new Error("bad zip central directory");
+    const method = dv.getUint16(p + 10, true);
+    const csize = dv.getUint32(p + 20, true);
+    const nlen = dv.getUint16(p + 28, true);
+    const xlen = dv.getUint16(p + 30, true);
+    const clen = dv.getUint16(p + 32, true);
+    const local = dv.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(z.subarray(p + 46, p + 46 + nlen)).replace(/\\/g, "/");
+    p += 46 + nlen + xlen + clen;
+    if (name.endsWith("/")) continue;
+    const lnlen = dv.getUint16(local + 26, true);
+    const lxlen = dv.getUint16(local + 28, true);
+    const start = local + 30 + lnlen + lxlen;
+    const body = z.subarray(start, start + csize);
+    if (method !== 0 && method !== 8) throw new Error(`${name}: unsupported zip method ${method}`);
+    const data = method === 8 ? new Uint8Array(inflateRawSync(body)) : body;
+    if (name.split("/").includes("..")) throw new Error(`${name}: unsafe path in zip`);
+    out.push({ name, data });
   }
   return out;
 }

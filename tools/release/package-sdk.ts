@@ -9,7 +9,7 @@
 // The PS5 runtime and loader are released from the separate scripthook-vi-ps5 repository.
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { makeZip, type ZipEntry } from "../shvi-cli/src/zip";
+import { makeZip, type ZipEntry } from "./zip";
 
 const ROOT = resolve(import.meta.dir, "..", "..");
 const args = process.argv.slice(2);
@@ -17,7 +17,7 @@ const opt = (k: string) => {
   const i = args.indexOf(`--${k}`);
   return i >= 0 ? args[i + 1] : undefined;
 };
-const version = opt("version") ?? JSON.parse(readFileSync(join(ROOT, "tools/shvi-cli/package.json"), "utf8")).version;
+const version = opt("version") ?? readFileSync(join(ROOT, "version.txt"), "utf8").trim();
 const outDir = resolve(opt("out") ?? join(ROOT, "dist"));
 const name = `shvi-sdk-${version}`;
 

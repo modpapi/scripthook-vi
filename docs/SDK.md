@@ -18,9 +18,9 @@ Story mode and offline only. Every host stops all mods when it detects an online
 
 ```sh
 # install (single binary + SDK into ~/.shvi)
-curl -fsSL https://github.com/modpapi/scripthook-vi/releases/latest/download/install.sh | bash       # Linux / macOS / WSL
-irm https://github.com/modpapi/scripthook-vi/releases/latest/download/install.ps1 | iex              # Windows PowerShell
-# or from a checkout:  cd tools/shvi-cli && bun link     (then `shvi` runs the sources)
+curl -fsSL https://github.com/modpapi/shvi/releases/latest/download/install.sh | bash       # Linux / macOS / WSL
+irm https://github.com/modpapi/shvi/releases/latest/download/install.ps1 | iex              # Windows PowerShell
+# or from a checkout of https://github.com/modpapi/shvi:  bun run cli   (the CLI has its own repository and releases)
 
 shvi doctor                 # what this machine can build, and how to fix the rest
 shvi new                    # guided: name, language (C++ / C), template, CI workflow
@@ -189,8 +189,8 @@ if (shvi::ped_create(key, x, y, z, heading, 0, &ped) == SHVI_OK) { /* ped is a v
 ## ABI and versions
 
 `shvi.h` is append-only (`SHVI_ABI_MAJOR`.`SHVI_ABI_MINOR`, 1.12 in this SDK). Every release ships an
-SDK, `shvi-sdk-<version>.tar.gz` / `.zip`, tested before it is published: a mod from every template is built
-against the archive itself. `shvi/version.h` (`SHVI_SDK_VERSION_STRING`, included by `shvi.h`) and the
-archive's `VERSION` and `ABI` files say which release you have. We release the CLI and the SDK together:
-shvi x.y.z creates mods against SDK x.y.z. `shvi.json` pins `sdk.version`. On first use, `shvi` downloads that SDK release into `~/.shvi/sdk/<version>`.
+SDK, `shvi-sdk-<version>.tar.gz` / `.zip`. The shvi CLI repository (modpapi/shvi) builds a mod from every template
+against it. `shvi/version.h` (`SHVI_SDK_VERSION_STRING`, included by `shvi.h`) and the
+archive's `VERSION` and `ABI` files say which release you have. The CLI is released separately
+(modpapi/shvi); each CLI release names the SDK it targets by default. `shvi.json` pins `sdk.version`. On first use, `shvi` downloads that SDK release into `~/.shvi/sdk/<version>`.
 `--sdk <dir>` or `SHVI_SDK` points at a checkout instead.
