@@ -4,6 +4,19 @@ Every release has a `## [x.y.z]` section here. From 0.1.0 on, release-please wri
 PR titles merged since the last release (see `docs/VERSIONING.md`), and the release workflow publishes
 the section as the release notes. Don't edit this file by hand.
 
+## [0.2.0](https://github.com/modpapi/scripthook-vi/compare/v0.1.0...v0.2.0) (2026-12-11)
+
+
+### Features
+
+* **ps5:** implement ped_create (ABI 1.12) for PS5 runtime ([5cb07f6](https://github.com/modpapi/scripthook-vi/commit/5cb07f6cb99d7f51b02ba5681099074bb4d7f737))
+* **sdk:** ped_create spawns a ped in one call ([#28](https://github.com/modpapi/scripthook-vi/issues/28)) ([e61d4ce](https://github.com/modpapi/scripthook-vi/commit/e61d4ce640e4eb5250c9507c23a83a4475ce3d99))
+
+
+### Fixes
+
+* **ps5:** make ped_create compile and keep unsupported builds unsupported ([#31](https://github.com/modpapi/scripthook-vi/issues/31)) ([58ccfaa](https://github.com/modpapi/scripthook-vi/commit/58ccfaa72f7784c3b01bcac70ca1767316149b66))
+
 ## [0.1.0] - 2026-12-10
 
 The first release. Pre-alpha: story mode only, stay offline. Target: GTA VI Xbox Series exe 1.0.2.1
