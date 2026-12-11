@@ -99,6 +99,9 @@ if(SHVI_BUILD_DOTNET AND SHVI_DOTNET_EXE AND WIN32)
     COMMENT "Building the .NET test script"
     VERBATIM)
   add_custom_target(shvi_dotnet_test_script ALL DEPENDS ${SHVI_NET_TEST_OUT}/RageExample.dll)
+  # One build of ScriptHookVI.Net at a time: the test script references the project, and the Visual Studio generator would
+  # otherwise run both `dotnet build`s in parallel over the same obj folder (MSB3713, file in use).
+  add_dependencies(shvi_dotnet_test_script shvi_dotnet_managed)
   add_test(NAME script_dotnet_rage_example COMMAND shvi_sim $<TARGET_FILE:shvi_dotnet> --frames 300 --bind-all --expect "check passed: dotnet")
   set_tests_properties(script_dotnet_rage_example PROPERTIES ENVIRONMENT "SHVI_SCRIPTS=${SHVI_NET_TEST_OUT};SHVI_DOTNET=${SHVI_NET_OUT}")
 elseif(SHVI_BUILD_DOTNET)

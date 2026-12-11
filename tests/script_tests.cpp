@@ -392,7 +392,12 @@ static void TestCrashHandling() {
     fs::path dir = fs::temp_directory_path() / "shvi_script_crash_test";
     fs::remove_all(dir);
     fs::create_directories(dir);
-    Touch(dir / "bad.lua", "-");
+#if defined(_MSC_VER)
+    Touch(dir / "bad.lua", "-");  // only where GuardedCall catches hardware faults (SEH): elsewhere it would end the test process
+    const std::size_t expectRegistered = 4;  // the supervisor + 3 scripts
+#else
+    const std::size_t expectRegistered = 3;
+#endif
     Touch(dir / "throws.lua", "-");
     Touch(dir / "good.lua", "-");
 #if defined(_WIN32)
@@ -414,7 +419,7 @@ static void TestCrashHandling() {
     m.Start(&dir);
     g_waitsLeft = 1;
     try { g_registered[0].first(g_registered[0].second); } catch (const StopSupervisor&) {}
-    CHECK(g_registered.size() == 4);
+    CHECK(g_registered.size() == expectRegistered);
     for (std::size_t i = 1; i < g_registered.size(); ++i) g_registered[i].first(g_registered[i].second);
     CHECK(g_runs == 1);
     bool threw = false, faulted = false;
