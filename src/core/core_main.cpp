@@ -572,6 +572,18 @@ int ApiPedCreate(std::uint64_t model, float x, float y, float z, float heading, 
     return pedcreate::Run(ops, model, x, y, z, heading, timeoutMs, out);
 }
 
+// ABI 1.13: the title image the core started on (host.exe), with SizeOfImage from its own PE header.
+void* ApiGameImage(std::size_t* size) {
+    if (size) *size = 0;
+    if (!g || !g->host.exe || g->guard.Latched()) return nullptr;
+    static const std::size_t imageSize = [] {
+        auto exe = pe::Module::FromLoaded(g->host.exe);
+        return exe ? exe->image.size : std::size_t{0};
+    }();
+    if (size) *size = imageSize;
+    return g->host.exe;
+}
+
 // ABI 1.4: each plugin registration is its own overlay callback (a trampoline with
 // {fn, user} as its user pointer), so a faulting plugin is dropped alone. Entries
 // are never freed: a present in flight on this thread may still hold one.
@@ -667,6 +679,7 @@ const shvi_api g_api = {
     ApiScriptOwnerTick,                                                        // 1.10
     ApiInputBlock, ApiNotify, ApiTextureLoad, ApiDrawImage,                    // 1.11
     ApiPedCreate,                                                              // 1.12
+    ApiGameImage,                                                              // 1.13
 };
 
 // ------------------------------------------------------------------ startup

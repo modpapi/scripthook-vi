@@ -87,6 +87,7 @@ struct HostConfig {
     NativeBackend* natives = nullptr;           // default NullNatives
     ScriptBackend* scripts = nullptr;           // default NullScripts
     std::function<void*(void*)> ownerOf;        // address -> module; default: platform lookup
+    std::function<void*(std::size_t*)> gameImage;  // ABI 1.13 game_image: base and size; default none
 };
 
 class Host {

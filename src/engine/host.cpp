@@ -140,6 +140,16 @@ struct HostAbi {
     static int Notify(const char*, std::int32_t) { return SHVI_E_UNSUPPORTED; }
     static int TextureLoad(void*, const char*, std::uint32_t*) { return SHVI_E_UNSUPPORTED; }
     static int DrawImage(std::uint32_t, float, float, float, float, std::uint32_t) { return SHVI_E_UNSUPPORTED; }
+    // ABI 1.13: the platform's game image, when it gave one (HostConfig::gameImage).
+    static void* GameImage(std::size_t* size) {
+        if (size) *size = 0;
+        if (!g_host || H().Blocked() || !H().cfg_.gameImage) return nullptr;
+        std::size_t n = 0;
+        void* base = H().cfg_.gameImage(&n);
+        if (!base) return nullptr;
+        if (size) *size = n;
+        return base;
+    }
     // ABI 1.12: create a ped through the script backend.
     static int PedCreate(std::uint64_t model, float x, float y, float z, float heading, std::uint32_t timeoutMs,
                          shvi_entity_ref* out) {
@@ -234,6 +244,7 @@ Host::Host(HostConfig cfg)
     api_.texture_load = &HostAbi::TextureLoad;
     api_.draw_image = &HostAbi::DrawImage;
     api_.ped_create = &HostAbi::PedCreate;
+    api_.game_image = &HostAbi::GameImage;
 }
 
 Host::~Host() {
