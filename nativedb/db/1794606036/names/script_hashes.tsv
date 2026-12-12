@@ -439,7 +439,7 @@ i32	0C5B75FB	nate	408	24	1	VI_GET_SCRIPT_PERSCHAR_BY_NAME,VI_GET_SCRIPT_ENTITY_B
 i32	0C5EAB74	compoundsan4santowerblock	6	5	1	_0x530F84B8F3334ACC,_0xCF5DB566FA7A2231	script
 i32	0C5EB2A5	ban_safe_mcs1a_pull_success	1	1	1	-	script
 i32	0C6B1E02	script_firingrange	2	2	1	_SET_PED_COMBAT_STYLE,SET_PED_COMBAT_ATTRIBUTES,SET_PED_DROPS_WEAPONS_WHEN_DEAD,_0x65906998C42CE8FF	script
-i32	0C727881	payments	64	7	1	VI_GET_PERSISTENT_CHARACTER,_0x1E9DC3DD4AF70C88,_0x635B9DBEC306DF1D,_0xA2BD4F18E965537B	script
+i32	0C727881	payments	64	7	1	VI_GET_PERSISTENT_CHARACTER,_0x1E9DC3DD4AF70C88,VI_NOTIFY_SCRIPT_FIELD_CHANGED,_0xA2BD4F18E965537B	script
 i32	0C7786AB	prop_am_keypad_02a	1	1	1	-	script
 i32	0C7F9D6F	dps_lean_railing_onback	1	1	1	-	script
 i32	0C801D6C	low	126	43	1	_0x1042FF45EADB37E1,GET_GAME_TIMER,IS_PED_MALE,PLAYER_PED_ID	code_ps5,code_xbox,script
@@ -463,7 +463,7 @@ i32	0CFD1449	smuggler02	4	2	1	VI_GET_SCRIPT_ENTITY_BY_NAME	script
 i32	0D021DEB	air_beach_gps	2	1	1	GET_IS_WAYPOINT_RECORDING_LOADED,REQUEST_WAYPOINT_RECORDING	script
 i32	0D05319F	ammo_rifle	34	12	1	SET_PED_AMMO_BY_TYPE,GET_PED_AMMO_BY_TYPE,VI_GET_SCRIPT_PERSCHAR_BY_NAME,PLAYER_PED_ID	script,text
 i32	0D0681C0	compounds/m7weedgrowop/warehouseinterior_2	1	1	1	_0x575318448FBD32EA,_0x71D00491649F6893	script
-i32	0D182DC7	closetermsandconditions	1	1	1	_0x635B9DBEC306DF1D	script
+i32	0D182DC7	closetermsandconditions	1	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 i32	0D2D4CCF	l09	3	3	1	-	script
 i32	0D53AEF7	to_app_gallery_grid	1	1	1	-	script
 i32	0D54BE99	gangmember3	2	1	1	VI_GET_SCRIPT_ENTITY_BY_NAME	script
@@ -554,7 +554,7 @@ i32	0FA08AB5	stuntpromoterstadiumjump	1	1	1	-	script
 i32	0FA26983	int_prisoau	12	1	1	_0x812D762A67DFAAF8	script
 i32	0FA8EB76	bedroom	43	3	1	_0xD4675837367FB7A5	script
 i32	0FA9B6C5	landing	13	2	1	_0x530F84B8F3334ACC,_0xBB4A9EAB2204A5D7,VI_GET_SCRIPT_AREA_BY_NAME,VI_GET_SCRIPT_ENTITY_BY_NAME	code_ps5,code_xbox,script
-i32	0FADBBE9	confirm	6	1	1	_0x635B9DBEC306DF1D	script
+i32	0FADBBE9	confirm	6	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 i32	0FBC3AA8	pgh_strip_club_clerk_male_1	10	2	1	VI_GET_PERSISTENT_CHARACTER,GET_ID_OF_THIS_THREAD,_IS_PERSISTENT_CHARACTER_VALID,_0x21705E64B07E152E	script
 i32	0FBFB6FE	ds_13_lombank_lobby_staff_2	8	2	1	_0x22C463A247D0F0B6,VI_GET_PERSISTENT_CHARACTER,_0x3329A2F9532FE6AC,_0x06270AD55E098FD2	script
 i32	0FD11211	ds_01b_neo_paloma_bartender_2	4	1	1	_0x22C463A247D0F0B6,_0x3329A2F9532FE6AC,VI_GET_PERSISTENT_CHARACTER,_0x15D53BB6A6385290	script
@@ -793,7 +793,7 @@ i32	16A7A9F6	slow_down	2	1	1	_0x82DF070BC4BF6B97	script
 i32	16C17AA9	adjust_stepper	1	1	1	-	script
 i32	16E0B732	it	6	2	1	GET_CURRENT_LANGUAGE	script
 i32	16EDD828	bil_pent_outro_009	4	1	1	-	code_ps5,code_xbox,script
-i32	16F3244D	phone_app_contacts	8	1	1	_0x635B9DBEC306DF1D,_GET_GAME_TIMER_NON_SCALED_CLIPPED	script
+i32	16F3244D	phone_app_contacts	8	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED,_GET_GAME_TIMER_NON_SCALED_CLIPPED	script
 i32	1723E64B	gameplay	38	6	1	-	code_xbox,script
 i32	17381FE4	lo_gang_finalchapter_gun2h_default_equipped	1	1	1	_0x26DDBE5C164B6E62,_GIVE_WEAPON_COLLECTION_TO_PED	script
 i32	173CF0E9	int_boat_chase_stage_gotoshack	3	1	1	VI_GET_SCRIPT_VEHICLE_BY_NAME,_0x7191C011FD1040FD,_0x7A6B9C85D0AEC247,_0xB0584804833510A0	script
@@ -1489,7 +1489,7 @@ i32	2A0E2247	gameplay@vehicles@car@in_seat@standard@default@front_right@normal@r
 i32	2A1230A9	cmp_criminalmushroomgrow_lawaftermath	1	1	1	-	script
 i32	2A129DE9	neon_clean	1	1	1	-	script
 i32	2A13A07E	chart_bachelor	30	1	1	VI_GET_SCRIPT_ENTITY_BY_NAME,PLAYER_PED_ID	script
-i32	2A13D29A	black	37	4	1	GET_ENTITY_COORDS,VI_GET_SCRIPT_ENTITY_BY_NAME,_0x635B9DBEC306DF1D	code_ps5,code_xbox,script
+i32	2A13D29A	black	37	4	1	GET_ENTITY_COORDS,VI_GET_SCRIPT_ENTITY_BY_NAME,VI_NOTIFY_SCRIPT_FIELD_CHANGED	code_ps5,code_xbox,script
 i32	2A1C1441	elevatordoors	1	1	1	-	code_ps5,code_xbox,script
 i32	2A24DE4B	mny_car_timeout	3	2	1	-	script
 i32	2A2A9556	equipweapon	1	1	1	_0x51ABEE187023A594	code_ps5,code_xbox,script
@@ -1958,7 +1958,7 @@ i32	376D911A	oceanbeach/perschars/peds/bar_staff/sb_40_bar_6_staff_1	1	1	1	_0x71
 i32	377360E3	fathom	2	1	1	-	script,text
 i32	37933367	input_script_rdown	1	1	1	_0xA1607A446D5B2865	script
 i32	3793D276	ky_23_marina_bar_staff_1	6	1	1	VI_GET_SCRIPT_ENTITY_BY_NAME,_0x71BFC8A6314BF498,_0x71D00491649F6893,_0x06270AD55E098FD2	script
-i32	37A25411	shop_controller_menu	31	1	1	_0xA6F162820AC173A1	script
+i32	37A25411	shop_controller_menu	31	1	1	VI_REGISTER_UI_BINDING_ROOT	script
 i32	37A41BB6	wasted	9	3	1	DOES_ENTITY_EXIST	script,text
 i32	37A6F9EF	slot	1	1	1	-	script
 i32	37A83FB5	obj_fabric_hemp	3	1	1	-	script
@@ -1973,7 +1973,7 @@ i32	37E59F47	nm_17_liquor_store_clerk_1	4	1	1	GET_HASH_OF_THIS_SCRIPT_NAME,TASK_
 i32	37E77C9D	id_19_ksis_phantom3	7	1	1	_0x5B6ECB8753541626,_0xBF1073DBCB86FCB9,VI_GET_PERSISTENT_CHARACTER,_FORCE_DESPAWN_PERSCHAR	script
 i32	37F69B48	lo_gang_guardia_gun1h_pistol_or_revolver	3	3	1	_GIVE_WEAPON_COLLECTION_TO_PED,GET_BEST_PED_WEAPON,SET_PED_COMBAT_ATTRIBUTES,SET_PED_RELATIONSHIP_GROUP_HASH	script
 i32	3817C516	moodunderfire	1	1	1	PLAYER_PED_ID,_0x59791CA11BEAE9E6	code_ps5,code_xbox,script
-i32	3818AD80	show_default	2	1	1	_0x635B9DBEC306DF1D	script
+i32	3818AD80	show_default	2	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 i32	382292FA	compounds/lpnsafehouse/perimeterguard1	1	1	1	_0xCB597BC119FC3BCE	script
 i32	3828B6B8	general_optimization_bil_preci	2	1	1	_0x7191C011FD1040FD,_0xB0584804833510A0	script
 i32	3829120C	business	11	5	1	_0xA43BF4BA172830DA,VI_GET_SCRIPT_ENTITY_BY_NAME,CREATE_GROUP	script
@@ -2442,7 +2442,7 @@ i32	44F2BBB4	general_optimization_mny_escrt_gotoclub	7	1	1	_0x7A6B9C85D0AEC247,_
 i32	44F778D0	csc_stu_stadmau	6	2	1	_0x3329A2F9532FE6AC,_0x22C463A247D0F0B6,_0x812D762A67DFAAF8	script
 i32	44FE1685	quad	1	1	1	-	code_ps5,code_xbox,script
 i32	4500811A	final	1	1	1	-	code_ps5,code_xbox,script
-i32	45021B6F	select	10	3	1	_0x635B9DBEC306DF1D	code_ps5,code_xbox,script
+i32	45021B6F	select	10	3	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	code_ps5,code_xbox,script
 i32	4502E95D	compounds/m7weedgrowop/worker_tent_4	1	1	1	_0x71D00491649F6893	script
 i32	4503A9A9	cat	12	3	1	VI_GET_SCRIPT_ENTITY_BY_NAME	script
 i32	450D1B87	government_spy	6	1	1	PLAYER_PED_ID,_0x86D46EAE7127A875	script
@@ -3335,7 +3335,7 @@ i32	5D863FBE	region_la_perle_name	3	2	1	-	script,text
 i32	5D86768B	compounds/kingfishersbreedingcamp/gangmember_5	1	1	1	_0x71D00491649F6893	script
 i32	5DA2A411	swimming	1	1	1	-	code_ps5,code_xbox,script
 i32	5DAC3436	full_auto_entire_clip	10	7	1	SET_PED_FIRING_PATTERN,VI_GET_SCRIPT_ENTITY_BY_NAME,PLAYER_PED_ID,SET_BLOCKING_OF_NON_TEMPORARY_EVENTS	script
-i32	5DAFDC72	accept	176	41	1	_0x635B9DBEC306DF1D,_0xBBCCC7479BF59946,_0xBBCAC00C33D6CC3C,_0xE269CCAD7058F5EE	script
+i32	5DAFDC72	accept	176	41	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED,_0xBBCCC7479BF59946,_0xBBCAC00C33D6CC3C,_0xE269CCAD7058F5EE	script
 i32	5DB8AB7C	cap_suggested	1	1	1	-	script,text
 i32	5DB8EC81	dropoff	61	5	1	_0xD061D7EC020433E7,_0xD5CD19991353BE92,VI_GET_SCRIPT_VEHICLE_BY_NAME,_0x75549F1970AC6ACD	script
 i32	5DC4C186	tw5_06_shop_belville_mall_sign_02	1	1	1	-	script,text
@@ -4140,7 +4140,7 @@ i32	727FCE25	scripted@story@air_final@ig45_unload_truck@air_final_ig45_unload_tr
 i32	72812948	wheel_lr_drive	6	1	1	-	code_ps5,code_xbox,script
 i32	72836BBC	bil_pent_mcs1_establisher	2	1	1	-	script
 i32	728B667A	interactiveevents/conveniencestorerobberybanana/clerk_trotmans	5	1	1	-	script
-i32	728E4B44	exit	316	99	1	_0x635B9DBEC306DF1D,_0x12066AC5987D965F,PLAYER_PED_ID,VI_GET_SCRIPT_ENTITY_BY_NAME	code_ps5,code_xbox,script
+i32	728E4B44	exit	316	99	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED,_0x12066AC5987D965F,PLAYER_PED_ID,VI_GET_SCRIPT_ENTITY_BY_NAME	code_ps5,code_xbox,script
 i32	7291845C	design_content_exclusive/csc_stu_party_proj_03	1	1	1	-	script
 i32	72AAD81D	title	1	1	1	_0x52A875784069DC29	code_ps5,code_xbox,script
 i32	72AEE680	to_app_taxi_splash	1	1	1	-	script
@@ -4314,7 +4314,7 @@ i32	77B61B90	walton_ambrosiaraces_preset3	2	1	1	-	script
 i32	77B6A85B	boxing	4	1	1	VI_GET_SCRIPT_PERSCHAR_BY_NAME	script
 i32	77D25AF1	to_contact_details	1	1	1	-	script
 i32	77D37405	opening	40	14	1	_0x94EEF9AB986182A1,_0x3E6850828449100F,_0xC2C63EA7453EAD41,PLAYER_PED_ID	code_ps5,code_xbox,script
-i32	77D3F706	over_fade_wasted	4	1	1	_0x635B9DBEC306DF1D	script
+i32	77D3F706	over_fade_wasted	4	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 i32	77D5B725	audiomenucategoryselector	1	1	1	-	script
 i32	77DB69BF	cesar	1	1	1	-	script
 i32	77DD4010	rotation	4	2	1	-	code_ps5,code_xbox,script
@@ -4374,7 +4374,7 @@ i32	796AA2BB	clb_meetau	2	1	1	-	script
 i32	7971EE8F	bil_pent_int1a	3	1	1	-	script
 i32	7976324E	isunlocked	7	4	1	-	code_ps5,code_xbox,script
 i32	79774720	locationshole12	9	2	1	-	script
-i32	797E3F4B	item_code	2	1	1	_0x635B9DBEC306DF1D	script
+i32	797E3F4B	item_code	2	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 i32	797EF586	pistol	59	11	1	_IS_WEAPON_TWO_HANDED,_0x478CCB452B238A2B,VI_GET_SCRIPT_ENTITY_BY_NAME,PLAYER_PED_ID	script
 i32	798715D6	legendary_hunt_alligator_golfcourse	1	1	1	-	script
 i32	799540AD	scr_ie_bdc_engine_smoke	7	6	1	VI_GET_SCRIPT_VEHICLE_BY_NAME,_0xFD77B05549D19534	script
@@ -4405,7 +4405,7 @@ i32	7A3E60F9	t34	1	1	1	-	script
 i32	7A531C31	scared	16	7	1	_SET_PED_DESIRED_LOCO_MOTION_TYPE,PLAYER_PED_ID,GET_ENTITY_COORDS,VI_GET_SCRIPT_ENTITY_BY_NAME	code_ps5,code_xbox,script
 i32	7A535831	com_rob_killau	2	2	1	-	script
 i32	7A59208F	mtl_mont_int	6	2	1	_0x5856A33AB305C4EB	script
-i32	7A5C560D	category	10	2	1	_0x635B9DBEC306DF1D	code_ps5,code_xbox,script
+i32	7A5C560D	category	10	2	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	code_ps5,code_xbox,script
 i32	7A6D718F	line	8	7	1	-	script
 i32	7A771ECC	unlock_race_challenge_tmc_mx_time_trials	1	1	1	-	script
 i32	7A7DD9BA	compounds/finalchapterclubhouse/leader_1	4	1	1	_0x71D00491649F6893,VI_GET_SCRIPT_ENTITY_BY_NAME	script
@@ -4669,7 +4669,7 @@ i32	8159F48B	fronts/finalchapterbikerbar/kitchenstaff2	1	1	1	SET_PED_COMBAT_ATTR
 i32	81693004	int_airau	2	1	1	PLAYER_PED_ID,_0x812D762A67DFAAF8	script
 i32	81794C70	stunt	73	3	1	_0x530F84B8F3334ACC,GET_IS_WAYPOINT_RECORDING_LOADED,REQUEST_WAYPOINT_RECORDING,HAS_ANIM_EVENT_FIRED	script
 i32	817AFAAD	gauntlet5	2	1	1	VI_GET_SCRIPT_VEHICLE_BY_NAME	script,text
-i32	817B2949	ib_exit	17	2	1	_0x635B9DBEC306DF1D	script,text
+i32	817B2949	ib_exit	17	2	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script,text
 i32	817EF811	region_stockyard_name	1	1	1	-	script,text
 i32	817F229B	weaponspec_smg_machine_default	34	7	1	IS_WEAPON_SHOTGUN,PLAYER_PED_ID,GET_MAX_AMMO_IN_CLIP,GET_PED_AMMO_BY_TYPE	script,text
 i32	81801A58	lo_coa_helis_binoculars	2	1	1	_GIVE_WEAPON_COLLECTION_TO_PED	script
@@ -4769,7 +4769,7 @@ i32	843ECBD6	florencio	6	2	1	-	script
 i32	844A1C44	tw2_05_gas_station_clerk_1	4	1	1	-	script
 i32	844CD0C0	phone_app_gallery_batch_delete_confirmation	7	1	1	-	script
 i32	844F38F7	schyster	2	1	1	-	script,text
-i32	8451F94F	invalid	197	24	1	_0x635B9DBEC306DF1D,GET_ENTITY_MODEL,PLAYER_PED_ID,VI_GET_SCRIPT_ENTITY_BY_NAME	script
+i32	8451F94F	invalid	197	24	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED,GET_ENTITY_MODEL,PLAYER_PED_ID,VI_GET_SCRIPT_ENTITY_BY_NAME	script
 i32	84533F51	head	47	19	1	GET_FINAL_RENDERED_CAM_COORD,PLAYER_PED_ID,GET_ENTITY_COORDS,GET_GAME_TIMER	script
 i32	84574AE8	input_cinematic_cam_ud	1	1	1	GET_CONTROL_NORMAL,GET_FRAME_TIME	script
 i32	845AD609	csc_drt_mall	4	3	1	-	script,text
@@ -5200,7 +5200,7 @@ i32	8FC8CCAD	monty	68	2	1	VI_GET_SCRIPT_ENTITY_BY_NAME,_0x934298353F8068EE	scrip
 i32	8FC9FABA	ie_hauwh	4	2	1	-	script
 i32	8FCCFF07	open_whatup	1	1	1	-	script
 i32	8FCD1893	clb_heli_mcs1_start_photoshoot	2	1	1	-	script
-i32	8FCD5D4D	hide_default	2	1	1	_0x635B9DBEC306DF1D	script
+i32	8FCD5D4D	hide_default	2	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 i32	8FD015D8	input_move_up_only	32	7	1	GET_CONTROL_NORMAL,GET_CONTROL_VALUE,IS_CONTROL_PRESSED,IS_CONTROL_JUST_PRESSED	script
 i32	8FF925AA	vertcycle	5	1	1	-	script
 i32	8FFC75D6	input_sprint	9	6	1	IS_CONTROL_PRESSED,GET_CONTROL_NORMAL,GET_ENTITY_COORDS,IS_CONTROL_JUST_PRESSED	script
@@ -5371,7 +5371,7 @@ i32	94730206	csc_drt_cnvy_billboard	3	1	1	-	script
 i32	947B3CE5	sb_31_lombank_bank_teller_2	2	1	1	_0x06270AD55E098FD2,_0x3329A2F9532FE6AC	script
 i32	949CED0E	buck	15	1	1	_0x485DD97F8E207DDE,_0xFBAFD3343AD46B39	script
 i32	94A315B3	rel_bouncer	2	1	1	SET_RELATIONSHIP_BETWEEN_GROUPS	script
-i32	94AB025B	show_mission_failed	2	1	1	_0x635B9DBEC306DF1D	script
+i32	94AB025B	show_mission_failed	2	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 i32	94B59ABF	scr_story0_bil_ms	3	1	1	HAS_NAMED_PTFX_ASSET_LOADED,REQUEST_NAMED_PTFX_ASSET,USE_PARTICLE_FX_ASSET,VI_IS_PED_USABLE	script
 i32	94CD6F8F	com_kbos_shopau	2	2	1	-	script
 i32	94D5AA9E	toros_clean	2	2	1	-	script
@@ -5542,7 +5542,7 @@ i32	992800C5	script_preferplayertarget	15	2	1	_SET_PED_COMBAT_STYLE_MOD,GET_ENTI
 i32	992827F7	group_launcher	35	12	1	_0x4D29D2CF663C93A0,VI_GET_SCRIPT_PERSCHAR_BY_NAME,VI_GET_SCRIPT_ENTITY_BY_NAME,_0xC981A23D29869D65	script
 i32	9932BA69	compounds/s4sdrughouse/gang_member_15	1	1	1	-	script
 i32	99367EAA	fabi	5	1	1	VI_GET_SCRIPT_ENTITY_BY_NAME	script
-i32	994B3E98	subcategory	6	1	1	_0x635B9DBEC306DF1D	script
+i32	994B3E98	subcategory	6	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 i32	994BFA2A	vehiclemenu_closewindow_lr	2	1	1	-	script,text
 i32	994EDFE1	disabled	232	53	1	VI_GET_CLOCK_EPOCH_SECONDS,_0xD0D3FDB70A5FEE95,_GET_ACTIVE_MAP_STATE,GET_PLAYER_INDEX	script
 i32	99548EB0	alert	1	1	1	_0x9BA014F6206A6627,_0xE5E82BF5CFC982B5,_0xF06F288995004337	script
@@ -6117,7 +6117,7 @@ i32	A91924DF	sn_17_convenience_store_clerk_1	8	2	1	VI_GET_PERSISTENT_CHARACTER,_
 i32	A91E77B5	acpo	3	1	1	-	script
 i32	A929EEB0	lookat_lf_steer_target	1	1	1	-	script
 i32	A92D0AD0	phone_app_texture_display_only	3	1	1	-	script
-i32	A9317F68	category_breadcrumb	2	1	1	_0x635B9DBEC306DF1D	script
+i32	A9317F68	category_breadcrumb	2	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 i32	A93911B5	crosstown/perschars/places/stripclub/nm_stripclub_bouncer_9	1	1	1	_0x71D00491649F6893	script
 i32	A9473AB4	style	41	5	1	_0xE5F387B05E55867B	script
 i32	A9477CDD	bil_pent_outro_002	4	1	1	-	script
@@ -6367,7 +6367,7 @@ i32	AF7FFD18	cfg	2	1	1	-	script
 i32	AF8DEB7F	compounds/m7junkyard/member_11	1	1	1	_0x71D00491649F6893,_STOP_ALL_SCRIPTED_CONVERSIONS	script
 i32	AF97AD63	int_plnsh_ext	3	2	1	_0x5856A33AB305C4EB,_0x873F10C9063A3585	script
 i32	AF9E5F97	compounds/m7junkyard/member_3	1	1	1	-	script
-i32	AFA22B89	exitinformationexpanded	1	1	1	_0x635B9DBEC306DF1D	script
+i32	AFA22B89	exitinformationexpanded	1	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 i32	AFB25FDC	ma_mar_03_owe_roadcrossings04	1	1	1	-	script
 i32	AFBB1143	unlock_cheat_vehicle_spawn_carbonrs	1	1	1	-	script
 i32	AFBB2CA4	burrito	3	2	1	VI_GET_SCRIPT_PROP_BY_NAME,VI_GET_SCRIPT_VEHICLE_BY_NAME	script,text
@@ -6951,7 +6951,7 @@ i32	BECD815A	alertscreenaccept	2	2	1	PLAYER_PED_ID	script
 i32	BEDB52A9	pgh_strip_club_bar_2	5	1	1	VI_GET_PERSISTENT_CHARACTER,GET_ID_OF_THIS_THREAD,_IS_PERSISTENT_CHARACTER_VALID,_0x21705E64B07E152E	script
 i32	BEE5C8A9	good	17	8	1	VI_GET_SCRIPT_ENTITY_BY_NAME,DELETE_OBJECT,VI_GET_SCRIPT_PROP_BY_NAME	script
 i32	BEE66AEB	drone	15	4	1	VI_GET_SCRIPT_VEHICLE_BY_NAME	script
-i32	BEEC1BF6	exitpreviewexpanded	1	1	1	_0x635B9DBEC306DF1D	script
+i32	BEEC1BF6	exitpreviewexpanded	1	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 i32	BEEF0F12	ft_kmodshpau	1	1	1	-	script
 i32	BEF58AF1	rightknee	4	1	1	_0x51ABEE187023A594	script
 i32	BEF83F1B	door	52	20	1	_0x99F2649F4A35382E,VI_GET_SCRIPT_PROP_BY_NAME,VI_GET_SCRIPT_VEHICLE_BY_NAME,_0x75549F1970AC6ACD	script
@@ -7792,7 +7792,7 @@ i32	D5EFF4B9	stuntpromoterdirectedstunt08	1	1	1	-	script
 i32	D6048173	bil_preg_park	2	2	1	-	script
 i32	D6057100	shipwreck002silvercandlestick	1	1	1	-	script
 i32	D60E64BB	switch	10	7	1	_0x51ABEE187023A594,VI_GET_SCRIPT_ENTITY_BY_NAME	script
-i32	D61056D2	over_fade_failed	4	1	1	_0x635B9DBEC306DF1D	script
+i32	D61056D2	over_fade_failed	4	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 i32	D618B9BB	compounds/guardiabrothersboatyard/ss_09_boatyard_guardia_gang_guard_3	1	1	1	-	script
 i32	D61BDE01	fog	6	3	1	PLAYER_PED_ID,_0xB271E5BC174BBA1F,GET_PREV_WEATHER_TYPE_HASH_NAME,SET_WEATHER_TYPE	script
 i32	D61EEEB6	ie_qqint	1	1	1	-	script
@@ -7989,7 +7989,7 @@ i32	DBECEBCF	compounds/koltabandonedhotel/doorguard1	2	1	1	_0x71D00491649F6893	s
 i32	DBF9D1AA	hector	6	2	1	VI_GET_SCRIPT_ENTITY_BY_NAME	script
 i32	DC119122	_data	1	1	1	-	script
 i32	DC1969CA	tw7_06_cockfightingring	3	2	1	-	script
-i32	DC1C69DD	cancel	14	5	1	_0x635B9DBEC306DF1D	script
+i32	DC1C69DD	cancel	14	5	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 i32	DC252656	highway	4	2	1	-	script
 i32	DC312520	collectibles_curiosities	1	1	1	-	script
 i32	DC4F53C7	pgh_strip_club_clerk_male_3	5	1	1	VI_GET_PERSISTENT_CHARACTER,GET_ID_OF_THIS_THREAD,_IS_PERSISTENT_CHARACTER_VALID,_0x21705E64B07E152E	script
@@ -8360,7 +8360,7 @@ i32	E5DE4B4D	up_mlspm	6	3	1	_0x4B5929AFD4A6BC22	script,text
 i32	E5EC5018	event_network_player_left_script	2	1	1	-	script
 i32	E5F1CBDE	wheel_rf_drive	2	1	1	-	script
 i32	E5F4C3D0	ie_gsbke	1	1	1	-	script
-i32	E5FC11CD	ib_back	22	2	1	_0x635B9DBEC306DF1D	script,text
+i32	E5FC11CD	ib_back	22	2	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script,text
 i32	E6001B17	csc_stu_intro	4	2	1	_TRIGGER_MUSIC_EVENT_WITH_HASH	script,text
 i32	E602868B	general_optimization_int_priso_barsection3	3	1	1	GET_HASH_OF_THIS_SCRIPT_NAME,_0xB0584804833510A0,_0x7191C011FD1040FD	script
 i32	E606165B	am_mixed	1	1	1	CLEAR_WEATHER_TYPE_PERSIST,_0xB271E5BC174BBA1F	script
@@ -9148,7 +9148,7 @@ i32	FB55B9A1	criminal01	10	2	1	VI_GET_SCRIPT_ENTITY_BY_NAME	script
 i32	FB59F983	tw7_06_cockfightingring_gang_member_8	1	1	1	VI_GET_PERSISTENT_CHARACTER	script
 i32	FB61FBB5	skel_l_clavicle	22	1	1	_0x7640533B8ABF1655,_0x61E0D6465AD78AFB	script
 i32	FB6B07C1	css_sky_message_raid	6	2	1	_0x7191C011FD1040FD,_0x7A6B9C85D0AEC247,_0xB0584804833510A0,_0x07DF407B3A0722FF	script
-i32	FB70299E	over_fade_busted	4	1	1	_0x635B9DBEC306DF1D	script
+i32	FB70299E	over_fade_busted	4	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 i32	FB7E7C02	bil_pick_cop_03	4	1	1	GET_IS_WAYPOINT_RECORDING_LOADED,REMOVE_WAYPOINT_RECORDING,REQUEST_WAYPOINT_RECORDING	script
 i32	FB891295	scr_csc_ufo_fire_reactor_meltdown	1	1	1	-	script
 i32	FB92E59A	portgellhorn/perschars/peds/shop_clerks/pgh_strip_mall_store_clerk_2	2	1	1	-	script
@@ -9461,7 +9461,7 @@ u64	13CFACC1A3C7B620	prop_am_spirit_row_03b	1	1	1	-	script
 u64	1403FE1B0D77445C	prop_am_dispenser_straws_01a	1	1	1	CREATE_MODEL_HIDE	script
 u64	142566CCD34D4BA3	prop_am_candlestick_worn_01a	4	1	1	-	script
 u64	1450EA743A5583A9	prop_am_drinkable_barracho_bottle_01a	9	2	1	GET_ENTITY_MODEL	script
-u64	147C69E26EC6FF7E	social_like_on	3	1	1	_0x635B9DBEC306DF1D	script
+u64	147C69E26EC6FF7E	social_like_on	3	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 u64	14A504B2366C4081	dump	7	2	1	-	keys_vehicle,script
 u64	14AA7EB5DB91F924	prop_am_door_gasstation_02a_l	1	1	1	-	script
 u64	14B868D41CBF2B96	fortune	6	3	1	-	code_ps5,code_xbox,keys_vehicle,script,toc
@@ -9982,7 +9982,7 @@ u64	5E3792D490C27CF9	prop_am_target_plinking_01a	2	1	1	-	script
 u64	5E5DE611529F995F	le_cellerica_multi_level_marketing_06	1	1	1	_0x3FB8B0D662E10230	script
 u64	5E8929157760868E	prop_am_tv_04a	3	2	1	-	script
 u64	5E9E7A5F19DC7A1A	buccaneer	13	5	1	-	keys_vehicle,script
-u64	5E9ED25BFEA052BC	social_location_off	7	1	1	_0x635B9DBEC306DF1D	script
+u64	5E9ED25BFEA052BC	social_location_off	7	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 u64	5ED0DE1F61F75D51	prop_am_excon_photo_bwp_bunker_01a	2	1	1	-	script
 u64	5EF294B95946F9C9	int_bor1b_h_cable_03	1	1	1	-	script
 u64	5F4C1C46CC0EAAAF	prop_am_scent_sticks_01a	3	1	1	-	script
@@ -10583,7 +10583,7 @@ u64	B3C86AECFC5C186E	prop_am_beacon_navigation_01a	1	1	1	REMOVE_MODEL_HIDE	scrip
 u64	B3D251BAB367EB1B	prop_am_com_bag_firstaid_01a	1	1	1	CREATE_MODEL_HIDE	script
 u64	B43D90A56CCFCE60	prop_am_coolbox_04b	1	1	1	-	script
 u64	B47FB88F91FD9F9D	prop_am_bong_01a	1	1	1	-	code_ps5,code_xbox,script
-u64	B4B4747E42B31D1B	social_comment_off	3	1	1	_0x635B9DBEC306DF1D	script
+u64	B4B4747E42B31D1B	social_comment_off	3	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 u64	B4C348C86A772558	prop_am_crate_plastic_01c	1	1	1	-	script
 u64	B4D38881D94FA63B	prop_am_soda_ecola_bottle_01a	1	1	1	-	script
 u64	B51AE26BF7C85D68	prop_am_chair_metal_09b	3	1	1	-	script
@@ -10712,7 +10712,7 @@ u64	C7416B1DE292F417	prop_am_dog_bowl_01a	1	1	1	DESTROY_ITEMSET	script
 u64	C7494A0278785BDA	prop_am_cigarettes_debonaire_01b	1	1	1	-	script
 u64	C7C464C2D032C812	prop_am_pumpkin_02b	2	1	1	-	script
 u64	C7D11853C8F8DDBD	trailerfood	1	1	1	-	keys_vehicle,script,toc
-u64	C7D1B3CFDD0C473D	social_like_off	4	1	1	_0x635B9DBEC306DF1D	script
+u64	C7D1B3CFDD0C473D	social_like_off	4	1	1	VI_NOTIFY_SCRIPT_FIELD_CHANGED	script
 u64	C7F646CD87F9A2F4	fcr	2	2	1	SET_VEHICLE_MODEL_IS_SUPPRESSED	keys_vehicle,script
 u64	C804B8D2DBF7A92F	prop_am_sign_reg_noparking_01a	1	1	1	REMOVE_MODEL_HIDE	script
 u64	C82C4ABAAC7897A2	bombora	3	2	1	-	keys_vehicle,script,toc

@@ -94343,10 +94343,10 @@ social_club/screens/social_club_host	0x6F26956D3AC5A426	-	toc	-	rpf	data.rpf
 social_club/screens/social_club_loading	0x5CDE91482A9DE046	-	toc	-	rpf	data.rpf
 social_club/screens/social_club_qr_ready	0xCE33123D009D526E	-	toc	-	rpf	data.rpf
 social_club/screens/social_club_sign_in_confirmation	0x4E73982C913EB4C1	-	toc	-	rpf	data.rpf
-social_comment_off	0xB4B4747E42B31D1B	-	script	_0x635B9DBEC306DF1D	rpf	-
-social_like_off	0xC7D1B3CFDD0C473D	-	script	_0x635B9DBEC306DF1D	rpf	-
-social_like_on	0x147C69E26EC6FF7E	-	script	_0x635B9DBEC306DF1D	rpf	-
-social_location_off	0x5E9ED25BFEA052BC	-	script	_0x635B9DBEC306DF1D	rpf	-
+social_comment_off	0xB4B4747E42B31D1B	-	script	VI_NOTIFY_SCRIPT_FIELD_CHANGED	rpf	-
+social_like_off	0xC7D1B3CFDD0C473D	-	script	VI_NOTIFY_SCRIPT_FIELD_CHANGED	rpf	-
+social_like_on	0x147C69E26EC6FF7E	-	script	VI_NOTIFY_SCRIPT_FIELD_CHANGED	rpf	-
+social_location_off	0x5E9ED25BFEA052BC	-	script	VI_NOTIFY_SCRIPT_FIELD_CHANGED	rpf	-
 social_media_livestream/controls/social_media_livestream_feed_template	0xFFDABF97245263C2	-	toc	-	rpf,words	data.rpf
 social_media_livestream/controls/social_media_livestream_indicator	0x1EBC47336C0E3860	-	toc	-	rpf,words	data.rpf
 social_media_livestream/screens/social_media_livestream	0xED2F8E08CC8D9E9D	-	toc	-	rpf,words	data.rpf

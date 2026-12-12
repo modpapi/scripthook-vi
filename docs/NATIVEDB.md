@@ -12,8 +12,8 @@ loader bound the full table in the running game. A first set of natives was then
 |---|---|
 | Natives | 6,829 (all handlers in the exe; 6,800 are called by the shipped scripts) |
 | With hash, RVA, cell counts, typed parameters and return type | 6,829 |
-| With a name | 2,258 (2,079 ours, 147 from the scout catalog, 32 from vi-natives: section 4) |
-| Unnamed, with a ranked candidate name | 2,714 |
+| With a name | 2,260 (2,081 ours, 147 from the scout catalog, 32 from vi-natives: section 4) |
+| Unnamed, with a ranked candidate name | 2,712 |
 
 ## 1. Files
 
@@ -134,13 +134,13 @@ ordering.
 |---|---|---|
 | `verified-high`, `-medium`, `-descriptive`, `-deny` | 62 | Behaviour-checked by hand in IDA: the entries of `crossmap/gta6_xbox_1.0.2.1.json` plus those accepted in `analysis/nativedb/reviews.json` |
 | `corroborated` | 1,165 | A guide name whose sort key is in layout order with its neighbours |
-| `inferred-high` | 29 | No guide name. The only candidate that fits the bracket and the signature, by a wide margin |
-| `inferred-medium` | 194 | As above with a smaller margin, or a reviewed name whose behaviour is only partly read |
+| `inferred-high` | 41 | No guide name. The only candidate that fits the bracket and the signature, by a wide margin |
+| `inferred-medium` | 211 | As above with a smaller margin, or a reviewed name whose behaviour is only partly read |
 | `guide` | 550 | A guide name with a community-invented spelling (leading `_`): it has no sort key, so the layout can't check it |
 | `scout-high` | 147 | No name of ours. The descriptive name the scout catalog gives it with its own confidence `high`, written with a leading `_`. Cell counts agree with ours; we have not read the code |
 | `vi-natives` | 32 | No name of ours. The name the vi-natives catalog gives it, where its page there gives evidence for the name. Cell counts agree with ours; we have not read the code |
-| `guide-order-conflict` | 53 | A guide name that sorts outside its neighbours: the name is wrong, or the function is named differently |
-| `unnamed` | 4,571 | `_0x<hash>` |
+| `guide-order-conflict` | 52 | A guide name that sorts outside its neighbours: the name is wrong, or the function is named differently |
+| `unnamed` | 4,569 | `_0x<hash>` |
 
 The guide is the third-party decompiled script dump. We never take it on its word. A guide name is
 `corroborated` only when the layout agrees. The two classes that the layout cannot confirm carry that
@@ -244,6 +244,29 @@ a native a name after we read its handler and command in IDA (our own names carr
 `reject` removes a proposed name that the code contradicts. We have rejected one inferred name so far:
 `GET_PED_ARMOUR` for `0xBF2AA3CD5056E70C`, which reads a combat-component field. That is the looser tier
 doing what its 62% says. Treat every `inferred-medium` name as a lead to check.
+
+#### The UI binding natives
+
+Two natives of the scripts' UI layer were named this way (`inferred-medium`, namespace `_UNNAMED`). Both
+handlers were read in IDA on xbox-1.0.2.1. Neither was called on Xbox hardware or under the Xbox runtime,
+so the names say what the code was read to do, not what was seen.
+
+- **`VI_NOTIFY_SCRIPT_FIELD_CHANGED(Any fieldAddress)`**, `0x635B9DBEC306DF1D` (handler RVA 0x44CC9A0). One
+  argument cell, the address of a field of a script object. The handler passes it to the function at RVA
+  0x1517F10, which builds a message of kind 2 with type id 0x3E97B7D7 and posts it. The scripts call it at
+  5,532 sites in 70 programs, always after a store to a field (UI view-model classes). scout's own
+  low-confidence candidate, `SUBMIT_SCRIPT_FIELD_REFERENCE`, reads the argument the same way.
+- **`VI_REGISTER_UI_BINDING_ROOT(int nameHash, Any* objectRef)`**, `0xA6F162820AC173A1` (handler RVA
+  0x44CCEE0). Two argument cells, a 32-bit name hash and a reference to a script object. The handler calls
+  RVA 0x59D4340(hash, object**), which stores the object under that hash in the UI binding registry (with
+  the GC write barrier inline). 103 call sites in 14 programs.
+- **What PS5 adds.** On ps5-01.002.001 the natives have the same ids (handlers 0x71604f0 and 0x7160b50).
+  The FruitBasket phone SDK (github.com/hadobedo/FruitBasket, `sdk/runtime/host.c`) registers its own
+  view models with the second one under the joaat of names such as "PhoneApp", the game's UI files then
+  bind to them by that name, and it calls the first one after it writes a bound field so that the UI reads
+  the new value. That is FruitBasket's result on PS5 hardware. We did not run it.
+- **Not from the pipeline.** Like the vi-natives names, these were applied to the generated files by hand.
+  Both are in `reviews.json` as `accept` entries, so a `build_db.py` run keeps them.
 
 ### What did not work
 
@@ -361,7 +384,7 @@ native.
   that its signature is compatible. It does not prove behaviour. Only the 62 `verified-*` entries prove behaviour.
 - Argument *meanings* follow the reference signature where the types fit. VI added and reordered
   parameters, so a `BOOL p3` may not mean what it meant in GTA V.
-- 4,776 natives are unnamed. Most have no counterpart name in GTA V or RDR2 to find.
+- 4,569 natives are unnamed. Most have no counterpart name in GTA V or RDR2 to find.
 - The sort keys of RDR2-only names are guesses (CamelCase of the public name).
 - `GET_ENTITY_HEADING` returns radians, not GTA V's degrees. Units can differ even when the name fits.
 - One build. We know nothing yet about hash stability across builds or on PC.

@@ -232103,7 +232103,7 @@
    }
   },
   "0x635B9DBEC306DF1D": {
-   "name": "_0x635B9DBEC306DF1D",
+   "name": "VI_NOTIFY_SCRIPT_FIELD_CHANGED",
    "params": [
     {
      "type": "Any",
@@ -232112,7 +232112,7 @@
    ],
    "return_type": "void",
    "build": "1.0.2.1",
-   "comment": "",
+   "comment": "reviewed: handler read in IDA (RVA 0x44CC9A0): one argument cell, the address of a field of a script object. The handler passes it to the function at RVA 0x1517F10, which builds a message of kind 2 with type id 0x3E97B7D7 and posts it. 5,532 call sites in 70 programs, always after a store to a field (UI view-model classes). scout's own low-confidence candidate, SUBMIT_SCRIPT_FIELD_REFERENCE, reads the argument the same way. On ps5-01.002.001 the native with the same id (handler 0x71604f0) is what the FruitBasket phone SDK (github.com/hadobedo/FruitBasket, sdk/runtime/host.c) calls after it writes a bound field, so that the UI reads the new value; that is FruitBasket's result on PS5 hardware, not run by us. Not called on Xbox hardware or under the Xbox runtime",
    "vi": {
     "rva": "0x044CC9A0",
     "argc": 1,
@@ -232120,7 +232120,7 @@
     "cells": [
      1
     ],
-    "confidence": "unnamed",
+    "confidence": "inferred-medium",
     "call_sites": 5532,
     "programs": 70,
     "param_evidence": [
@@ -265125,20 +265125,20 @@
    }
   },
   "0xA6F162820AC173A1": {
-   "name": "_0xA6F162820AC173A1",
+   "name": "VI_REGISTER_UI_BINDING_ROOT",
    "params": [
     {
      "type": "int",
-     "name": "i0"
+     "name": "nameHash"
     },
     {
      "type": "Any*",
-     "name": "ref1"
+     "name": "objectRef"
     }
    ],
    "return_type": "void",
    "build": "1.0.2.1",
-   "comment": "",
+   "comment": "reviewed: handler read in IDA (RVA 0x44CCEE0): two argument cells, a 32-bit name hash and a reference to a script object. The handler calls RVA 0x59D4340(hash, object**), which stores the object under that hash in the UI binding registry (with the GC write barrier inline). 103 call sites in 14 programs. On ps5-01.002.001 the native with the same id (handler 0x7160b50) is what the FruitBasket phone SDK (github.com/hadobedo/FruitBasket) registers its own view models with, under the joaat of names such as \"PhoneApp\", and the game's UI files then bind to them by that name; that is FruitBasket's result on PS5 hardware, not run by us. Not called on Xbox hardware or under the Xbox runtime",
    "vi": {
     "rva": "0x044CCEE0",
     "argc": 2,
@@ -265147,7 +265147,7 @@
      1,
      1
     ],
-    "confidence": "unnamed",
+    "confidence": "inferred-medium",
     "call_sites": 103,
     "programs": 14,
     "param_evidence": [
