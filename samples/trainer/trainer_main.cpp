@@ -27,6 +27,36 @@ std::uint32_t NowMs() {
     return static_cast<std::uint32_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
 }
 
+// Pictures of vehicle models, if the player has any: shvi\previews\<model name>.jpg or .png (16:9 looks
+// best). A model without a picture just shows none. Nothing ships with the trainer.
+class Previews {
+public:
+    explicit Previews(std::string shviDir) : dir_(std::move(shviDir)) {}
+
+    // The texture of a model's picture, or 0. Each model is looked up once.
+    std::uint32_t Get(trainer::ModelKey key, const std::string& name) {
+        if (!key || name.empty()) return 0;
+        for (const auto& [k, id] : seen_)
+            if (k == key) return id;
+        std::uint32_t id = 0;
+        for (const char* extension : {".jpg", ".png"}) {
+            const std::string file = "previews/" + name + extension;
+            std::FILE* f = std::fopen((dir_ + file).c_str(), "rb");
+            if (!f) continue;
+            std::fclose(f);
+            // Relative to the plugin's own folder (shvi\plugins), so a non-ASCII game path does not matter.
+            if (shvi::texture_load(("../" + file).c_str(), &id) != SHVI_OK) id = 0;
+            break;
+        }
+        seen_.emplace_back(key, id);
+        return id;
+    }
+
+private:
+    std::string dir_;
+    std::vector<std::pair<trainer::ModelKey, std::uint32_t>> seen_;
+};
+
 shvi::ui::InputQueue g_input;
 std::atomic<int> g_forward{0}, g_back{0};
 
@@ -257,6 +287,7 @@ void ScriptMain(void*) {
         t.SetModelFile(shviDir + "trainer_models.txt");
     }
 
+    Previews previews(shviDir);
     std::vector<AutoStep> autorun = LoadAutorun(shviDir);
     CommandFile commands;
     commands.path = shviDir + "trainer_cmd.txt";
@@ -277,12 +308,13 @@ void ScriptMain(void*) {
         // The host binds its native table once the game is ready; look again every two seconds and
         // rebuild the menu when what is usable changed.
         std::uint32_t now = NowMs();
-        if (!built || now - lastRefresh > 2000 || lastExperimental != t.settings.allowExperimental) {
+        if (!built || t.menuDirty || now - lastRefresh > 2000 || lastExperimental != t.settings.allowExperimental) {
             lastRefresh = now;
             t.Refresh();
             int usable = 0;
             for (auto& f : t.Features()) usable += t.Usable(f) ? 1 : 0;
-            if (!built || usable != lastUsable || lastExperimental != t.settings.allowExperimental) {
+            if (!built || t.menuDirty || usable != lastUsable || lastExperimental != t.settings.allowExperimental) {
+                t.menuDirty = false;
                 bool wasOpen = built && menu->IsOpen();
                 std::vector<int> path = built ? menu->Path() : std::vector<int>{};
                 menu = std::make_unique<ui::Menu>("VI TRAINER");
@@ -360,6 +392,13 @@ void ScriptMain(void*) {
             backend.Draw(bg);
             backend.Draw(edge);
             backend.Draw(d);
+        }
+        if (const trainer::ModelKey model = t.PreviewModel(*menu)) {
+            if (const std::uint32_t picture = previews.Get(model, t.Names().Name(model))) {
+                // Left of the menu panel; height 0 keeps the picture's shape.
+                const float w = 0.215f;
+                shvi::draw_image(picture, style.x - 0.006f - w, style.y, w, 0.0f);
+            }
         }
         ui::Submit(backend, menu->Layout(style));
         wait(0);
