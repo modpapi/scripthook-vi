@@ -48,6 +48,7 @@
 #include "games/gta6/vi_script.h"
 #include "games/gta6/vi_vehicle_experiment.h"
 #include "games/gta6/vi_native_task.h"
+#include "games/gta6/vi_task_arena.h"
 #include "games/gta6/vi_thread_context.h"
 #include "games/gta6/vi_ui_adapters.h"
 #include "core/native_table.h"
@@ -652,28 +653,36 @@ std::uint64_t SehRead64(std::uintptr_t at) {
         return *reinterpret_cast<const std::uint64_t*>(at);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
-// A zero 2 KiB arena in the committed read-write view that ends the program, below the vehicle stub's 4 KiB.
-bool SehTaskTail(std::uintptr_t program, std::uintptr_t code, std::uintptr_t* arena, std::size_t* size) {
+// A zero 2 KiB arena below the vehicle stub's 4 KiB. On failure, return the reason
+// and the first address eligible for a separate reservation, if the layout is known.
+const char* SehTaskTail(std::uintptr_t program, std::uintptr_t code, std::uintptr_t* arena, std::size_t* size,
+                        std::uintptr_t* nearStart) {
     __try {
         const auto imports = *reinterpret_cast<const std::uintptr_t*>(program + gta6::script::program::kImports);
         const auto importCount = *reinterpret_cast<const std::uint32_t*>(program + gta6::script::program::kImportCount);
         const auto codeSize = *reinterpret_cast<const std::uint32_t*>(program + 0xF8);
         std::uintptr_t last = code + codeSize;
         if (imports > last && importCount < 4096) last = std::max(last, imports + importCount * 24u);
+        *nearStart = gta6::native_task::NearStart(code, codeSize, imports, importCount);
         MEMORY_BASIC_INFORMATION memory{};
-        if (!VirtualQuery(reinterpret_cast<void*>(last), &memory, sizeof(memory)) || memory.State != MEM_COMMIT ||
-            memory.Protect != PAGE_READWRITE) return false;
+        if (!VirtualQuery(reinterpret_cast<void*>(last), &memory, sizeof(memory))) return "query failed";
+        if (memory.State != MEM_COMMIT) return "not committed";
+        if (memory.Protect != PAGE_READWRITE) return "not read-write";
         const auto regionEnd = reinterpret_cast<std::uintptr_t>(memory.BaseAddress) + memory.RegionSize;
         const auto end = regionEnd - 0x1100;
         const auto start = end - 0x800;
-        if (start < last + 0x1000 || end - code > UINT32_MAX) return false;
+        if (start < last + 0x1000) return "insufficient space";
+        if (end - code > UINT32_MAX) return "out of range";
         const auto* p = reinterpret_cast<const std::uint8_t*>(start - 0x1000);
         for (std::size_t i = 0; i < 0x1800; ++i)
-            if (p[i]) return false;
+            if (p[i]) return "nonzero";
         *arena = start;
         *size = end - start;
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        return nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *nearStart = 0;
+        return "read fault";
+    }
 }
 struct TaskArena {
     std::uintptr_t code = 0, base = 0;
@@ -684,38 +693,33 @@ struct TaskArena {
 std::mutex g_taskMu;
 std::unordered_map<std::uintptr_t, TaskArena> g_taskArenas;
 
-bool OpenTaskArena(std::uintptr_t program, std::uintptr_t code, TaskArena* a) {
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    const auto granularity = static_cast<std::uintptr_t>(info.dwAllocationGranularity);
-    const auto end = code + UINT32_MAX;
-    auto candidate = (code + 0x1000000 + granularity - 1) & ~(granularity - 1);
-    while (candidate < end && end - candidate >= info.dwPageSize) {
-        MEMORY_BASIC_INFORMATION memory{};
-        if (!VirtualQuery(reinterpret_cast<void*>(candidate), &memory, sizeof(memory))) break;
-        if (memory.State == MEM_FREE) {
-            void* stub = VirtualAlloc(reinterpret_cast<void*>(candidate), info.dwPageSize, MEM_COMMIT | MEM_RESERVE,
-                                      PAGE_READONLY);
-            if (stub) {
-                const auto address = reinterpret_cast<std::uintptr_t>(stub);
-                if (address < code || address + info.dwPageSize - code > UINT32_MAX) {
-                    VirtualFree(stub, 0, MEM_RELEASE);
-                    break;
-                }
-                *a = TaskArena{code, address, info.dwPageSize, 0, true, {}};
-                SHVI_LOG("native task: wrapper page %p", stub);
-                return true;
-            }
+bool OpenTaskArena(std::uintptr_t program, std::uintptr_t code, TaskArena* a, bool reopenTail = false) {
+    namespace nt = gta6::native_task;
+    if (!code || code > UINTPTR_MAX - UINT32_MAX) return false;
+    nt::PageSearch search;
+    const auto preferred = code + nt::kPreferredDistance;
+    auto page = search.Allocate(preferred, code + UINT32_MAX);
+    if (!page) {
+        std::uintptr_t base = 0, nearStart = 0;
+        std::size_t size = 0;
+        const char* reason = SehTaskTail(program, code, &base, &size, &nearStart);
+        if (!reason) {
+            *a = TaskArena{code, base, size, 0, false, {}};
+            SHVI_LOG("native task: wrappers in the program tail at %p", reinterpret_cast<void*>(base));
+            return true;
         }
-        const auto next = reinterpret_cast<std::uintptr_t>(memory.BaseAddress) + memory.RegionSize;
-        if (next <= candidate || next > end) break;
-        candidate = (next + granularity - 1) & ~(granularity - 1);
+        if (reopenTail) return false;  // Preserve the refusal when an overwritten tail is no longer empty.
+        if (nearStart) page = search.Allocate(nearStart, preferred);
+        if (!page) {
+            SHVI_LOG("native task: no wrapper page (tail: %s, near search: %s, reserved regions: %u, committed regions: %u, "
+                     "allocation attempts: %u, VirtualQuery error: %lu, VirtualAlloc error: %lu)",
+                     reason, nearStart ? "yes" : "skipped (layout or range)", search.reserved, search.committed, search.attempts,
+                     search.queryError, search.allocError);
+            return false;
+        }
     }
-    std::uintptr_t base = 0;
-    std::size_t size = 0;
-    if (!SehTaskTail(program, code, &base, &size)) return false;
-    *a = TaskArena{code, base, size, 0, false, {}};
-    SHVI_LOG("native task: wrappers in the program tail at %p", reinterpret_cast<void*>(base));
+    *a = TaskArena{code, page, search.info.dwPageSize, 0, true, {}};
+    SHVI_LOG("native task: wrapper page %p, offset 0x%X", reinterpret_cast<void*>(page), static_cast<unsigned>(page - code));
     return true;
 }
 // Code offset of the wrapper, placed once per program and re-checked on every call.
@@ -725,11 +729,7 @@ bool NativeTaskStub(std::uintptr_t program, std::uintptr_t code, const std::vect
     TaskArena& a = g_taskArenas[program];
     if (a.code != code) {
         a = TaskArena{};
-        if (!OpenTaskArena(program, code, &a)) {
-            a = TaskArena{};
-            SHVI_LOG("native task: no free page near the code and no usable zero tail");
-            return false;
-        }
+        if (!OpenTaskArena(program, code, &a)) return false;
     }
     const std::string key(bytes.begin(), bytes.end());
     if (auto it = a.stubs.find(key); it != a.stubs.end()) {
@@ -742,7 +742,7 @@ bool NativeTaskStub(std::uintptr_t program, std::uintptr_t code, const std::vect
         const bool tail = !a.page;
         const std::uintptr_t at = code + it->second;
         a = TaskArena{};
-        if (!tail || !OpenTaskArena(program, code, &a)) {
+        if (!tail || !OpenTaskArena(program, code, &a, true)) {
             a = TaskArena{};
             SHVI_LOG("native task: a wrapper was overwritten (%016llX at %p); refusing",
                      static_cast<unsigned long long>(SehRead64(at)), reinterpret_cast<void*>(at));
