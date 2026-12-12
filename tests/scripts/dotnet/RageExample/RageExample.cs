@@ -54,6 +54,7 @@ public class RageExample : Script
         long start = API.GetNowMs();
         Wait(100);
         Check(API.GetNowMs() - start >= 100, "Wait lasts at least what was asked");
+        Check(API.Invoke(0x56490000FA92E226UL) != 0, "API.Invoke calls a native by its id (PLAYER_PED_ID)");
         GameCodeChecks();
         Script.Log("check passed: dotnet");
     }

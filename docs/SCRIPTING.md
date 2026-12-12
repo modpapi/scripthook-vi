@@ -140,6 +140,7 @@ public unsafe class PhoneEvents : Script
 | `GameCode.TryCall(function, out result, out status, args...)` | `Call` without the exception. |
 | `GameCode.Hook(target, detour)` / `Unhook(target)` | Runs an `[UnmanagedCallersOnly]` static method in place of a game function; returns the game's own code to call. Removed when the script ends or reloads. |
 | `GameCode.ImageBase`, `ImageSize` | The game's mapped executable. |
+| `API.Invoke(id, cells...)` | Calls a native by its 64-bit id with raw argument cells, for one that has no name yet. Returns the first result cell. |
 | `Memory.Read<T>`, `Write<T>`, `ReadPointer`, `ReadBytes`, `ReadString`, `Alloc`, `AllocString`, `Free` | Game memory at an address. |
 
 A detour runs on the game's threads while the script's own thread is parked: do not call natives, `Wait` or `GameCode`
