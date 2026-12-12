@@ -1,4 +1,5 @@
 #include "env.h"
+#include "code_api.h"
 #include "guard.h"
 
 #include "hash.h"
@@ -79,7 +80,7 @@ Env::Env(const shvi_api* a, std::string rt) : api(a), runtime(std::move(rt)) {
     if (api && SHVI_API_HAS(api, keyboard_register) && api->keyboard_register) api->keyboard_register(&Env::KeyThunk, this);
 }
 
-Env::~Env() = default;
+Env::~Env() { code::RemoveAllHooks(api); }
 
 void Env::Log(const std::string& line) const {
     if (api && api->log) api->log((runtime + ": " + line).c_str());

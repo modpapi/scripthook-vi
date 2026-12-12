@@ -1,5 +1,6 @@
 // GTA V-shaped functions for scripts that have no VI native of the same shape. They run on top of the VI natives
 // and, for spawning, the game's own script wrappers (the route samples/trainer uses: docs/TRAINER.md section 5).
+#include "code_api.h"
 #include "env.h"
 #include "manager.h"
 #include "hash.h"
@@ -315,6 +316,25 @@ const CompatEntry kCompat[] = {
     {"GetGameBuild", GetGameBuild},
     {"GetGameName", GetGameName},
     {"GetScriptHookVersion", GetScriptHookVersion},
+    // The game's code (ABI 1.14): code_api.cpp.
+    {"GameImage", code::GameImage},
+    {"GameFind", code::GameFind},
+    {"GameRelative", code::GameRelative},
+    {"GameCall", code::GameCall},
+    {"GameCallInScriptHeap", code::GameCallInScriptHeap},
+    {"GameHook", code::GameHook},
+    {"GameHookCalls", code::GameHookCalls},
+    {"GameHookReturn", code::GameHookReturn},
+    {"GameUnhook", code::GameUnhook},
+    {"InvokeNative", code::InvokeNative},
+    {"MemoryRead", code::MemoryRead},
+    {"MemoryWrite", code::MemoryWrite},
+    {"MemoryReadFloat", code::MemoryReadFloat},
+    {"MemoryWriteFloat", code::MemoryWriteFloat},
+    {"MemoryReadString", code::MemoryReadString},
+    {"MemoryAlloc", code::MemoryAlloc},
+    {"MemoryAllocString", code::MemoryAllocString},
+    {"MemoryFree", code::MemoryFree},
 };
 
 }  // namespace

@@ -98,11 +98,60 @@ build, or the simulator), `CreatePed` calls the script wrapper as described abov
 * **C#**: derive from `Script`. Subscribe to `Tick`, `KeyDown`, `KeyUp` in the constructor, or override `Run()` and call
   `Script.Wait(ms)`. `Game`, `World`, `Ped`, `Vehicle`, `Prop` wrap the common calls.
 
-## The game's code from .NET
+## The game's code
 
-`GameCode` and `Memory` (C# only for now) reach what has no native: a game function found by its bytes, called on the
-game's script thread or replaced by a method of the script. They sit on the SDK's `game_find`, `game_call` and
-`game_hook` (ABI 1.14, see [SDK.md](SDK.md)).
+For what has no native, every language can find a game function by its bytes, call it on the game's script thread,
+read and write memory, watch or replace a function, and call a native by its id. All of it sits on the SDK's
+`game_find`, `game_call` and `game_hook` (ABI 1.14, see [SDK.md](SDK.md)) and depends on one game build's code: check
+the build first (`GetGameBuild()`, `Game.Build`), and find code with a pattern so the script still finds it after a
+patch.
+
+| Lua and JavaScript | C# | What it does |
+|---|---|---|
+| `GameFind(pattern)` → address, matches | `GameCode.Find(pattern, out matches)` | The address of `"48 8D 0D ? ? ? ? E8"` in the game's code; 0 unless exactly one place matches (`matches`: how many did, up to 8). Scan once and keep the address. |
+| `GameImage()` → base, size | `GameCode.ImageBase`, `ImageSize` | The game's mapped executable (0 in the simulator and on PS5). |
+| `GameRelative(operand, after)` | `GameCode.Relative(operand, after)` | The target of a `call`, `jmp` or `lea [rip+x]` operand found with a pattern. |
+| `GameCall(function, args...)` | `GameCode.Call(function, args...)` | Calls a game function on the script thread: up to 12 integer or pointer arguments, integer result. An error (C#: `GameCodeException`) when the host cannot make the call or it faulted. |
+| `GameCallInScriptHeap(function, args...)` | `GameCode.CallInScriptHeap(...)` | The same inside the game's script heap, for functions that create script objects. |
+| `InvokeNative(id, cells...)` | `API.Invoke(id, cells...)` | Calls a native by its 64-bit id with raw argument cells, for one with no name yet. Returns the first result cell. |
+| `MemoryRead(address, size)`, `MemoryWrite(address, value, size)` | `Memory.Read<T>`, `Memory.Write<T>` | An integer of 1, 2, 4 or 8 bytes (8 when `size` is left out). |
+| `MemoryReadFloat`, `MemoryWriteFloat`, `MemoryReadString(address, max)` | `Memory.Read<float>`, `Memory.ReadString` | A float; NUL-terminated UTF-8 text. |
+| `MemoryAlloc(size)`, `MemoryAllocString(text)`, `MemoryFree(pointer)` | `Memory.Alloc`, `AllocString`, `Free` | Zeroed memory the game may keep a pointer to. |
+| `GameHook(target)`, `GameHookCalls(target)`, `GameHookReturn(target, value)`, `GameUnhook(target)` | `GameCode.Hook(target, detour)`, `Unhook(target)` | See below: the two differ. |
+
+In JavaScript an address is a number and a native id is a BigInt (`0x635B9DBEC306DF1Dn`); results too large for a
+number come back as BigInts. In Lua both are integers. In Lua and JavaScript a bad address in a `Memory` function is
+a script error, not a crash.
+
+### Hooks in Lua and JavaScript
+
+An interpreter cannot run on the game's own threads, so a hook here is not a script function. `GameHook(target)`
+puts a small native detour on the function. It notes the first six integer arguments of every call and lets the
+game's function run. The script reads the notes from its own thread:
+
+```lua
+local post = GameFind("41 56 56 57 53 48 83 EC ? 48 8B F1 8B FA")   -- example bytes
+if post ~= 0 then
+    GameHook(post)
+    while true do
+        local calls, dropped = GameHookCalls(post)        -- oldest first; each is {a1, a2, a3, a4, a5, a6}
+        for _, c in ipairs(calls) do print(string.format("channel 0x%08X event at 0x%X", c[2] & 0xFFFFFFFF, c[3])) end
+        Wait(0)
+    end
+end
+```
+
+- `GameHookCalls` returns the calls since the last read and how many older ones were dropped (256 are kept).
+  A pointer argument is read later than the call was made: what it points at may be gone by then.
+- `GameHookReturn(target, value)` stops the game's function from running: every call returns `value` at once.
+  `GameHookReturn(target)` lets it run again.
+- `GameUnhook(target)` removes the hook. Hooks are also removed when the game closes or the runtime is unloaded,
+  and a reloaded script that hooks the same function again starts with no notes. 16 functions can be hooked at once.
+- Integer and pointer arguments only: a function with float arguments is not safe to hook this way.
+
+### Hooks in C#
+
+A C# hook is a method of the script, run in place of the game's function:
 
 ```csharp
 public unsafe class PhoneEvents : Script
@@ -119,7 +168,7 @@ public unsafe class PhoneEvents : Script
 
     protected override void Run()
     {
-        nint post = GameCode.Find("41 56 56 57 53 48 83 EC ? 48 8B F1 8B FA", out int matches);
+        nint post = GameCode.Find("41 56 56 57 53 48 83 EC ? 48 8B F1 8B FA", out int matches);   // example bytes
         if (post == 0) { Log($"event post: {matches} matches"); return; }
         _original = GameCode.Hook(post, (nint)(delegate* unmanaged<nint, uint, uint*, long>)&OnPost);
         while (true)
@@ -131,21 +180,11 @@ public unsafe class PhoneEvents : Script
 }
 ```
 
-| Member | What it does |
-|---|---|
-| `GameCode.Find(pattern)` / `Find(pattern, out matches)` | The address of `"48 8D 0D ? ? ? ? E8"` in the game's code, 0 unless exactly one place matches. Scan once. |
-| `GameCode.Relative(operand, after)` | The target of a `call`, `jmp` or `lea [rip+x]` operand found with a pattern. |
-| `GameCode.Call(function, args...)` | Calls a game function on the script thread: up to 12 integer or pointer arguments, integer result. Throws `GameCodeException`. |
-| `GameCode.CallInScriptHeap(function, args...)` | The same inside the game's script heap, for functions that create script objects. |
-| `GameCode.TryCall(function, out result, out status, args...)` | `Call` without the exception. |
-| `GameCode.Hook(target, detour)` / `Unhook(target)` | Runs an `[UnmanagedCallersOnly]` static method in place of a game function; returns the game's own code to call. Removed when the script ends or reloads. |
-| `GameCode.ImageBase`, `ImageSize` | The game's mapped executable. |
-| `API.Invoke(id, cells...)` | Calls a native by its 64-bit id with raw argument cells, for one that has no name yet. Returns the first result cell. |
-| `Memory.Read<T>`, `Write<T>`, `ReadPointer`, `ReadBytes`, `ReadString`, `Alloc`, `AllocString`, `Free` | Game memory at an address. |
-
-A detour runs on the game's threads while the script's own thread is parked: do not call natives, `Wait` or `GameCode`
-in it. Store what you saw in a static field and act on it in `Run`. The project needs
-`<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`. Everything here depends on one game build: check `Game.Build`.
+`GameCode.Hook(target, detour)` takes an `[UnmanagedCallersOnly]` static method with the target's signature and
+returns the game's own code to call. The detour runs on the game's threads while the script's own thread is parked:
+do not call natives, `Wait` or `GameCode` in it. Store what you saw in a static field and act on it in `Run`. The
+hook is removed when the script ends or reloads. The project needs `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`.
+`GameCode.TryCall` is `Call` without the exception.
 
 ## How .NET scripts run
 

@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <cstdio>
@@ -281,6 +282,126 @@ static void TestLookup() {
     CHECK(shadowed);
 }
 
+// ---- the game-code functions (ABI 1.14) for Lua and JavaScript
+namespace {
+std::uint64_t Sum3(std::uint64_t a, std::uint64_t b, std::uint64_t c) { return a + b + c; }
+unsigned char g_image[32];
+void* FakeImage(std::size_t* size) { if (size) *size = sizeof(g_image); return g_image; }
+void* FakeFind(const char* pattern, std::uint32_t* matches) {
+    const bool hit = std::strcmp(pattern, "48 8D ? E8") == 0;
+    if (matches) *matches = hit ? 1 : 0;
+    return hit ? g_image + 4 : nullptr;
+}
+int FakeCall(void* fn, std::uint32_t flags, const std::uint64_t* args, std::uint32_t argc, std::uint64_t* ret) {
+    if (flags) return SHVI_E_UNSUPPORTED;
+    if (argc != 3) return SHVI_E_INVALID_ARG;
+    *ret = reinterpret_cast<std::uint64_t (*)(std::uint64_t, std::uint64_t, std::uint64_t)>(fn)(args[0], args[1], args[2]);
+    return SHVI_OK;
+}
+void* g_hookTarget = nullptr;
+void* g_hookDetour = nullptr;
+int g_unhooks = 0;
+int FakeHook(void*, void* target, void* detour, void** original) {
+    g_hookTarget = target;
+    g_hookDetour = detour;
+    *original = target;  // the fake "game function" is the target itself
+    return SHVI_OK;
+}
+int FakeUnhook(void* target) { if (target == g_hookTarget) ++g_unhooks; return SHVI_OK; }
+std::int64_t I(void* p) { return static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(p)); }
+}  // namespace
+
+static void TestGameCode() {
+    shvi_api api = MakeApi();
+    api.game_image = FakeImage;
+    api.game_find = FakeFind;
+    api.game_call = FakeCall;
+    api.game_hook = FakeHook;
+    api.game_unhook = FakeUnhook;
+    {
+        Env env(&api, "test");
+        Args out;
+        CHECK(Call(env, "GameImage", {}, out) && out.size() == 2 && out[0].i == I(g_image) && out[1].i == sizeof(g_image));
+        out.clear();
+        CHECK(Call(env, "GameFind", {Value::Str("48 8D ? E8")}, out) && out[0].i == I(g_image + 4) && out[1].i == 1);
+        out.clear();
+        CHECK(Call(env, "GAME_FIND", {Value::Str("CC")}, out) && out[0].i == 0 && out[1].i == 0);
+
+        // Memory: a block, integers of each size, a float, a string, a relative operand.
+        out.clear();
+        CHECK(Call(env, "MemoryAlloc", {Value::Int(32)}, out) && out[0].i != 0);
+        const Value mem = out[0];
+        CHECK(Call(env, "MemoryWrite", {mem, Value::Int(0x1122334455667788), Value::Int(8)}, out));
+        out.clear();
+        CHECK(Call(env, "MemoryRead", {mem, Value::Int(4)}, out) && out[0].i == 0x55667788);
+        out.clear();
+        CHECK(Call(env, "MemoryRead", {mem}, out) && out[0].i == 0x1122334455667788);
+        CHECK(Call(env, "MemoryWriteFloat", {mem, Value::Float(1.5)}, out));
+        out.clear();
+        CHECK(Call(env, "MemoryReadFloat", {mem}, out) && out[0].f == 1.5);
+        CHECK(Call(env, "MemoryWrite", {mem, Value::Int(0x10), Value::Int(4)}, out));
+        out.clear();
+        CHECK(Call(env, "GameRelative", {mem, Value::Int(1)}, out) && out[0].i == mem.i + 4 + 1 + 0x10);
+        CHECK(Call(env, "MemoryFree", {mem}, out));
+        out.clear();
+        CHECK(Call(env, "MemoryAllocString", {Value::Str("phone")}, out));
+        const Value text = out[0];
+        out.clear();
+        CHECK(Call(env, "MemoryReadString", {text}, out) && out[0].s == "phone");
+        CHECK(Call(env, "MemoryFree", {text}, out));
+        std::string err;
+        out.clear();
+        CHECK(!env.Call(*env.Find("MemoryRead"), {Value::Int(8), Value::Int(3)}, out, err) && !err.empty());  // a size that is not one
+
+        // A call: arguments in, the result out, a refusal as an error.
+        void* sum = reinterpret_cast<void*>(&Sum3);
+        out.clear();
+        CHECK(Call(env, "GameCall", {Value::Int(I(sum)), Value::Int(40), Value::Int(1), Value::Int(1)}, out) && out[0].i == 42);
+        out.clear();
+        err.clear();
+        CHECK(!env.Call(*env.Find("GameCallInScriptHeap"), {Value::Int(I(sum)), Value::Int(1), Value::Int(1), Value::Int(1)}, out, err));
+        CHECK(err.find("not supported") != std::string::npos);
+
+        // A hook: the detour notes the call and runs the game's function, or answers for it.
+        CHECK(Call(env, "GameHook", {Value::Int(I(sum))}, out) && g_hookTarget == sum && g_hookDetour != nullptr);
+        auto detour = reinterpret_cast<std::uint64_t (*)(std::uint64_t, std::uint64_t, std::uint64_t)>(g_hookDetour);
+        CHECK(detour(1, 2, 3) == 6);
+        out.clear();
+        CHECK(Call(env, "GameHookCalls", {Value::Int(I(sum))}, out) && out.size() == 2 && out[0].items.size() == 1 && out[1].i == 0);
+        CHECK(out[0].items[0].items.size() == 6 && out[0].items[0].items[0].i == 1 && out[0].items[0].items[2].i == 3);
+        out.clear();
+        CHECK(Call(env, "GameHookCalls", {Value::Int(I(sum))}, out) && out[0].items.empty());  // read once
+        CHECK(Call(env, "GameHookReturn", {Value::Int(I(sum)), Value::Int(99)}, out));
+        CHECK(detour(1, 2, 3) == 99);
+        CHECK(Call(env, "GameHookReturn", {Value::Int(I(sum))}, out));
+        CHECK(detour(1, 2, 3) == 6);
+        for (int i = 0; i < 300; ++i) detour(static_cast<std::uint64_t>(i), 0, 0);  // more than the queue keeps
+        out.clear();
+        CHECK(Call(env, "GameHookCalls", {Value::Int(I(sum))}, out) && out[0].items.size() == 256 && out[1].i == 46);
+        CHECK(out[0].items.back().items[0].i == 299);
+        out.clear();
+        err.clear();
+        CHECK(!env.Call(*env.Find("GameHookCalls"), {Value::Int(1234)}, out, err) && !err.empty());  // not a hook of ours
+        out.clear();
+        CHECK(Call(env, "GameUnhook", {Value::Int(I(sum))}, out) && out[0].i == 1 && g_unhooks == 1);
+        out.clear();
+        CHECK(Call(env, "GameUnhook", {Value::Int(I(sum))}, out) && out[0].i == 0);
+        CHECK(Call(env, "GameHook", {Value::Int(I(sum))}, out));  // left in place: the Env removes it
+    }
+    CHECK(g_unhooks == 2);
+
+    // A host older than ABI 1.14: nothing found, calls and hooks refused with an error.
+    shvi_api old = MakeApi();
+    old.size = static_cast<std::uint32_t>(offsetof(shvi_api, game_find));
+    Env env(&old, "test");
+    Args out;
+    std::string err;
+    CHECK(Call(env, "GameFind", {Value::Str("48 8D ? E8")}, out) && out[0].i == 0);
+    CHECK(!env.Call(*env.Find("GameCall"), {Value::Int(8)}, out, err) && err.find("ABI 1.14") != std::string::npos);
+    err.clear();
+    CHECK(!env.Call(*env.Find("GameHook"), {Value::Int(8)}, out, err) && err.find("ABI 1.14") != std::string::npos);
+}
+
 // ---- the script manager: discovery, start, reload on save
 namespace {
 struct StopSupervisor {};
@@ -443,6 +564,7 @@ int main() {
     TestMarshalling();
     TestModels();
     TestLookup();
+    TestGameCode();
     TestSpawnNeedsKnownBuild();
     TestSpawnPrefersPedCreate();
     TestManager();
