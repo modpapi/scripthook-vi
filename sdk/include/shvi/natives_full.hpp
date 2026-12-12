@@ -36776,6 +36776,23 @@ inline bool INVENTORY_IS_PLAYER_INVENTORY_MIRRORING_TRANSACTIONS() {
     a->native_init(::shvi::sdk::EngineHash("INVENTORY_IS_PLAYER_INVENTORY_MIRRORING_TRANSACTIONS"));
     return ret<bool>(a->native_call());
 }
+// inferred-medium  0x635B9DBEC306DF1D  void VI_NOTIFY_SCRIPT_FIELD_CHANGED(Any fieldAddress)  [1 cells -> 0]
+inline void VI_NOTIFY_SCRIPT_FIELD_CHANGED(std::uint64_t fieldAddress) {
+    using namespace detail;
+    const shvi_api* a = ::shvi::api();
+    a->native_init(::shvi::sdk::EngineHash("VI_NOTIFY_SCRIPT_FIELD_CHANGED"));
+    p(a, fieldAddress);
+    a->native_call();
+}
+// inferred-medium  0xA6F162820AC173A1  void VI_REGISTER_UI_BINDING_ROOT(int nameHash, Any* objectRef)  [2 cells -> 0]
+inline void VI_REGISTER_UI_BINDING_ROOT(std::int32_t nameHash, std::uint64_t objectRef) {
+    using namespace detail;
+    const shvi_api* a = ::shvi::api();
+    a->native_init(::shvi::sdk::EngineHash("VI_REGISTER_UI_BINDING_ROOT"));
+    p(a, to_slot(nameHash));
+    p(a, objectRef);
+    a->native_call();
+}
 // unnamed  0x0027EED4D15D9B32  void _0x0027EED4D15D9B32()  [0 cells -> 0]
 inline void _0x0027EED4D15D9B32() {
     using namespace detail;
@@ -46165,14 +46182,6 @@ inline std::uint32_t _0x635344FA7BEFA8BF(shvi_entity_ref object0) {
     p(a, object0.lo); p(a, object0.hi);
     return ret<std::uint32_t>(a->native_call());
 }
-// unnamed  0x635B9DBEC306DF1D  void _0x635B9DBEC306DF1D(Any fieldAddress)  [1 cells -> 0]
-inline void _0x635B9DBEC306DF1D(std::uint64_t fieldAddress) {
-    using namespace detail;
-    const shvi_api* a = ::shvi::api();
-    a->native_init(::shvi::sdk::EngineHash("_0x635B9DBEC306DF1D"));
-    p(a, fieldAddress);
-    a->native_call();
-}
 // unnamed  0x63A4C87D28A78ABD  void _0x63A4C87D28A78ABD(Any any0, float f1, BOOL b2, int i3)  [4 cells -> 0]
 inline void _0x63A4C87D28A78ABD(std::uint64_t any0, float f1, bool b2, std::int32_t i3) {
     using namespace detail;
@@ -52293,15 +52302,6 @@ inline void _0xA6B7FAA17851B238(shvi_entity_ref vehicle0, std::int32_t i1) {
     a->native_init(::shvi::sdk::EngineHash("_0xA6B7FAA17851B238"));
     p(a, vehicle0.lo); p(a, vehicle0.hi);
     p(a, to_slot(i1));
-    a->native_call();
-}
-// unnamed  0xA6F162820AC173A1  void _0xA6F162820AC173A1(int i0, Any* ref1)  [2 cells -> 0]
-inline void _0xA6F162820AC173A1(std::int32_t i0, std::uint64_t ref1) {
-    using namespace detail;
-    const shvi_api* a = ::shvi::api();
-    a->native_init(::shvi::sdk::EngineHash("_0xA6F162820AC173A1"));
-    p(a, to_slot(i0));
-    p(a, ref1);
     a->native_call();
 }
 // unnamed  0xA6F645B457C34993  void _0xA6F645B457C34993(int i0, int i1)  [2 cells -> 0]
@@ -64368,6 +64368,8 @@ using WEAPON::_REMOVE_WEAPON_FROM_PED_BY_GUID;
 using WEAPON::_SET_AMMO_TYPE_FOR_PED_WEAPON;
 using WEAPON::_SET_PED_WEAPON_ATTACH_POINT_VISIBILITY;
 using _UNNAMED::INVENTORY_IS_PLAYER_INVENTORY_MIRRORING_TRANSACTIONS;
+using _UNNAMED::VI_NOTIFY_SCRIPT_FIELD_CHANGED;
+using _UNNAMED::VI_REGISTER_UI_BINDING_ROOT;
 using _UNNAMED::_ABSOLVE_PED_FROM_WITNESSES;
 using _UNNAMED::_ACQUIRE_SCOPED_RESOURCE_KEY;
 using _UNNAMED::_ADD_INTERACTION_ACTION_FLAG;
