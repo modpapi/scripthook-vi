@@ -51,6 +51,7 @@ enum Op : std::int32_t {
     OpNative = 1, OpWait = 2, OpNativeExists = 3, OpNoteModel = 4, OpResolveModel = 5, OpSpawnPed = 6, OpSpawnVehicle = 7, OpSpawnObject = 8,
     OpWorldGetAll = 9, OpPollKeys = 10, OpKeyIsDown = 11, OpNotify = 12, OpHelpShow = 13, OpHelpClear = 14, OpSubtitle = 15, OpNowMs = 16,
     OpGameInfo = 17, OpLog = 18,
+    OpGameImage = 19, OpGameFind = 20, OpGameCall = 21, OpGameHook = 22, OpGameUnhook = 23,  // ABI 1.14
 };
 
 struct NetRequest {
@@ -175,7 +176,15 @@ struct Slot {
     int id;
     std::string name;
     NetRequest* req;
+    std::vector<void*> hooks;  // game_hook targets this script holds: removed when it ends
 };
+
+// A script's detours are code of its (collectible) assembly: its hooks go before the script does.
+void DropHooks(Slot& s, const shvi_api* api) {
+    if (SHVI_API_HAS(api, game_unhook) && api->game_unhook)
+        for (void* target : s.hooks) api->game_unhook(target);
+    s.hooks.clear();
+}
 
 // ---------------------------------------------------------------- locating hostfxr
 void* LoadLib(const fs::path& p) {
@@ -359,6 +368,50 @@ void Serve(Slot& s) {
         case OpNowMs: r.ret[0] = static_cast<std::uint64_t>(env.NowMs()); break;
         case OpGameInfo: r.ret[0] = api->game_build(); break;
         case OpLog: env.Log(reinterpret_cast<const char*>(r.data[0])); break;
+        case OpGameImage: {  // ret[0] = base, ret[1] = size
+            std::size_t size = 0;
+            if (SHVI_API_HAS(api, game_image) && api->game_image) r.ret[0] = reinterpret_cast<std::uint64_t>(api->game_image(&size));
+            r.ret[1] = size;
+            break;
+        }
+        case OpGameFind: {  // data[0] = utf-8 pattern; ret[0] = address, ret[1] = matches
+            std::uint32_t matches = 0;
+            if (SHVI_API_HAS(api, game_find) && api->game_find)
+                r.ret[0] = reinterpret_cast<std::uint64_t>(api->game_find(reinterpret_cast<const char*>(r.data[0]), &matches));
+            r.ret[1] = matches;
+            break;
+        }
+        case OpGameCall: {  // data[0] = function, data[1] = flags, data[2..n-1] = arguments; ret[0] = result, ret[1] = status
+            int rc = SHVI_E_UNSUPPORTED;
+            const int argc = r.n - 2;
+            if (argc < 0 || argc > static_cast<int>(SHVI_CALL_MAX_ARGS)) rc = SHVI_E_INVALID_ARG;
+            else if (SHVI_API_HAS(api, game_call) && api->game_call)
+                rc = api->game_call(reinterpret_cast<void*>(r.data[0]), static_cast<std::uint32_t>(r.data[1]), r.data + 2,
+                                    static_cast<std::uint32_t>(argc), &r.ret[0]);
+            r.ret[1] = static_cast<std::uint64_t>(static_cast<std::int64_t>(rc));
+            break;
+        }
+        case OpGameHook: {  // data[0] = target, data[1] = detour; ret[0] = original, ret[1] = status
+            int rc = SHVI_E_UNSUPPORTED;
+            void* original = nullptr;
+            if (SHVI_API_HAS(api, game_unhook) && api->game_hook) {
+                rc = api->game_hook(SHVI_THIS_MODULE, reinterpret_cast<void*>(r.data[0]), reinterpret_cast<void*>(r.data[1]), &original);
+                if (rc == SHVI_OK) s.hooks.push_back(reinterpret_cast<void*>(r.data[0]));
+            }
+            r.ret[0] = reinterpret_cast<std::uint64_t>(original);
+            r.ret[1] = static_cast<std::uint64_t>(static_cast<std::int64_t>(rc));
+            break;
+        }
+        case OpGameUnhook: {  // data[0] = target; ret[1] = status
+            int rc = SHVI_E_INVALID_ARG;
+            void* target = reinterpret_cast<void*>(r.data[0]);
+            if (auto it = std::find(s.hooks.begin(), s.hooks.end(), target); it != s.hooks.end()) {  // only its own
+                s.hooks.erase(it);
+                rc = SHVI_API_HAS(api, game_unhook) && api->game_unhook ? api->game_unhook(target) : SHVI_E_UNSUPPORTED;
+            }
+            r.ret[1] = static_cast<std::uint64_t>(static_cast<std::int64_t>(rc));
+            break;
+        }
         default: break;
     }
 }
@@ -395,7 +448,9 @@ void ScriptFiber(void* p) {
     ScriptScope scope("dotnet", s->name);
     Fault fault;
     // A fault while serving a request (a bad pointer in a native) ends this script, not the game.
-    if (!GuardedCall([](void* q) { RunScriptFiber(static_cast<Slot*>(q)); }, s, &fault)) {
+    const bool ran = GuardedCall([](void* q) { RunScriptFiber(static_cast<Slot*>(q)); }, s, &fault);
+    DropHooks(*s, g->env->api);  // however it ended: before its assembly can be unloaded
+    if (!ran) {
         g->env->Log(s->name + ": script stopped after a " + Describe(fault) + "; the game and the other scripts go on");
         g->clr.RunVoid([id = s->id] { g->managed.abort(id); }, std::chrono::seconds(5));
     }

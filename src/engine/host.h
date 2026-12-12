@@ -74,6 +74,8 @@ public:
         return SHVI_E_UNSUPPORTED;
     }
     virtual int OwnerTick() { return SHVI_OK; }
+    // ABI 1.14 game_call with SHVI_CALL_SCRIPT_HEAP: run fn(user) inside the game's script heap.
+    virtual int RunInScriptHeap(void (* /*fn*/)(void*), void* /*user*/) { return SHVI_E_UNSUPPORTED; }
 };
 
 class NullScripts final : public ScriptBackend {};

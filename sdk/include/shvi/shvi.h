@@ -61,7 +61,7 @@ extern "C" {
 #endif
 
 #define SHVI_ABI_MAJOR 1
-#define SHVI_ABI_MINOR 13
+#define SHVI_ABI_MINOR 14
 
 #define SHVI_OK               0
 #define SHVI_E_INVALID_ARG   -1
@@ -74,6 +74,10 @@ extern "C" {
 /* ABI 1.11 input_block flags */
 #define SHVI_INPUT_BLOCK_KEYBOARD 0x1u
 #define SHVI_INPUT_BLOCK_PAD_NAV  0x2u
+
+/* ABI 1.14 game_call flags */
+#define SHVI_CALL_SCRIPT_HEAP 0x1u /* run the call inside the game's script heap (functions that make script objects) */
+#define SHVI_CALL_MAX_ARGS    12u
 
 typedef void (*shvi_script_fn)(void* user);
 typedef void (*shvi_keyboard_fn)(uint32_t vk, int is_down, void* user);
@@ -315,6 +319,38 @@ typedef struct shvi_api {
        is the running build's own: check game_build, or the image's own header, before reading at an
        offset. Read-only use is the safe default. Any thread. Check SHVI_API_HAS(api, game_image). */
     void*     (*game_image)(size_t* size);
+    /* --- ABI 1.14 ------------------------------------------------------ */
+    /* The game's own code, for what has no native: find it by its bytes, call it, hook it. Each needs
+       knowledge of one game build's code: check game_build, and prefer a pattern to a fixed offset so the
+       same mod finds the code again after a patch.
+
+       game_find: the address of a byte pattern in the game's executable sections. `pattern` is hex bytes
+       separated by spaces, with ? for a byte that may be anything: "48 8D 0D ? ? ? ? E8". Returns the
+       address when exactly one place matches, else NULL; *matches (when not NULL) receives how many
+       places matched, counted up to 8, so 0 is "not there" and 2 or more is "not unique". NULL too for a
+       pattern that does not parse, where the host has no game image, and once the online guard latched.
+       Any thread. A scan reads the whole code (tens of ms): do it once and keep the address.
+       Check SHVI_API_HAS(api, game_find). */
+    void*     (*game_find)(const char* pattern, uint32_t* matches);
+    /* game_call: calls the game function at `function` with `argc` (0 to SHVI_CALL_MAX_ARGS) integer or
+       pointer arguments in the platform's C calling convention, and stores its integer result in *ret
+       (when not NULL). No float arguments or results. flags: SHVI_CALL_SCRIPT_HEAP runs it inside the
+       game's script heap, which functions that create script objects need. Script and tick callbacks
+       only, so the call is made on the game's script thread. Returns SHVI_OK, SHVI_E_INVALID_ARG,
+       SHVI_E_NOT_READY (not in a callback), SHVI_E_BLOCKED, SHVI_E_UNSUPPORTED (a flag this host or game
+       build cannot honour) or SHVI_E_FAILED (the call faulted; the game's state is then unknown).
+       Check SHVI_API_HAS(api, game_call). */
+    int       (*game_call)(void* function, uint32_t flags, const uint64_t* args, uint32_t argc, uint64_t* ret);
+    /* game_hook: makes the game function at `target` run `detour` instead. *original receives a function
+       to call for the game's own code (the same signature as the target). `detour` runs on whichever game
+       thread calls the target, at any time: keep it short, do not call natives or script_wait in it, and
+       hand work to your script. module: SHVI_THIS_MODULE; its hooks are removed by module_unregister and
+       when the plugin is unloaded. One hook per target: a second one returns SHVI_E_FAILED, as does code
+       the host cannot hook. SHVI_E_UNSUPPORTED where the host cannot hook at all (PS5, simulator).
+       game_unhook removes one hook; a call already inside the detour finishes in it.
+       Any thread. Check SHVI_API_HAS(api, game_unhook). */
+    int       (*game_hook)(void* module, void* target, void* detour, void** original);
+    int       (*game_unhook)(void* target);
 } shvi_api;
 
 /* Plugin entry points (exported by the plugin with these exact C names). */

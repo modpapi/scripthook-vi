@@ -44,9 +44,11 @@
 #include "trace.h"
 #include "overlay_d3d12.h"
 #include "engine/draw.h"
+#include "engine/game_code.h"
 #include "engine/notify.h"
 #include "shvi/shvi.h"
 
+#include <MinHook.h>
 #include <windows.h>
 
 #include <atomic>
@@ -267,6 +269,7 @@ void OnTick() {  // game script thread, once per frame
 
 // ------------------------------------------------------------------ C ABI
 void RemovePresentOwner(HMODULE owner);  // ABI 1.4, below
+int RemoveGameHooks(void* target, void* owner);  // ABI 1.14, below
 HMODULE ModuleOf(const void* address);    // below
 // Plugins pass SHVI_THIS_MODULE: &__ImageBase, or (SDK >= the multi-platform SDK) a per-module
 // anchor inside the image. Both name the same owner once mapped to the containing module.
@@ -292,6 +295,7 @@ void ApiModuleUnregister(void* module) {
     g->tickCallbacks.RemoveOwner(module);
     g->keys.RemoveOwner(module);
     RemovePresentOwner(static_cast<HMODULE>(module));
+    if (module) RemoveGameHooks(nullptr, module);  // before the plugin's detours go away
     overlay::TextureFreeOwner(module);  // GPU memory goes once the frames that may draw them are done
     // The post-physics callback is a raw pointer into the plugin: drop it before the plugin goes away.
     if (module && benchmarkPostPhysicsOwner.load(std::memory_order_acquire) == module) {
@@ -584,6 +588,109 @@ void* ApiGameImage(std::size_t* size) {
     return g->host.exe;
 }
 
+// ABI 1.14 game_find: the pattern in the title's executable sections. Exactly one match, or none.
+void* ApiGameFind(const char* pattern, std::uint32_t* matches) {
+    if (matches) *matches = 0;
+    if (!g || !g->host.exe || g->guard.Latched()) return nullptr;
+    gamecode::Pattern p;
+    if (!gamecode::Parse(pattern, &p)) return nullptr;
+    static const std::vector<pe::Region> code = [] {
+        auto exe = pe::Module::FromLoaded(g->host.exe);
+        return exe ? exe->ExecutableRegions() : std::vector<pe::Region>{};
+    }();
+    std::uint32_t count = 0;
+    const std::uint8_t* first = nullptr;
+    for (const pe::Region& r : code)
+        gamecode::Scan(p, reinterpret_cast<const std::uint8_t*>(r.begin), r.size, gamecode::kMatchLimit, &count, &first);
+    if (matches) *matches = count;
+    return count == 1 ? const_cast<std::uint8_t*>(first) : nullptr;
+}
+
+// ABI 1.14 game_call: on the script thread, with a fault turned into a status.
+struct GameCallJob {
+    void* fn;
+    const std::uint64_t* args;
+    std::uint32_t argc;
+    std::uint64_t result;
+};
+void RunGameCall(void* p) {
+    auto* j = static_cast<GameCallJob*>(p);
+    j->result = gamecode::Call(j->fn, j->args, j->argc);
+}
+bool SehRunGameCall(GameCallJob* job) {
+    __try {
+        RunGameCall(job);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+int ApiGameCall(void* function, std::uint32_t flags, const std::uint64_t* args, std::uint32_t argc, std::uint64_t* ret) {
+    if (!g || !g->profile) return SHVI_E_NOT_READY;
+    if (!function || (argc && !args) || argc > SHVI_CALL_MAX_ARGS || (flags & ~SHVI_CALL_SCRIPT_HEAP))
+        return SHVI_E_INVALID_ARG;
+    if (g->guard.Latched()) return SHVI_E_BLOCKED;
+    if (!InGameCallback("game_call")) return SHVI_E_NOT_READY;
+    GameCallJob job{function, args, argc, 0};
+    if (flags & SHVI_CALL_SCRIPT_HEAP) {
+        const int rc = g->profile->RunInScriptHeap(RunGameCall, &job);
+        if (rc != SHVI_OK) return rc;
+    } else if (!SehRunGameCall(&job)) {
+        SHVI_LOG("game_call %p faulted", function);
+        return SHVI_E_FAILED;
+    }
+    if (ret) *ret = job.result;
+    return SHVI_OK;
+}
+
+// ABI 1.14 game_hook: MinHook detours owned by the plugin that asked. Entries stay in the list until removed.
+struct GameHook {
+    void* target;
+    void* owner;
+};
+std::mutex g_hooksMu;
+std::vector<GameHook> g_hooks;
+
+int ApiGameHook(void* module, void* target, void* detour, void** original) {
+    if (!g || !target || !detour || !original) return SHVI_E_INVALID_ARG;
+    if (g->guard.Latched()) return SHVI_E_BLOCKED;
+    *original = nullptr;
+    std::lock_guard<std::mutex> lock(g_hooksMu);
+    const MH_STATUS init = MH_Initialize();
+    if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) return SHVI_E_UNSUPPORTED;
+    MH_STATUS st = MH_CreateHook(target, detour, original);
+    if (st == MH_OK) {
+        st = MH_EnableHook(target);
+        if (st != MH_OK) MH_RemoveHook(target);
+    }
+    if (st != MH_OK) {
+        *original = nullptr;
+        SHVI_LOG("game_hook %p: %s", target, MH_StatusToString(st));
+        return SHVI_E_FAILED;
+    }
+    g_hooks.push_back({target, OwnerOf(module)});
+    return SHVI_OK;
+}
+int RemoveGameHooks(void* target, void* owner) {  // by target, or every hook of an owner
+    std::lock_guard<std::mutex> lock(g_hooksMu);
+    int removed = 0;
+    for (auto it = g_hooks.begin(); it != g_hooks.end();) {
+        if ((target && it->target == target) || (owner && it->owner == owner)) {
+            MH_DisableHook(it->target);
+            MH_RemoveHook(it->target);
+            it = g_hooks.erase(it);
+            ++removed;
+        } else {
+            ++it;
+        }
+    }
+    return removed;
+}
+int ApiGameUnhook(void* target) {
+    if (!g || !target) return SHVI_E_INVALID_ARG;
+    return RemoveGameHooks(target, nullptr) ? SHVI_OK : SHVI_E_INVALID_ARG;
+}
+
 // ABI 1.4: each plugin registration is its own overlay callback (a trampoline with
 // {fn, user} as its user pointer), so a faulting plugin is dropped alone. Entries
 // are never freed: a present in flight on this thread may still hold one.
@@ -680,6 +787,7 @@ const shvi_api g_api = {
     ApiInputBlock, ApiNotify, ApiTextureLoad, ApiDrawImage,                    // 1.11
     ApiPedCreate,                                                              // 1.12
     ApiGameImage,                                                              // 1.13
+    ApiGameFind, ApiGameCall, ApiGameHook, ApiGameUnhook,                      // 1.14
 };
 
 // ------------------------------------------------------------------ startup

@@ -109,6 +109,7 @@ static void NativeScript(void*) {
     g_seen = g_api->native_call()[0];
     for (;;) g_api->script_wait(0);
 }
+static std::uint64_t AddThree(std::uint64_t a, std::uint64_t b, std::uint64_t c) { return a + b + c; }  // game_call target
 static int g_ticks = 0;
 static void TickFn(void*) { ++g_ticks; }
 static std::vector<std::uint32_t> g_keys;
@@ -160,6 +161,16 @@ static void TestHost() {
         CHECK(g_api->game_image(&size) == nullptr && size == 0);
         CHECK(g_api->game_image(nullptr) == nullptr);
     }
+    {  // ABI 1.14: no image to search, no hooks here, and calls only from a callback
+        std::uint32_t matches = 9;
+        void* original = &matches;
+        std::uint64_t ret = 0;
+        CHECK(SHVI_API_HAS(g_api, game_unhook));
+        CHECK(g_api->game_find("48 8B", &matches) == nullptr && matches == 0);
+        CHECK(g_api->game_hook(&owner, &matches, &matches, &original) == SHVI_E_UNSUPPORTED);
+        CHECK(g_api->game_unhook(&matches) == SHVI_E_UNSUPPORTED);
+        CHECK(g_api->game_call(reinterpret_cast<void*>(&AddThree), 0, nullptr, 0, &ret) == SHVI_E_NOT_READY);
+    }
 
     // module_unregister removes scripts and callbacks of that owner.
     g_api->module_unregister(&owner);
@@ -193,6 +204,50 @@ static void TestGameImage() {
     h.Block("test");  // the guard latch hides it
     size = 1;
     CHECK(api->game_image(&size) == nullptr && size == 0);
+}
+
+// ---- ABI 1.14 game_find, game_call
+static std::uint64_t g_callResult;
+static int g_callStatus = 1, g_heapStatus = 1, g_badArgs = 1, g_tooMany = 1;
+static void CallTick(void*) {
+    const std::uint64_t args[3] = {40, 1, 1};
+    g_callStatus = g_api->game_call(reinterpret_cast<void*>(&AddThree), 0, args, 3, &g_callResult);
+    g_heapStatus = g_api->game_call(reinterpret_cast<void*>(&AddThree), SHVI_CALL_SCRIPT_HEAP, args, 3, nullptr);
+    g_badArgs = g_api->game_call(nullptr, 0, args, 3, nullptr);
+    g_tooMany = g_api->game_call(reinterpret_cast<void*>(&AddThree), 0, args, SHVI_CALL_MAX_ARGS + 1, nullptr);
+}
+static void TestGameCode() {
+    static unsigned char image[64];
+    std::memset(image, 0x90, sizeof(image));
+    const unsigned char once[] = {0x48, 0x8D, 0x0D, 0x11, 0x22, 0x33, 0x44, 0xE8};
+    const unsigned char twice[] = {0x41, 0x56, 0x57};
+    std::memcpy(image + 10, once, sizeof(once));
+    std::memcpy(image + 30, twice, sizeof(twice));
+    std::memcpy(image + 61, twice, sizeof(twice));  // the last bytes of the image count too
+    HostConfig cfg;
+    cfg.gameImage = [](std::size_t* size) -> void* {
+        *size = sizeof(image);
+        return image;
+    };
+    Host h(std::move(cfg));
+    g_api = h.Api();
+    std::uint32_t matches = 0;
+    CHECK(g_api->game_find("48 8D 0D ? ? ? ? E8", &matches) == image + 10 && matches == 1);
+    CHECK(g_api->game_find("48 8d 0d ?? ?? ?? ?? e8", nullptr) == image + 10);
+    CHECK(g_api->game_find("41 56 57", &matches) == nullptr && matches == 2);   // not unique
+    CHECK(g_api->game_find("CC CC", &matches) == nullptr && matches == 0);      // not there
+    CHECK(g_api->game_find("? 8D", &matches) == nullptr && matches == 0);       // a wildcard at an end
+    CHECK(g_api->game_find("48 8", &matches) == nullptr && matches == 0);       // not a byte
+    CHECK(g_api->game_find("", &matches) == nullptr && g_api->game_find(nullptr, &matches) == nullptr);
+
+    int owner = 0;
+    CHECK(g_api->tick_register(&owner, CallTick, nullptr) == SHVI_OK);
+    h.Frame();
+    CHECK(g_callStatus == SHVI_OK && g_callResult == 42);
+    CHECK(g_heapStatus == SHVI_E_UNSUPPORTED);  // no script backend with a heap here
+    CHECK(g_badArgs == SHVI_E_INVALID_ARG && g_tooMany == SHVI_E_INVALID_ARG);
+    h.Block("test");
+    CHECK(g_api->game_find("48 8D 0D ? ? ? ? E8", &matches) == nullptr && matches == 0);
 }
 
 // ---- ABI 1.12 ped_create
@@ -393,6 +448,7 @@ int main() {
     TestPedCreate();
     TestPedCreateFailures();
     TestGameImage();
+    TestGameCode();
     if (g_failures) {
         std::printf("%d check(s) failed\n", g_failures);
         return 1;

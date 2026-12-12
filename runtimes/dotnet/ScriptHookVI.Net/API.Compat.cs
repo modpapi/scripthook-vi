@@ -73,6 +73,18 @@ public static unsafe partial class API
     public static bool IsKeyDown(Keys key) => Thread.KeyIsDown((uint)key);
     public static bool IsNativeAvailable(ulong engineHash) => Thread.NativeExists(engineHash);
 
+    /// <summary>
+    /// Calls a native by its 64-bit id with raw argument cells and returns its first result cell: for a native that has
+    /// no name here yet. An int or a pointer is one cell, a float its bits, an entity two cells. Check
+    /// <see cref="IsNativeAvailable"/> first: a native this game build does not have returns 0.
+    /// </summary>
+    public static ulong Invoke(ulong engineHash, params ulong[] cells)
+    {
+        var call = new NativeCall(engineHash);
+        foreach (ulong cell in cells) call.Any((long)cell);
+        return call.Invoke().ULong();
+    }
+
     /// <summary>A short message in a corner of the screen.</summary>
     public static void Notify(string text, int ms = 0) => Thread.WithText(Op.Notify, text, ms, out _);
     /// <summary>The game's help box; returns an id for <see cref="ClearHelp"/>.</summary>

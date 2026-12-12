@@ -331,5 +331,31 @@ inline void* game_image(std::size_t* size = nullptr) {
     if (size) *size = 0;
     return a && SHVI_API_HAS(a, game_image) && a->game_image ? a->game_image(size) : nullptr;
 }
+// ABI 1.14. The address of a byte pattern in the game's code ("48 8D 0D ? ? ? ? E8"), or nullptr unless exactly
+// one place matches; *matches is how many did (counted up to 8). Scan once and keep the address.
+inline void* game_find(const char* pattern, std::uint32_t* matches = nullptr) {
+    const shvi_api* a = api();
+    if (matches) *matches = 0;
+    return a && SHVI_API_HAS(a, game_find) && a->game_find ? a->game_find(pattern, matches) : nullptr;
+}
+// ABI 1.14. Calls a game function with integer or pointer arguments on the script thread (script and tick callbacks
+// only). SHVI_CALL_SCRIPT_HEAP in flags for functions that create script objects.
+inline int game_call(void* function, std::uint32_t flags, const std::uint64_t* args, std::uint32_t argc,
+                     std::uint64_t* ret = nullptr) {
+    const shvi_api* a = api();
+    return a && SHVI_API_HAS(a, game_call) && a->game_call ? a->game_call(function, flags, args, argc, ret)
+                                                           : SHVI_E_UNSUPPORTED;
+}
+// ABI 1.14. Runs `detour` in place of the game function at `target`; *original calls the game's own code. The
+// detour runs on the game's threads: keep it short and call no natives in it. Removed with the plugin.
+inline int game_hook(void* target, void* detour, void** original) {
+    const shvi_api* a = api();
+    return a && SHVI_API_HAS(a, game_hook) && a->game_hook ? a->game_hook(SHVI_THIS_MODULE, target, detour, original)
+                                                           : SHVI_E_UNSUPPORTED;
+}
+inline int game_unhook(void* target) {
+    const shvi_api* a = api();
+    return a && SHVI_API_HAS(a, game_unhook) && a->game_unhook ? a->game_unhook(target) : SHVI_E_UNSUPPORTED;
+}
 
 }  // namespace shvi

@@ -362,7 +362,24 @@ TEST(invoker_has_mapped_and_abi_1_5) {
     CHECK(offsetof(shvi_api, draw_image) == offsetof(shvi_api, texture_load) + sizeof(void*));
     CHECK(offsetof(shvi_api, ped_create) == offsetof(shvi_api, draw_image) + sizeof(void*));  // 1.12 follows
     CHECK(offsetof(shvi_api, game_image) == offsetof(shvi_api, ped_create) + sizeof(void*));  // 1.13 follows
-    CHECK(SHVI_ABI_MINOR >= 13 && sizeof(shvi_api) == offsetof(shvi_api, game_image) + sizeof(void*));
+    CHECK(offsetof(shvi_api, game_find) == offsetof(shvi_api, game_image) + sizeof(void*));  // 1.14 follows
+    CHECK(offsetof(shvi_api, game_call) == offsetof(shvi_api, game_find) + sizeof(void*));
+    CHECK(offsetof(shvi_api, game_hook) == offsetof(shvi_api, game_call) + sizeof(void*));
+    CHECK(offsetof(shvi_api, game_unhook) == offsetof(shvi_api, game_hook) + sizeof(void*));
+    CHECK(SHVI_ABI_MINOR >= 14 && sizeof(shvi_api) == offsetof(shvi_api, game_unhook) + sizeof(void*));
+    {
+        shvi_api h113{};
+        h113.size = static_cast<std::uint32_t>(offsetof(shvi_api, game_find));  // a host table of ABI 1.13 size
+        CHECK(SHVI_API_HAS(&a, game_unhook) && !SHVI_API_HAS(&h113, game_find) && SHVI_API_HAS(&h113, game_image));
+        shvi::api() = &h113;
+        std::uint32_t matches = 7;
+        void* original = &matches;
+        CHECK(shvi::game_find("48 8B", &matches) == nullptr && matches == 0);  // the C++ wrappers on an older host
+        CHECK(shvi::game_call(&matches, 0, nullptr, 0) == SHVI_E_UNSUPPORTED);
+        CHECK(shvi::game_hook(&matches, &matches, &original) == SHVI_E_UNSUPPORTED);
+        CHECK(shvi::game_unhook(&matches) == SHVI_E_UNSUPPORTED);
+        shvi::api() = nullptr;
+    }
     {
         shvi_api h112{};
         h112.size = static_cast<std::uint32_t>(offsetof(shvi_api, game_image));  // a host table of ABI 1.12 size

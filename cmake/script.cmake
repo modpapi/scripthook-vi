@@ -11,7 +11,7 @@ if(NOT SHVI_BUILD_SCRIPT_RUNTIMES)
 endif()
 
 # ---------------------------------------------------------------- shared script core
-add_library(shvi_script STATIC src/script/sig.cpp src/script/env.cpp src/script/compat.cpp src/script/manager.cpp src/script/guard.cpp)
+add_library(shvi_script STATIC src/script/sig.cpp src/script/env.cpp src/script/compat.cpp src/script/code_api.cpp src/script/manager.cpp src/script/guard.cpp)
 _shvi_target_defaults(shvi_script)
 target_include_directories(shvi_script PUBLIC src sdk/include)
 set_target_properties(shvi_script PROPERTIES POSITION_INDEPENDENT_CODE ON)

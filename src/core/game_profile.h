@@ -111,6 +111,9 @@ public:
     // ABI 1.10: 0 when this tick follows a script that may own entities (see shvi.h script_owner_tick); -2 after
     // asking for a tick that does.
     virtual int OwnerTick() { return 0; }
+    // ABI 1.14 game_call with SHVI_CALL_SCRIPT_HEAP: runs fn(user) on this thread inside the game's script heap.
+    // 0, -4 when the build's heaps are not known, -6 when fn (or entering the heap) faulted.
+    virtual int RunInScriptHeap(void (* /*fn*/)(void*), void* /*user*/) { return -4; }
     // ABI 1.12 ped_create: true when this build creates a ped through a script wrapper.
     virtual bool SupportsPedCreate() const { return false; }
     // Starts the creation through the game's own script wrapper and returns its Task (not yet finished).
