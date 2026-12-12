@@ -20,6 +20,7 @@
 #include "games/gta6/vi_script.h"
 #include "games/gta6/vi_vehicle_experiment.h"
 #include "games/gta6/vi_native_task.h"
+#include "games/gta6/vi_task_arena.h"
 #include "core/game_ready.h"
 #include "games/gta6/vi_ecs.h"
 #include "games/gta6/vi_thread_context.h"
@@ -2690,6 +2691,50 @@ TEST(experimental_vehicle_task_keeps_generic_token_distinct_from_base_class) {
     CHECK(ve::ValidTaskType(0xAFAu, 0x8000002Fu, 0x8000002Eu));
     CHECK(!ve::ValidTaskType(0xAFAu, 0x8000002Eu, 0x8000002Fu));
     CHECK(!ve::ValidTaskType(0xAFBu, 0x8000002Fu, 0x8000002Eu));
+}
+
+TEST(native_task_near_search_starts_past_the_program) {
+    namespace nt = gta6::native_task;
+    constexpr std::uintptr_t code = 0x100000000ull;
+    constexpr auto size = gta6::vehicle_experiment::kCodeSize;
+    CHECK(nt::NearStart(code, size, code - 4096, 1) == code + size + 4096);
+    CHECK(nt::NearStart(code, size, code + 0x35000, 2) == code + 0x35000 + 48 + 4096);
+    CHECK(!nt::NearStart(code, size + 1, code, 1));
+    CHECK(!nt::NearStart(code, size, 0, 1));
+    CHECK(!nt::NearStart(code, size, code, 4096));
+    CHECK(!nt::NearStart(code, size, UINTPTR_MAX - 8, 1));
+    CHECK(!nt::NearStart(code, size, code + nt::kPreferredDistance, 1));
+    CHECK(!nt::NearStart(UINTPTR_MAX - size, size, code, 1));
+}
+
+TEST(native_task_page_requires_a_fresh_reservation) {
+    namespace nt = gta6::native_task;
+    nt::PageSearch search;
+    const auto page = search.info.dwPageSize;
+    const auto granularity = search.info.dwAllocationGranularity;
+    void* window = VirtualAlloc(nullptr, nt::kPreferredDistance, MEM_RESERVE, PAGE_NOACCESS);
+    CHECK(window);
+    if (!window) return;
+    const auto code = reinterpret_cast<std::uintptr_t>(window);
+    const auto first = nt::NearStart(code, gta6::vehicle_experiment::kCodeSize, code + 0x35000, 1);
+    const auto limit = code + nt::kPreferredDistance;
+    auto* occupied = reinterpret_cast<void*>(limit - granularity);
+    CHECK(VirtualAlloc(occupied, page, MEM_COMMIT, PAGE_READWRITE) == occupied);
+    CHECK(!search.Allocate(first, limit));
+    CHECK(search.reserved && search.committed && search.attempts == 0);
+    CHECK(VirtualFree(window, 0, MEM_RELEASE));
+
+    // Only the previously skipped interval is available to this search.
+    CHECK(!search.Allocate(limit - page + 1, limit));
+    const auto address = search.Allocate(first, limit);
+    CHECK(address >= first && address <= limit - page && address % granularity == 0);
+    if (!address) return;
+    auto* owned = reinterpret_cast<void*>(address);
+    MEMORY_BASIC_INFORMATION memory{};
+    CHECK(VirtualQuery(owned, &memory, sizeof(memory)) == sizeof(memory));
+    CHECK(memory.AllocationBase == owned && memory.State == MEM_COMMIT && memory.Type == MEM_PRIVATE);
+    CHECK(memory.Protect == PAGE_READONLY);
+    CHECK(VirtualFree(owned, 0, MEM_RELEASE));
 }
 
 TEST(native_task_wrapper_matches_the_games_own_wrapper) {
