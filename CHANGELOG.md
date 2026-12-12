@@ -4,6 +4,15 @@ Every release has a `## [x.y.z]` section here. From 0.1.0 on, release-please wri
 PR titles merged since the last release (see `docs/VERSIONING.md`), and the release workflow publishes
 the section as the release notes. Don't edit this file by hand.
 
+## [0.5.0](https://github.com/modpapi/scripthook-vi/compare/v0.4.0...v0.5.0) (2026-12-12)
+
+
+### Features
+
+* **nativedb:** name the two UI binding natives ([#47](https://github.com/modpapi/scripthook-vi/issues/47)) ([1c13ee4](https://github.com/modpapi/scripthook-vi/commit/1c13ee4336f408c7a0794d42a95bee4f93165fe3))
+* **sdk:** find, call and hook game code from plugins and scripts (ABI 1.14) ([#46](https://github.com/modpapi/scripthook-vi/issues/46)) ([cc8eaf0](https://github.com/modpapi/scripthook-vi/commit/cc8eaf09cc09c756d601f00df0116342f95780ca))
+* **sdk:** game_image in the plugin API (ABI 1.13) ([#44](https://github.com/modpapi/scripthook-vi/issues/44)) ([35f171f](https://github.com/modpapi/scripthook-vi/commit/35f171f6e3699853522bcdc7f9d2cd86c8f924b1))
+
 ## [0.4.0](https://github.com/modpapi/scripthook-vi/compare/v0.3.1...v0.4.0) (2026-12-11)
 
 
