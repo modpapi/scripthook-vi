@@ -1,5 +1,6 @@
 // Unit tests of the script core (src/script): name hashes, native name lookup, argument and result marshalling,
 // the entity handle table and the GTA V-shaped helpers. No game, no Lua/JS/.NET: a recording host API.
+#include "../runtimes/dotnet/host/net_request.h"
 #include "script/env.h"
 #include "script/guard.h"
 #include "script/hash.h"
@@ -183,6 +184,22 @@ static void TestMarshalling() {
     CHECK(Call(env, "GetEntityHeading", {Value::Int(me)}, out));
     CHECK(g_log.size() == 1 && g_log[0].find("not bound") != std::string::npos);
     g_unbound.clear();
+}
+
+static void TestDotNetNativeReturn() {
+    shvi_api api = MakeApi();
+    api.native_call = [] {
+        // Nonzero padding makes an oversized copy observable without reading outside the test array.
+        static std::uint64_t slots[16] = {11, 22, 33, 44, 55};
+        return slots;
+    };
+
+    NetRequest request{};
+    request.n = 1;
+    request.InvokeNative(&api);
+
+    CHECK(request.ret[0] == 11 && request.ret[1] == 22 && request.ret[2] == 33 && request.ret[3] == 44);
+    CHECK(request.ret[4] == 0);
 }
 
 static void TestModels() {
@@ -562,6 +579,7 @@ int main() {
     TestHashes();
     TestNames();
     TestMarshalling();
+    TestDotNetNativeReturn();
     TestModels();
     TestLookup();
     TestGameCode();

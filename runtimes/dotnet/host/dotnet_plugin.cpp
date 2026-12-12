@@ -9,6 +9,7 @@
 // thread posts its requests (a native call, a Wait, a spawn) to its script fiber, which runs them here and replies:
 // one thing runs at a time, as in ScriptHookVDotNet. The managed side is ScriptHookVI.Net.dll next to this plugin's
 // shvi\dotnet folder (SHVI_DOTNET overrides it).
+#include "net_request.h"
 #include "script/env.h"
 #include "script/guard.h"
 #include "script/manager.h"
@@ -52,13 +53,6 @@ enum Op : std::int32_t {
     OpWorldGetAll = 9, OpPollKeys = 10, OpKeyIsDown = 11, OpNotify = 12, OpHelpShow = 13, OpHelpClear = 14, OpSubtitle = 15, OpNowMs = 16,
     OpGameInfo = 17, OpLog = 18,
     OpGameImage = 19, OpGameFind = 20, OpGameCall = 21, OpGameHook = 22, OpGameUnhook = 23,  // ABI 1.14
-};
-
-struct NetRequest {
-    std::int32_t op;
-    std::int32_t n;
-    std::uint64_t data[48];
-    std::uint64_t ret[16];
 };
 
 struct HostTable {
@@ -291,10 +285,7 @@ void Serve(Slot& s) {
             char nm[32];
             std::snprintf(nm, sizeof(nm), "0x%016llX", static_cast<unsigned long long>(hash));
             NativeScope inNative(nm);
-            api->native_init(hash);
-            for (int i = 1; i < r.n; ++i) api->native_push64(r.data[i]);
-            const std::uint64_t* out = api->native_call();
-            std::memcpy(r.ret, out, sizeof(std::uint64_t) * 16 > sizeof(r.ret) ? sizeof(r.ret) : sizeof(std::uint64_t) * 16);
+            r.InvokeNative(api);
             break;
         }
         case OpWait: api->script_wait(static_cast<std::uint32_t>(r.data[0])); break;
