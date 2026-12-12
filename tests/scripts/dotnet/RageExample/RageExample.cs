@@ -1,10 +1,38 @@
 using System;
+using System.Runtime.InteropServices;
 using ScriptHookVI.Net;
 
 // The rage.tools C# example, run against the simulator's tiny world (tools/sim). Prints "check passed" only if every check holds.
 public class RageExample : Script
 {
     private static void Check(bool ok, string what) { if (!ok) throw new Exception("check failed: " + what); }
+
+    // Stands in for a game function: GameCode.Call reaches it through the host, on the game thread.
+    [UnmanagedCallersOnly]
+    private static ulong AddThree(ulong a, ulong b, ulong c) => a + b + c;
+
+    // ABI 1.14 in the simulator: there is no game image to search or hook, and a call still goes through.
+    private static unsafe void GameCodeChecks()
+    {
+        nint add = (nint)(delegate* unmanaged<ulong, ulong, ulong, ulong>)&AddThree;
+        Check(GameCode.Call(add, 40, 1, 1) == 42, "GameCode.Call passes the arguments and returns the result");
+        Check(GameCode.TryCall(add, out ulong sum, out GameCodeStatus status) && sum == 0 && status == GameCodeStatus.Ok, "GameCode.TryCall without arguments");
+        Check(GameCode.ImageBase == 0 && GameCode.ImageSize == 0, "no game image in the simulator");
+        Check(GameCode.Find("48 8D 0D ? ? ? ? E8", out int matches) == 0 && matches == 0, "GameCode.Find without an image");
+        try { GameCode.CallInScriptHeap(add, 1, 2, 3); Check(false, "no script heap in the simulator"); }
+        catch (GameCodeException e) { Check(e.Status == GameCodeStatus.Unsupported, "script heap status " + e.Status); }
+        try { GameCode.Hook(add, add); Check(false, "no hooks in the simulator"); }
+        catch (GameCodeException e) { Check(e.Status == GameCodeStatus.Unsupported, "hook status " + e.Status); }
+        Check(!GameCode.Unhook(add), "Unhook of a hook that was never made");
+        int cell = 5;
+        Memory.Write((nint)(&cell), 7);
+        Check(cell == 7 && Memory.Read<int>((nint)(&cell)) == 7, "Memory.Read / Write");
+        nint text = Memory.AllocString("phone");
+        Check(Memory.ReadString(text) == "phone", "Memory.ReadString");
+        Memory.Free(text);
+        int rel = 0x10;
+        Check(GameCode.Relative((nint)(&rel)) == (nint)(&rel) + 4 + 0x10, "GameCode.Relative");
+    }
 
     protected override void Run()
     {
@@ -26,6 +54,7 @@ public class RageExample : Script
         long start = API.GetNowMs();
         Wait(100);
         Check(API.GetNowMs() - start >= 100, "Wait lasts at least what was asked");
+        GameCodeChecks();
         Script.Log("check passed: dotnet");
     }
 }

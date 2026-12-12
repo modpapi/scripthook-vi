@@ -1135,6 +1135,29 @@ bool SehScriptCallInHeap(ScriptCallFn call, void* thread, ScriptFnRef* ref, std:
     return ok;
 }
 
+// ABI 1.14: fn(user) under heap `index` (the engine's own enter/leave pair). False when anything faulted.
+bool SehRunInHeap(void (*fn)(void*), void* user, std::uintptr_t base, int index) {
+    alignas(16) std::uint32_t saved[16] = {};
+    bool entered = false;
+    bool ok = true;
+    __try {
+        reinterpret_cast<std::uint32_t* (*)(std::uint32_t*, std::uint32_t)>(base + ScriptHeaps::kEnter)(
+            saved, static_cast<std::uint32_t>(index));
+        entered = true;
+        fn(user);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    if (entered) {
+        __try {
+            reinterpret_cast<std::int64_t (*)(std::uint32_t*)>(base + ScriptHeaps::kLeave)(saved);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 std::int64_t ScriptCallDetour(void* thread, void* fn, std::uint32_t argc, const void* args, void* ret,
                               std::uint32_t retc) {
     auto t = reinterpret_cast<std::uintptr_t>(thread);
@@ -2414,6 +2437,15 @@ public:
     int ReadCreationTask(std::uint64_t task, std::int32_t* status, std::uint64_t* ref) override {
         if (!task) return SHVI_E_INVALID_ARG;
         return SehReadCreationTask(static_cast<std::uintptr_t>(task), status, ref) ? SHVI_OK : SHVI_E_INVALID_ARG;
+    }
+    // ABI 1.14: the heap script calls run under (script_heap.txt; "auto" picks per call there, here the one
+    // that holds the pooled types, 2). Off, or a build whose heaps are not known: unsupported.
+    int RunInScriptHeap(void (*fn)(void*), void* user) override {
+        if (!g_heaps.imageBase || g_heaps.mode == -2 || !fn) return SHVI_E_UNSUPPORTED;
+        const int index = g_heaps.mode >= 0 ? g_heaps.mode : 2;
+        if (SehRunInHeap(fn, user, g_heaps.imageBase, index)) return SHVI_OK;
+        SHVI_LOG("gta6: game_call in script heap %d faulted", index);
+        return SHVI_E_FAILED;
     }
     int OwnerTick() override {
         if (!g_ownerCheckBase || !t_tickThread) return SHVI_OK;  // a build whose owner check we do not know: as before

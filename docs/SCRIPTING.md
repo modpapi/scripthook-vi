@@ -98,6 +98,54 @@ build, or the simulator), `CreatePed` calls the script wrapper as described abov
 * **C#**: derive from `Script`. Subscribe to `Tick`, `KeyDown`, `KeyUp` in the constructor, or override `Run()` and call
   `Script.Wait(ms)`. `Game`, `World`, `Ped`, `Vehicle`, `Prop` wrap the common calls.
 
+## The game's code from .NET
+
+`GameCode` and `Memory` (C# only for now) reach what has no native: a game function found by its bytes, called on the
+game's script thread or replaced by a method of the script. They sit on the SDK's `game_find`, `game_call` and
+`game_hook` (ABI 1.14, see [SDK.md](SDK.md)).
+
+```csharp
+public unsafe class PhoneEvents : Script
+{
+    private static nint _original;
+    private static volatile uint _lastEvent;
+
+    [UnmanagedCallersOnly]
+    private static long OnPost(nint manager, uint channel, uint* ev)
+    {
+        if (channel == 0xC44A10D7) _lastEvent = *ev;          // note it: this is a game thread, not the script
+        return ((delegate* unmanaged<nint, uint, uint*, long>)_original)(manager, channel, ev);
+    }
+
+    protected override void Run()
+    {
+        nint post = GameCode.Find("41 56 56 57 53 48 83 EC ? 48 8B F1 8B FA", out int matches);
+        if (post == 0) { Log($"event post: {matches} matches"); return; }
+        _original = GameCode.Hook(post, (nint)(delegate* unmanaged<nint, uint, uint*, long>)&OnPost);
+        while (true)
+        {
+            if (_lastEvent != 0) { Log($"event 0x{_lastEvent:X8}"); _lastEvent = 0; }
+            Wait(0);
+        }
+    }
+}
+```
+
+| Member | What it does |
+|---|---|
+| `GameCode.Find(pattern)` / `Find(pattern, out matches)` | The address of `"48 8D 0D ? ? ? ? E8"` in the game's code, 0 unless exactly one place matches. Scan once. |
+| `GameCode.Relative(operand, after)` | The target of a `call`, `jmp` or `lea [rip+x]` operand found with a pattern. |
+| `GameCode.Call(function, args...)` | Calls a game function on the script thread: up to 12 integer or pointer arguments, integer result. Throws `GameCodeException`. |
+| `GameCode.CallInScriptHeap(function, args...)` | The same inside the game's script heap, for functions that create script objects. |
+| `GameCode.TryCall(function, out result, out status, args...)` | `Call` without the exception. |
+| `GameCode.Hook(target, detour)` / `Unhook(target)` | Runs an `[UnmanagedCallersOnly]` static method in place of a game function; returns the game's own code to call. Removed when the script ends or reloads. |
+| `GameCode.ImageBase`, `ImageSize` | The game's mapped executable. |
+| `Memory.Read<T>`, `Write<T>`, `ReadPointer`, `ReadBytes`, `ReadString`, `Alloc`, `AllocString`, `Free` | Game memory at an address. |
+
+A detour runs on the game's threads while the script's own thread is parked: do not call natives, `Wait` or `GameCode`
+in it. Store what you saw in a static field and act on it in `Run`. The project needs
+`<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`. Everything here depends on one game build: check `Game.Build`.
+
 ## How .NET scripts run
 
 A .NET script wants to block in `Wait`, which a fiber cannot do under the CLR. Every script therefore gets a .NET thread, and

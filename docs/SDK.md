@@ -201,9 +201,49 @@ if (base && shvi::api()->game_build() == 1794606036u) { /* offsets of Xbox 1.0.2
 - `nullptr` (size 0) in the simulator, on platforms whose host does not expose the image (PS5 today), on hosts older
   than ABI 1.13, and once the online guard has latched. Any thread.
 
+## The game's code (ABI 1.14)
+
+For what has no native: find a game function by its bytes, call it on the script thread, or run your code in its
+place. These replace a private pattern scanner and a private copy of MinHook in each plugin.
+
+```cpp
+// Once, after checking the build (the bytes here are only an example). A pattern survives a game patch more often than an offset does.
+std::uint32_t matches = 0;
+void* post = shvi::game_find("41 56 56 57 53 48 83 EC ? 48 8B F1 8B FA", &matches);
+if (!post) { /* matches == 0: not in this build; 2 or more: the pattern is not unique */ }
+
+// In a script or tick callback: integer and pointer arguments, integer result.
+std::uint64_t args[] = {reinterpret_cast<std::uint64_t>(manager), 0xC44A10D7u, reinterpret_cast<std::uint64_t>(&event)};
+std::uint64_t result = 0;
+int rc = shvi::game_call(post, 0, args, 3, &result);
+
+// A detour. It runs on the game's own threads.
+static std::int64_t (*g_original)(void*, std::uint32_t, const std::uint32_t*);
+static std::int64_t Detour(void* mgr, std::uint32_t channel, const std::uint32_t* event) {
+    g_seen.store(channel);                       // note it; the script acts on it later
+    return g_original(mgr, channel, event);
+}
+shvi::game_hook(post, reinterpret_cast<void*>(&Detour), reinterpret_cast<void**>(&g_original));
+```
+
+- **`game_find(pattern, &matches)`**: hex bytes separated by spaces, `?` for any byte; the first and last byte must be
+  given. It searches the executable sections of the game and returns the address only when exactly one place matches.
+  `matches` is counted up to 8. A scan reads the whole code (tens of milliseconds): do it once. Any thread.
+- **`game_call(function, flags, args, argc, &ret)`**: up to `SHVI_CALL_MAX_ARGS` (12) arguments, script and tick
+  callbacks only (`SHVI_E_NOT_READY` elsewhere). No float arguments or results. `SHVI_CALL_SCRIPT_HEAP` runs the call
+  inside the game's script heap, which functions that create script objects need; `SHVI_E_UNSUPPORTED` on a build whose
+  heaps the host does not know. A call that faults returns `SHVI_E_FAILED` instead of ending the game, and the game's
+  state is then unknown.
+- **`game_hook(target, detour, &original)`**: one hook per target. The detour runs whenever the game calls the
+  function, on whichever thread does: keep it short, call no natives and do not wait in it. `game_unhook(target)`
+  removes it; `module_unregister` and a plugin reload remove every hook of the plugin.
+- In the simulator and on PS5, `game_hook` returns `SHVI_E_UNSUPPORTED` and `game_find` finds nothing unless the host
+  exposes a game image. `game_call` works on every host.
+- All three depend on one game build's code. Check `game_build` first.
+
 ## ABI and versions
 
-`shvi.h` is append-only (`SHVI_ABI_MAJOR`.`SHVI_ABI_MINOR`, 1.13 in this SDK). Every release ships an
+`shvi.h` is append-only (`SHVI_ABI_MAJOR`.`SHVI_ABI_MINOR`, 1.14 in this SDK). Every release ships an
 SDK, `shvi-sdk-<version>.tar.gz` / `.zip`. The shvi CLI repository (modpapi/shvi) builds a mod from every template
 against it. `shvi/version.h` (`SHVI_SDK_VERSION_STRING`, included by `shvi.h`) and the
 archive's `VERSION` and `ABI` files say which release you have. The CLI is released separately

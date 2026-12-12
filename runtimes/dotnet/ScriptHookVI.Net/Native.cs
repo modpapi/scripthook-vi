@@ -26,6 +26,11 @@ internal enum Op : int
     NowMs = 16,       // ret[0]
     GameInfo = 17,    // ret[0] = build
     Log = 18,         // data[0] = utf-8 text
+    GameImage = 19,   // ret[0] = base, ret[1] = size
+    GameFind = 20,    // data[0] = utf-8 pattern; ret[0] = address, ret[1] = matches
+    GameCall = 21,    // data[0] = function, data[1] = flags, data[2..n-1] = arguments; ret[0] = result, ret[1] = status
+    GameHook = 22,    // data[0] = target, data[1] = detour; ret[0] = original, ret[1] = status
+    GameUnhook = 23,  // data[0] = target; ret[1] = status
 }
 
 [StructLayout(LayoutKind.Sequential)]

@@ -201,6 +201,47 @@ internal sealed unsafe class ScriptThread
 
     public uint GameBuild() => (uint)Simple(Op.GameInfo);
 
+    public (nint address, long size) GameImage()
+    {
+        Simple(Op.GameImage);
+        return ((nint)Request->Ret[0], (long)Request->Ret[1]);
+    }
+
+    public (nint address, int matches) GameFind(string pattern)
+    {
+        IntPtr p = Marshal.StringToCoTaskMemUTF8(pattern);
+        try
+        {
+            Simple(Op.GameFind, (ulong)p);
+            return ((nint)Request->Ret[0], (int)Request->Ret[1]);
+        }
+        finally { Marshal.FreeCoTaskMem(p); }
+    }
+
+    public (ulong result, int status) GameCall(nint function, uint flags, ReadOnlySpan<ulong> args)
+    {
+        if (args.Length > GameCode.MaxArguments) throw new ArgumentException($"At most {GameCode.MaxArguments} arguments.", nameof(args));
+        Request->Op = (int)Op.GameCall;
+        Request->N = 2 + args.Length;
+        Request->Data[0] = (ulong)function;
+        Request->Data[1] = flags;
+        for (int i = 0; i < args.Length; i++) Request->Data[2 + i] = args[i];
+        Post();
+        return (Request->Ret[0], (int)(long)Request->Ret[1]);
+    }
+
+    public (nint original, int status) GameHook(nint target, nint detour)
+    {
+        Simple(Op.GameHook, (ulong)target, (ulong)detour);
+        return ((nint)Request->Ret[0], (int)(long)Request->Ret[1]);
+    }
+
+    public int GameUnhook(nint target)
+    {
+        Simple(Op.GameUnhook, (ulong)target);
+        return (int)(long)Request->Ret[1];
+    }
+
     public void HelpClear(ulong id) => Simple(Op.HelpClear, id);
 
     /// <summary>Writes a line to shvi.log. Callable from any thread (it goes straight to the host).</summary>

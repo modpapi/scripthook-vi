@@ -1,4 +1,5 @@
 #include "host.h"
+#include "game_code.h"
 #include "ped_create.h"
 
 #include <algorithm>
@@ -150,6 +151,50 @@ struct HostAbi {
         if (size) *size = n;
         return base;
     }
+    // ABI 1.14: a pattern in the platform's game image. The portable engine knows no sections, so it scans
+    // the whole image; a platform that maps more than code there gives a narrower image.
+    static void* GameFind(const char* pattern, std::uint32_t* matches) {
+        if (matches) *matches = 0;
+        std::size_t size = 0;
+        const auto* base = static_cast<const std::uint8_t*>(GameImage(&size));
+        gamecode::Pattern p;
+        if (!base || !gamecode::Parse(pattern, &p)) return nullptr;
+        std::uint32_t count = 0;
+        const std::uint8_t* first = nullptr;
+        gamecode::Scan(p, base, size, gamecode::kMatchLimit, &count, &first);
+        if (matches) *matches = count;
+        return count == 1 ? const_cast<std::uint8_t*>(first) : nullptr;
+    }
+    // ABI 1.14: a call on the script thread. The script heap is the script backend's.
+    static int GameCall(void* function, std::uint32_t flags, const std::uint64_t* args, std::uint32_t argc,
+                        std::uint64_t* ret) {
+        if (!g_host) return SHVI_E_NOT_READY;
+        if (!function || (argc && !args) || argc > SHVI_CALL_MAX_ARGS || (flags & ~SHVI_CALL_SCRIPT_HEAP))
+            return SHVI_E_INVALID_ARG;
+        if (H().Blocked()) return SHVI_E_BLOCKED;
+        if (!(Scheduler::InScript() || H().inTick_)) return SHVI_E_NOT_READY;
+        struct Job {
+            void* fn;
+            const std::uint64_t* args;
+            std::uint32_t argc;
+            std::uint64_t result;
+        } job{function, args, argc, 0};
+        auto run = [](void* p) {
+            auto* j = static_cast<Job*>(p);
+            j->result = gamecode::Call(j->fn, j->args, j->argc);
+        };
+        if (flags & SHVI_CALL_SCRIPT_HEAP) {
+            const int rc = H().scripts_->RunInScriptHeap(run, &job);
+            if (rc != SHVI_OK) return rc;
+        } else {
+            run(&job);
+        }
+        if (ret) *ret = job.result;
+        return SHVI_OK;
+    }
+    // ABI 1.14: the portable engine cannot rewrite code (the simulator has no game, the PS5 runtime no hook yet).
+    static int GameHook(void*, void*, void*, void**) { return SHVI_E_UNSUPPORTED; }
+    static int GameUnhook(void*) { return SHVI_E_UNSUPPORTED; }
     // ABI 1.12: create a ped through the script backend.
     static int PedCreate(std::uint64_t model, float x, float y, float z, float heading, std::uint32_t timeoutMs,
                          shvi_entity_ref* out) {
@@ -245,6 +290,10 @@ Host::Host(HostConfig cfg)
     api_.draw_image = &HostAbi::DrawImage;
     api_.ped_create = &HostAbi::PedCreate;
     api_.game_image = &HostAbi::GameImage;
+    api_.game_find = &HostAbi::GameFind;
+    api_.game_call = &HostAbi::GameCall;
+    api_.game_hook = &HostAbi::GameHook;
+    api_.game_unhook = &HostAbi::GameUnhook;
 }
 
 Host::~Host() {
